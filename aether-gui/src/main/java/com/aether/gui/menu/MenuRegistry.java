@@ -6,7 +6,9 @@ import com.aether.gui.item.GuiItems;
 import net.momirealms.sparrow.ui.item.Item;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
 import net.momirealms.sparrow.ui.pane.Pane;
+import net.momirealms.sparrow.ui.state.KeyedSignal;
 import net.momirealms.sparrow.ui.state.Signal;
+import java.util.UUID;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
@@ -32,6 +34,7 @@ public final class MenuRegistry {
     private final ConcurrentHashMap<String, BiConsumer<ItemClick, MenuSession>> actionHandlers = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, BiPredicate<Player, String>> conditionEvaluators = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Signal<?>[]> symbolSignals = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, KeyedSignal<UUID, ?>[]> viewerSignals = new ConcurrentHashMap<>();
 
     public MenuRegistry registerAction(String id, BiConsumer<ItemClick, MenuSession> handler) {
         actionHandlers.put(id.trim().toLowerCase(Locale.ROOT), Objects.requireNonNull(handler, "handler"));
@@ -50,6 +53,12 @@ public final class MenuRegistry {
 
     public MenuRegistry bindSignals(String menuId, char symbol, Signal<?>... signals) {
         symbolSignals.put(signalKey(menuId, symbol), signals != null ? signals : new Signal<?>[0]);
+        return this;
+    }
+
+    @SafeVarargs
+    public final MenuRegistry bindViewerSignals(String menuId, char symbol, KeyedSignal<UUID, ?>... signals) {
+        viewerSignals.put(signalKey(menuId, symbol), signals != null ? signals : new KeyedSignal[0]);
         return this;
     }
 
@@ -110,6 +119,12 @@ public final class MenuRegistry {
     Signal<?>[] signalsForSymbol(String menuId, char symbol) {
         Signal<?>[] found = symbolSignals.get(signalKey(menuId, symbol));
         return found != null ? found : new Signal<?>[0];
+    }
+
+    @SuppressWarnings("unchecked")
+    KeyedSignal<UUID, ?>[] viewerSignalsForSymbol(String menuId, char symbol) {
+        KeyedSignal<UUID, ?>[] found = viewerSignals.get(signalKey(menuId, symbol));
+        return found != null ? found : (KeyedSignal<UUID, ?>[]) new KeyedSignal<?, ?>[0];
     }
 
     void invokeHandler(String id, ItemClick click, MenuSession session) {

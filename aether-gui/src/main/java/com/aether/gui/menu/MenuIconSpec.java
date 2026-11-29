@@ -6,6 +6,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -56,13 +57,40 @@ public record MenuIconSpec(
         return isDisplayStatic(display);
     }
 
+    /**
+     * Returns {@code true} only when the display specification contains no viewer-dependent
+     * placeholders ({@code {key}}, {@code %papi%}) and no viewer-dependent skull head
+     * ({@code mirror}, {@code <owner>}, {@code <viewer>}).
+     */
     public static boolean isDisplayStatic(@Nullable GuiItemSpec spec) {
         if (spec == null) return true;
-        if (spec.head() != null && spec.head().indexOf('{') >= 0) return false;
-        if (spec.name() != null && spec.name().indexOf('{') >= 0) return false;
+        if (isDynamicHead(spec.head())) return false;
+        if (containsDynamicToken(spec.name())) return false;
         for (String line : spec.lore()) {
-            if (line != null && line.indexOf('{') >= 0) return false;
+            if (containsDynamicToken(line)) return false;
         }
         return true;
+    }
+
+    private static boolean isDynamicHead(@Nullable String head) {
+        if (head == null || head.isBlank()) {
+            return false;
+        }
+        if (containsDynamicToken(head)) {
+            return true;
+        }
+        String lower = head.trim().toLowerCase(Locale.ROOT);
+        return lower.equals("mirror") || lower.equals("<owner>") || lower.equals("<viewer>");
+    }
+
+    private static boolean containsDynamicToken(@Nullable String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        if (text.indexOf('{') >= 0) {
+            return true;
+        }
+        int firstPct = text.indexOf('%');
+        return firstPct >= 0 && text.indexOf('%', firstPct + 1) > firstPct;
     }
 }

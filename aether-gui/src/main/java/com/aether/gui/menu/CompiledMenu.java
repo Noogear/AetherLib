@@ -12,7 +12,9 @@ import net.momirealms.sparrow.ui.item.guard.ItemGuards;
 import net.momirealms.sparrow.ui.pane.NormalPane;
 import net.momirealms.sparrow.ui.pane.Pane;
 import net.momirealms.sparrow.ui.pane.Structure;
+import net.momirealms.sparrow.ui.state.KeyedSignal;
 import net.momirealms.sparrow.ui.state.Signal;
+import java.util.UUID;
 import net.momirealms.sparrow.ui.window.Window;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -128,7 +130,10 @@ public final class CompiledMenu {
     }
 
     private Item compileIcon(MenuIconSpec iconSpec) {
-        if (iconSpec.isPureStaticDisplay()) {
+        Signal<?>[] boundSignals = registry.signalsForSymbol(spec.id(), iconSpec.symbol());
+        KeyedSignal<UUID, ?>[] boundViewerSignals = registry.viewerSignalsForSymbol(spec.id(), iconSpec.symbol());
+        boolean hasSignals = boundSignals.length > 0 || boundViewerSignals.length > 0;
+        if (!hasSignals && iconSpec.isPureStaticDisplay()) {
             return registry.sharedStaticItem(iconSpec.display());
         }
 
@@ -141,7 +146,8 @@ public final class CompiledMenu {
 
         ItemBuilder builder = Item.builder();
 
-        if (variants.size() == 1
+        if (!hasSignals
+                && variants.size() == 1
                 && primary.condition == MenuCondition.ALWAYS_TRUE
                 && MenuIconSpec.isDisplayStatic(primary.display)
                 && iconSpec.updateTicks() == 0
@@ -173,9 +179,11 @@ public final class CompiledMenu {
             builder.updateOnClick();
         }
 
-        Signal<?>[] boundSignals = registry.signalsForSymbol(spec.id(), iconSpec.symbol());
         if (boundSignals.length > 0) {
             builder.dependsOn(boundSignals);
+        }
+        for (KeyedSignal<UUID, ?> ks : boundViewerSignals) {
+            builder.dependsOn(ks, ctx -> ctx.player().getUniqueId());
         }
 
         long throttle = iconSpec.throttleMs() >= 0L ? iconSpec.throttleMs() : spec.minClickDelayMs();
