@@ -51,24 +51,38 @@ public final class SlidingSalesTracker {
         itemCounts[idx] = saturatingAdd(itemCounts[idx], soldItems);
     }
 
-    public synchronized WindowStats snapshot(long nowMs, long windowMillis) {
+    /**
+     * Zero-allocation window query writing {@code out[0] = scaledRevenue} and {@code out[1] = itemCount}.
+     */
+    public synchronized void queryWindow(long nowMs, long windowMillis, long[] out) {
         long bucketMs = computeBucketDurationMs(windowMillis);
-        if (this.bucketDurationMs != bucketMs) {
-            return WindowStats.EMPTY;
+        if (this.bucketDurationMs <= 0L || this.bucketDurationMs != bucketMs) {
+            out[0] = 0L;
+            out[1] = 0L;
+            return;
         }
         long currentEpoch = Math.floorDiv(nowMs, bucketMs);
         long minEpoch = currentEpoch - BUCKET_COUNT + 1L;
-        long totalScaled = 0L;
+        long totalRevenue = 0L;
         long totalItems = 0L;
         for (int i = 0; i < BUCKET_COUNT; i++) {
             long e = epochs[i];
             if (e >= minEpoch && e <= currentEpoch) {
-                totalScaled = saturatingAdd(totalScaled, revenueScaled[i]);
+                totalRevenue = saturatingAdd(totalRevenue, revenueScaled[i]);
                 totalItems = saturatingAdd(totalItems, itemCounts[i]);
             }
         }
-        BigDecimal totalRevenue = BigDecimal.valueOf(totalScaled).divide(SCALE_DECIMAL, 4, RoundingMode.HALF_UP);
-        return new WindowStats(totalItems, totalRevenue);
+        out[0] = totalRevenue;
+        out[1] = totalItems;
+    }
+
+    public synchronized WindowStats snapshot(long nowMs, long windowMillis) {
+        long[] out = new long[2];
+        queryWindow(nowMs, windowMillis, out);
+        if (out[0] == 0L && out[1] == 0L) {
+            return WindowStats.EMPTY;
+        }
+        return new WindowStats(out[1], fromScaledRevenue(out[0]));
     }
 
     public synchronized void reset() {
@@ -78,17 +92,27 @@ public final class SlidingSalesTracker {
         bucketDurationMs = -1L;
     }
 
-    private static long computeBucketDurationMs(long windowMillis) {
-        long clamped = Math.max(BUCKET_COUNT * 100L, windowMillis);
-        return Math.max(1L, clamped / BUCKET_COUNT);
+    public static BigDecimal fromScaledRevenue(long scaled) {
+        if (scaled <= 0L) {
+            return BigDecimal.ZERO;
+        }
+        return BigDecimal.valueOf(scaled, 4);
     }
 
-    private static long toScaledRevenue(BigDecimal revenue) {
-        BigDecimal scaled = revenue.multiply(SCALE_DECIMAL).setScale(0, RoundingMode.HALF_UP);
+    public static long toScaledRevenue(BigDecimal value) {
+        if (value == null || value.signum() <= 0) {
+            return 0L;
+        }
+        BigDecimal scaled = value.multiply(SCALE_DECIMAL).setScale(0, RoundingMode.HALF_UP);
         if (scaled.compareTo(MAX_SAFE_DECIMAL) >= 0) {
             return MAX_SAFE_DECIMAL.longValue();
         }
         return Math.max(0L, scaled.longValue());
+    }
+
+    private static long computeBucketDurationMs(long windowMillis) {
+        long clamped = Math.max(BUCKET_COUNT * 100L, windowMillis);
+        return Math.max(1L, clamped / BUCKET_COUNT);
     }
 
     private static long saturatingAdd(long a, long b) {

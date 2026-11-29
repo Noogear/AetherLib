@@ -1,14 +1,18 @@
 package com.aether.common.format;
 
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.math.RoundingMode;
 import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.HashMap;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * Compact human-readable number formatting (e.g. {@code 1.2K}, {@code 3.5M}, {@code 2.4B}, {@code 1.1T})
- * with zero-allocation primitive fast path and thread-local {@link DecimalFormat} caching.
+ * Compact and exact human-readable number formatting (e.g. {@code 1.2K}, {@code 3.5M}, {@code 2.4B},
+ * {@code 1.1T}, up to {@code Oc}) with zero-allocation primitive fast path and thread-local
+ * {@link DecimalFormat} caching.
  */
 public final class NumberFormatUtil {
 
@@ -18,10 +22,10 @@ public final class NumberFormatUtil {
     private static final double T = 1_000_000_000_000.0;
     private static final double FAST_PATH_LIMIT = 1e15;
 
+    private static final String[] SUFFIXES = {"", "K", "M", "B", "T", "Qa", "Qi", "Sx", "Sp", "Oc"};
     private static final BigDecimal THOUSAND = BigDecimal.valueOf(1_000L);
-    private static final BigDecimal MILLION = BigDecimal.valueOf(1_000_000L);
-    private static final BigDecimal BILLION = BigDecimal.valueOf(1_000_000_000L);
-    private static final BigDecimal TRILLION = BigDecimal.valueOf(1_000_000_000_000L);
+    private static final BigInteger THOUSAND_INT = BigInteger.valueOf(1_000L);
+    private static final DecimalFormatSymbols US_SYMBOLS = DecimalFormatSymbols.getInstance(Locale.US);
 
     private static final ThreadLocal<Map<String, DecimalFormat>> FORMAT_CACHE =
             ThreadLocal.withInitial(() -> new HashMap<>(4));
@@ -38,18 +42,10 @@ public final class NumberFormatUtil {
             return formatCompact(BigDecimal.valueOf(value));
         }
         String sign = value < 0.0 ? "-" : "";
-        if (abs >= T) {
-            return sign + formatUpTo2Decimals(abs / T) + "T";
-        }
-        if (abs >= B) {
-            return sign + formatUpTo2Decimals(abs / B) + "B";
-        }
-        if (abs >= M) {
-            return sign + formatUpTo2Decimals(abs / M) + "M";
-        }
-        if (abs >= K) {
-            return sign + formatUpTo2Decimals(abs / K) + "K";
-        }
+        if (abs >= T) return sign + formatUpTo2Decimals(abs / T) + "T";
+        if (abs >= B) return sign + formatUpTo2Decimals(abs / B) + "B";
+        if (abs >= M) return sign + formatUpTo2Decimals(abs / M) + "M";
+        if (abs >= K) return sign + formatUpTo2Decimals(abs / K) + "K";
         return sign + formatUpTo2Decimals(abs);
     }
 
@@ -60,25 +56,59 @@ public final class NumberFormatUtil {
         return formatCompact((double) value);
     }
 
+    public static String formatCompact(BigInteger value) {
+        if (value == null) {
+            return "0";
+        }
+        if (value.abs().compareTo(THOUSAND_INT) < 0) {
+            return value.toString();
+        }
+        return formatCompact(new BigDecimal(value));
+    }
+
     public static String formatCompact(BigDecimal value) {
         if (value == null) {
             return "0";
         }
         BigDecimal abs = value.abs();
         String sign = value.signum() < 0 ? "-" : "";
-        if (abs.compareTo(TRILLION) >= 0) {
-            return sign + stripTrailing(abs.divide(TRILLION, 2, RoundingMode.HALF_UP)) + "T";
+        int index = 0;
+        while (abs.compareTo(THOUSAND) >= 0 && index < SUFFIXES.length - 1) {
+            abs = abs.divide(THOUSAND, 4, RoundingMode.HALF_UP);
+            index++;
         }
-        if (abs.compareTo(BILLION) >= 0) {
-            return sign + stripTrailing(abs.divide(BILLION, 2, RoundingMode.HALF_UP)) + "B";
+        return sign + stripTrailing(abs.setScale(2, RoundingMode.HALF_UP)) + SUFFIXES[index];
+    }
+
+    public static String formatExact(BigInteger value) {
+        if (value == null) {
+            return "0";
         }
-        if (abs.compareTo(MILLION) >= 0) {
-            return sign + stripTrailing(abs.divide(MILLION, 2, RoundingMode.HALF_UP)) + "M";
+        return cachedFormat("#,###").format(value);
+    }
+
+    public static String formatMoney(BigDecimal value, boolean compact) {
+        if (value == null || value.signum() <= 0) {
+            return "0";
         }
-        if (abs.compareTo(THOUSAND) >= 0) {
-            return sign + stripTrailing(abs.divide(THOUSAND, 2, RoundingMode.HALF_UP)) + "K";
+        if (compact && value.compareTo(THOUSAND) >= 0) {
+            return formatCompact(value);
         }
-        return sign + stripTrailing(abs.setScale(2, RoundingMode.HALF_UP));
+        BigDecimal normalized = value.stripTrailingZeros();
+        return normalized.scale() <= 0
+                ? normalized.toPlainString()
+                : normalized.setScale(Math.min(2, normalized.scale()), RoundingMode.HALF_UP).toPlainString();
+    }
+
+    public static String formatExactMoney(BigDecimal value) {
+        if (value == null || value.signum() <= 0) {
+            return "0";
+        }
+        BigDecimal normalized = value.stripTrailingZeros();
+        if (normalized.scale() <= 0) {
+            return formatExact(normalized.toBigInteger());
+        }
+        return cachedFormat("#,##0.##").format(normalized.setScale(Math.min(2, normalized.scale()), RoundingMode.HALF_UP));
     }
 
     public static String formatStandard(double value, String pattern) {
@@ -86,19 +116,23 @@ public final class NumberFormatUtil {
             return "0";
         }
         try {
-            Map<String, DecimalFormat> map = FORMAT_CACHE.get();
-            DecimalFormat fmt = map.get(pattern);
-            if (fmt == null) {
-                if (map.size() >= 16) {
-                    map.clear();
-                }
-                fmt = new DecimalFormat(pattern);
-                map.put(pattern, fmt);
-            }
-            return fmt.format(value);
+            return cachedFormat(pattern).format(value);
         } catch (IllegalArgumentException ex) {
             return formatCompact(value);
         }
+    }
+
+    private static DecimalFormat cachedFormat(String pattern) {
+        Map<String, DecimalFormat> map = FORMAT_CACHE.get();
+        DecimalFormat fmt = map.get(pattern);
+        if (fmt == null) {
+            if (map.size() >= 16) {
+                map.clear();
+            }
+            fmt = new DecimalFormat(pattern, US_SYMBOLS);
+            map.put(pattern, fmt);
+        }
+        return fmt;
     }
 
     private static String formatUpTo2Decimals(double absVal) {
