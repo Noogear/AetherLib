@@ -71,6 +71,41 @@ public final class GuiItems {
         return stack;
     }
 
+    public static ItemStack button(Material material, Component name, Component... lore) {
+        return button(material, name, List.of(lore), false);
+    }
+
+    public static ItemStack button(Material material, Component name, List<Component> lore, boolean glowing) {
+        return fromSpec(null, material, name, lore, glowing, null);
+    }
+
+    public static ItemStack playerHead(UUID playerId, Component name, List<Component> lore) {
+        return fromSpec(null, Material.PLAYER_HEAD, name, lore, false, playerId != null ? Bukkit.getOfflinePlayer(playerId) : null);
+    }
+
+    public static ItemStack iconButton(
+            @Nullable String iconSpec,
+            Material fallback,
+            Component name,
+            List<Component> lore,
+            boolean glowing
+    ) {
+        String spec = iconSpec != null ? iconSpec.trim() : "";
+        if (spec.isEmpty()) {
+            return button(fallback, name, lore, glowing);
+        }
+        if (spec.startsWith("head:") || spec.startsWith("base64:") || spec.startsWith("player:")) {
+            GuiItemSpec itemSpec = new GuiItemSpec(
+                    "PLAYER_HEAD", 1, null, List.of(), glowing, false, null, null, spec, null, List.of(), null
+            );
+            return fromSpec(itemSpec, Material.PLAYER_HEAD, name, lore, glowing, null);
+        }
+        GuiItemSpec itemSpec = new GuiItemSpec(
+                spec, 1, null, List.of(), glowing, false, null, null, null, null, List.of(), null
+        );
+        return fromSpec(itemSpec, fallback, name, lore, glowing, null);
+    }
+
     public static ItemStack fromSpec(
             @Nullable GuiItemSpec spec,
             Material fallbackMaterial,
