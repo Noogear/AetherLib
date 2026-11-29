@@ -1,0 +1,40 @@
+package com.aether.protection;
+
+import java.util.List;
+
+/**
+ * Runtime settings for {@link ProtectionService}. Immutable and framework agnostic:
+ * hosts bind their own configuration format and convert to this type.
+ */
+public record ProtectionConfig(
+    boolean disabled,
+    ProbeMode probeMode,
+    ProbePolicy probePolicy,
+    List<String> ignoredWorlds,
+    List<String> ignoredListeners,
+    boolean reportCulprit,
+    int cacheSeconds
+) {
+
+    public static final ProtectionConfig DEFAULT = new ProtectionConfig(
+        false,
+        ProbeMode.BREAK,
+        ProbePolicy.ANY_ALLOW,
+        List.of(),
+        List.of(),
+        true,
+        30
+    );
+
+    public ProtectionConfig {
+        if (probeMode == null) probeMode = ProbeMode.BREAK;
+        if (probePolicy == null) probePolicy = ProbePolicy.ANY_ALLOW;
+        ignoredWorlds = ignoredWorlds == null ? List.of() : List.copyOf(ignoredWorlds);
+        ignoredListeners = ignoredListeners == null ? List.of() : List.copyOf(ignoredListeners);
+        if (cacheSeconds < 0) cacheSeconds = 0;
+    }
+
+    public boolean enabled() {
+        return !disabled;
+    }
+}
