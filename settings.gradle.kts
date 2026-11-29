@@ -7,6 +7,7 @@ include(
     "aether-config-paper",
     "aether-protection",
     "aether-common",
+    "aether-math",
     "aether-runtime",
     "aether-database",
     "aether-command",

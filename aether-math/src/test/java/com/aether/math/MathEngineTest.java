@@ -1,0 +1,133 @@
+package com.aether.math;
+
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.concurrent.atomic.AtomicInteger;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class MathEngineTest {
+
+    @AfterEach
+    void tearDown() {
+        MathEngine.setMaxCacheSize(0);
+        MathEngine.clearCache();
+        MathFunction.unregister("probe_side_effect");
+        MathFunction.unregister("double_it");
+    }
+
+    @Test
+    void specializedInterfacesAndArithmetic() {
+        var e0 = (MathEngine.Expr0) MathEngine.compile("2 + 3 * 4 - 2^3");
+        assertEquals(6.0, e0.eval(), 1e-9);
+
+        var e1 = (MathEngine.Expr1) MathEngine.compile("x * x * x + x^4 - --x", "x");
+        assertEquals(8.0 + 16.0 - 2.0, e1.eval(2.0), 1e-9);
+
+        var e2 = (MathEngine.Expr2) MathEngine.compile("{hp} / {max} * 100", "hp", "max");
+        assertEquals(60.0, e2.eval(60.0, 100.0), 1e-9);
+
+        var e3 = (MathEngine.Expr3) MathEngine.compile("clamp(lerp(a, b, t), 0, 100)", "a", "b", "t");
+        assertEquals(50.0, e3.eval(0.0, 100.0, 0.5), 1e-9);
+        assertEquals(100.0, e3.eval(0.0, 200.0, 0.8), 1e-9);
+    }
+
+    @Test
+    void arrayPathWithRepeatedVariableCaching() {
+        var expr = MathEngine.compile("(a + a + b) * (c + d + a) - b", "a", "b", "c", "d");
+        // (2+2+3) * (4+5+2) - 3 = 7 * 11 - 3 = 74
+        assertEquals(74.0, expr.evaluate(2.0, 3.0, 4.0, 5.0), 1e-9);
+    }
+
+    @Test
+    void compileBatchUsesLambdaMetafactoryCorrectly() {
+        MathEngine.BatchResult batch = MathEngine.compileBatch(
+                new String[]{
+                        "{hp} / {max} * 100",
+                        "{hp} > 0 ? 1 : 0",
+                        "{max} - {hp}",
+                        "42"
+                },
+                "hp", "max"
+        );
+        assertEquals(4, batch.size());
+        assertEquals(60.0, batch.get(0).evaluate(60.0, 100.0), 1e-9);
+        assertEquals(1.0, batch.get(1).evaluate(60.0, 100.0), 1e-9);
+        assertEquals(0.0, batch.get(1).evaluate(0.0, 100.0), 1e-9);
+        assertEquals(40.0, batch.get(2).evaluate(60.0, 100.0), 1e-9);
+        assertEquals(42.0, batch.get(3).evaluate(60.0, 100.0), 1e-9);
+    }
+
+    @Test
+    void nanComparisonsMatchIeee754Semantics() {
+        var lt = (MathEngine.Expr2) MathEngine.compile("a < b", "a", "b");
+        var lte = (MathEngine.Expr2) MathEngine.compile("a <= b", "a", "b");
+        var gt = (MathEngine.Expr2) MathEngine.compile("a > b", "a", "b");
+        var gte = (MathEngine.Expr2) MathEngine.compile("a >= b", "a", "b");
+        var eq = (MathEngine.Expr2) MathEngine.compile("a == b", "a", "b");
+        var neq = (MathEngine.Expr2) MathEngine.compile("a != b", "a", "b");
+
+        assertEquals(0.0, lt.eval(Double.NaN, 5.0));
+        assertEquals(0.0, lte.eval(Double.NaN, 5.0));
+        assertEquals(0.0, gt.eval(Double.NaN, 5.0));
+        assertEquals(0.0, gte.eval(Double.NaN, 5.0));
+        assertEquals(0.0, eq.eval(Double.NaN, Double.NaN));
+        assertEquals(1.0, neq.eval(Double.NaN, Double.NaN));
+    }
+
+    @Test
+    void variableDefaultFallbackOnNaN() {
+        var expr = (MathEngine.Expr1) MathEngine.compile("{bonus:-10} * 2", "bonus");
+        assertEquals(20.0, expr.eval(Double.NaN), 1e-9);
+        assertEquals(10.0, expr.eval(5.0), 1e-9);
+    }
+
+    @Test
+    void shortCircuitAndTernarySkipUntakenBranch() {
+        AtomicInteger calls = new AtomicInteger();
+        MathFunction.register("probe_side_effect", x -> {
+            calls.incrementAndGet();
+            return x;
+        }, false);
+
+        var andExpr = (MathEngine.Expr1) MathEngine.compile("x > 0 && probe_side_effect(1)", "x");
+        assertEquals(0.0, andExpr.eval(0.0));
+        assertEquals(0, calls.get());
+        assertEquals(1.0, andExpr.eval(5.0));
+        assertEquals(1, calls.get());
+
+        var ternary = (MathEngine.Expr1) MathEngine.compile("x > 0 ? 10 : probe_side_effect(20)", "x");
+        assertEquals(10.0, ternary.eval(1.0));
+        assertEquals(1, calls.get());
+        assertEquals(20.0, ternary.eval(0.0));
+        assertEquals(2, calls.get());
+    }
+
+    @Test
+    void customFunctionsAndBuiltins() {
+        MathFunction.register("double_it", x -> x * 2.0);
+        var expr = (MathEngine.Expr1) MathEngine.compile("double_it(x) + map(x, 0, 10, 0, 100)", "x");
+        assertEquals(60.0, expr.eval(5.0), 1e-9);
+
+        var randExpr = (MathEngine.Expr1) MathEngine.compile("rand(x)", "x");
+        double v = randExpr.eval(10.0);
+        assertTrue(v >= 0.0 && v < 10.0);
+    }
+
+    @Test
+    void parseErrorProvidesDiagnosticCaret() {
+        MathParseException ex = assertThrows(MathParseException.class, () -> MathEngine.compile("1 + (2 * 3"));
+        assertTrue(ex.getMessage().contains("Mismatched parentheses"));
+        assertTrue(ex.getMessage().contains("^"));
+    }
+
+    @Test
+    void lruCacheEvictsOldEntries() {
+        MathEngine.setMaxCacheSize(2);
+        MathEngine.compile("x + 1", "x");
+        MathEngine.compile("x + 2", "x");
+        MathEngine.compile("x + 3", "x");
+        assertEquals(2, MathEngine.cacheSize());
+    }
+}

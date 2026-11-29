@@ -21,6 +21,7 @@ Paper / Folia 插件模块化基础库。所有模块独立拆分，按需引入
 | `aether-packet` | 虚拟实体、元数据与视野管理 |
 | `aether-hook` | Vault、LuckPerms、SkinsRestorer 等软依赖桥接 |
 | `aether-common` | 数字格式化、冷却、物品序列化、滑动统计、更新检查等常用工具 |
+| `aether-math` | 高性能数学表达式解析与求值引擎 |
 
 ## 引入依赖
 
@@ -57,6 +58,7 @@ dependencies {
     implementation("com.aether:aether-hook")
     implementation("com.aether:aether-packet")
     implementation("com.aether:aether-common")
+    implementation("com.aether:aether-math")
 }
 ```
 

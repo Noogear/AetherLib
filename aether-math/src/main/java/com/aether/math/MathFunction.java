@@ -1,0 +1,266 @@
+package com.aether.math;
+
+import org.objectweb.asm.MethodVisitor;
+import org.objectweb.asm.Opcodes;
+
+import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.DoubleBinaryOperator;
+import java.util.function.DoubleUnaryOperator;
+import java.util.function.Function;
+
+/**
+ * Built-in math functions and custom function registry with direct bytecode emission.
+ */
+public enum MathFunction {
+
+    ABS(1, a -> Math.abs(a[0]), "abs"),
+    ROUND(1, a -> (double) Math.round(a[0]), null) {
+        @Override
+        public void emit(MethodVisitor mv, int argCount) {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", "round", "(D)J", false);
+            mv.visitInsn(Opcodes.L2D);
+        }
+    },
+    CEIL(1, a -> Math.ceil(a[0]), "ceil"),
+    FLOOR(1, a -> Math.floor(a[0]), "floor"),
+    SQRT(1, a -> Math.sqrt(a[0]), "sqrt"),
+    CBRT(1, a -> Math.cbrt(a[0]), "cbrt"),
+    SIN(1, a -> Math.sin(a[0]), "sin"),
+    COS(1, a -> Math.cos(a[0]), "cos"),
+    TAN(1, a -> Math.tan(a[0]), "tan"),
+    ASIN(1, a -> Math.asin(a[0]), "asin"),
+    ACOS(1, a -> Math.acos(a[0]), "acos"),
+    ATAN(1, a -> Math.atan(a[0]), "atan"),
+    SINH(1, a -> Math.sinh(a[0]), "sinh"),
+    COSH(1, a -> Math.cosh(a[0]), "cosh"),
+    TANH(1, a -> Math.tanh(a[0]), "tanh"),
+    LOG(1, a -> Math.log10(a[0]), "log10"),
+    LN(1, a -> Math.log(a[0]), "log"),
+
+    MIN(2, a -> Math.min(a[0], a[1]), "min"),
+    MAX(2, a -> Math.max(a[0], a[1]), "max"),
+    STEP(2, a -> step(a[0], a[1]), null) {
+        @Override
+        public void emit(MethodVisitor mv, int argCount) {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "step", "(DD)D", false);
+        }
+    },
+
+    SIGN(1, a -> Math.signum(a[0]), "signum"),
+    SATURATE(1, a -> saturate(a[0]), null) {
+        @Override
+        public void emit(MethodVisitor mv, int argCount) {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "saturate", "(D)D", false);
+        }
+    },
+    CLAMP(3, a -> clamp(a[0], a[1], a[2]), null) {
+        @Override
+        public void emit(MethodVisitor mv, int argCount) {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "clamp", "(DDD)D", false);
+        }
+    },
+    LERP(3, a -> lerp(a[0], a[1], a[2]), null) {
+        @Override
+        public void emit(MethodVisitor mv, int argCount) {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "lerp", "(DDD)D", false);
+        }
+    },
+    SMOOTHSTEP(3, a -> smoothstep(a[0], a[1], a[2]), null) {
+        @Override
+        public void emit(MethodVisitor mv, int argCount) {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "smoothstep", "(DDD)D", false);
+        }
+    },
+    MAP(5, a -> map(a[0], a[1], a[2], a[3], a[4]), null) {
+        @Override
+        public void emit(MethodVisitor mv, int argCount) {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "map", "(DDDDD)D", false);
+        }
+    },
+
+    RAND(1, null, null) {
+        @Override
+        public boolean isFoldable() {
+            return false;
+        }
+
+        @Override
+        public double apply(double[] args) {
+            return ThreadLocalRandom.current().nextDouble() * args[0];
+        }
+
+        @Override
+        public void emit(MethodVisitor mv, int argCount) {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC,
+                    "java/util/concurrent/ThreadLocalRandom", "current",
+                    "()Ljava/util/concurrent/ThreadLocalRandom;", false);
+            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL,
+                    "java/util/concurrent/ThreadLocalRandom", "nextDouble", "()D", false);
+            mv.visitInsn(Opcodes.DMUL);
+        }
+    };
+
+    static final String INTERNAL_NAME = MathFunction.class.getName().replace('.', '/');
+    private static final ConcurrentHashMap<String, RegisteredFunction> CUSTOM_REGISTRY = new ConcurrentHashMap<>();
+
+    public static double saturate(double x) {
+        return Math.max(0.0, Math.min(1.0, x));
+    }
+
+    public static double step(double edge, double x) {
+        return x >= edge ? 1.0 : 0.0;
+    }
+
+    public static double clamp(double value, double min, double max) {
+        return Math.max(min, Math.min(max, value));
+    }
+
+    public static double lerp(double a, double b, double t) {
+        return a + (b - a) * t;
+    }
+
+    public static double smoothstep(double edge0, double edge1, double x) {
+        double t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)));
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    public static double map(double x, double inMin, double inMax, double outMin, double outMax) {
+        return outMin + (outMax - outMin) * ((x - inMin) / (inMax - inMin));
+    }
+
+    private final int argCount;
+    private final Function<double[], Double> evaluator;
+    private final String jvmMethodName;
+
+    MathFunction(int argCount, Function<double[], Double> evaluator, String jvmMethodName) {
+        this.argCount = argCount;
+        this.evaluator = evaluator;
+        this.jvmMethodName = jvmMethodName;
+    }
+
+    public static MathFunction fromName(String name) {
+        try {
+            return valueOf(name.toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
+        }
+    }
+
+    public static void register(String name, int argCount, Function<double[], Double> evaluator) {
+        register(name, argCount, evaluator, true);
+    }
+
+    public static void register(String name, int argCount, Function<double[], Double> evaluator, boolean foldable) {
+        if (argCount < 1 || argCount > 16) {
+            throw new IllegalArgumentException("argCount must be 1-16, got: " + argCount);
+        }
+        CUSTOM_REGISTRY.put(name.toLowerCase(Locale.ROOT),
+                new RegisteredFunction(argCount, evaluator, foldable, null, null));
+    }
+
+    public static void register(String name, DoubleUnaryOperator op) {
+        register(name, op, true);
+    }
+
+    public static void register(String name, DoubleUnaryOperator op, boolean foldable) {
+        CUSTOM_REGISTRY.put(name.toLowerCase(Locale.ROOT),
+                new RegisteredFunction(1, args -> op.applyAsDouble(args[0]), foldable, op, null));
+    }
+
+    public static void register(String name, DoubleBinaryOperator op) {
+        register(name, op, true);
+    }
+
+    public static void register(String name, DoubleBinaryOperator op, boolean foldable) {
+        CUSTOM_REGISTRY.put(name.toLowerCase(Locale.ROOT),
+                new RegisteredFunction(2, args -> op.applyAsDouble(args[0], args[1]), foldable, null, op));
+    }
+
+    public static void unregister(String name) {
+        CUSTOM_REGISTRY.remove(name.toLowerCase(Locale.ROOT));
+    }
+
+    public static RegisteredFunction lookupCustom(String name) {
+        return CUSTOM_REGISTRY.get(name.toLowerCase(Locale.ROOT));
+    }
+
+    public static double invoke(String name, double[] args) {
+        RegisteredFunction func = CUSTOM_REGISTRY.get(name);
+        if (func == null) {
+            throw new IllegalStateException("Custom math function not found: " + name);
+        }
+        return func.evaluator().apply(args);
+    }
+
+    public static double invoke1(String name, double a0) {
+        RegisteredFunction func = CUSTOM_REGISTRY.get(name);
+        if (func == null) {
+            throw new IllegalStateException("Custom math function not found: " + name);
+        }
+        if (func.unaryOp() != null) {
+            return func.unaryOp().applyAsDouble(a0);
+        }
+        return func.evaluator().apply(new double[]{a0});
+    }
+
+    public static double invoke2(String name, double a0, double a1) {
+        RegisteredFunction func = CUSTOM_REGISTRY.get(name);
+        if (func == null) {
+            throw new IllegalStateException("Custom math function not found: " + name);
+        }
+        if (func.binaryOp() != null) {
+            return func.binaryOp().applyAsDouble(a0, a1);
+        }
+        return func.evaluator().apply(new double[]{a0, a1});
+    }
+
+    public static double invoke3(String name, double a0, double a1, double a2) {
+        RegisteredFunction func = CUSTOM_REGISTRY.get(name);
+        if (func == null) {
+            throw new IllegalStateException("Custom math function not found: " + name);
+        }
+        return func.evaluator().apply(new double[]{a0, a1, a2});
+    }
+
+    static void emitCustom(MethodVisitor mv, int argCount) {
+        if (argCount <= 3) {
+            String desc = switch (argCount) {
+                case 1 -> "(Ljava/lang/String;D)D";
+                case 2 -> "(Ljava/lang/String;DD)D";
+                case 3 -> "(Ljava/lang/String;DDD)D";
+                default -> throw new AssertionError();
+            };
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "invoke" + argCount, desc, false);
+        } else {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "invoke", "(Ljava/lang/String;[D)D", false);
+        }
+    }
+
+    public int getArgCount() {
+        return argCount;
+    }
+
+    public boolean isFoldable() {
+        return true;
+    }
+
+    public double apply(double[] args) {
+        return evaluator.apply(args);
+    }
+
+    public void emit(MethodVisitor mv, int argCount) {
+        String desc = argCount == 1 ? "(D)D" : "(DD)D";
+        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", jvmMethodName, desc, false);
+    }
+
+    public record RegisteredFunction(
+            int argCount,
+            Function<double[], Double> evaluator,
+            boolean foldable,
+            DoubleUnaryOperator unaryOp,
+            DoubleBinaryOperator binaryOp
+    ) {
+    }
+}
