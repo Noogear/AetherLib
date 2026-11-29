@@ -126,7 +126,7 @@ public final class TrMenuParser {
         }
         Map<String, List<String>> result = new LinkedHashMap<>();
         if (raw instanceof ConfigNode.ScalarNode scalar) {
-            String s = scalar.asString();
+            String s = (scalar.value() != null ? String.valueOf(scalar.value()) : null);
             if (s != null && !s.isBlank()) {
                 result.put("all", List.of(s.trim()));
             }
@@ -144,7 +144,7 @@ public final class TrMenuParser {
                 String clickKey = entry.key().trim().toLowerCase(Locale.ROOT);
                 ConfigNode val = entry.value();
                 if (val instanceof ConfigNode.ScalarNode scalar) {
-                    String s = scalar.asString();
+                    String s = (scalar.value() != null ? String.valueOf(scalar.value()) : null);
                     if (s != null && !s.isBlank()) {
                         result.put(clickKey, List.of(s.trim()));
                     }
@@ -164,8 +164,8 @@ public final class TrMenuParser {
         if (node instanceof ConfigNode.ListNode listNode) {
             List<String> titles = extractStrings(listNode);
             if (!titles.isEmpty()) return titles;
-        } else if (node instanceof ConfigNode.ScalarNode scalar && scalar.asString() != null) {
-            return List.of(scalar.asString());
+        } else if (node instanceof ConfigNode.ScalarNode scalar && (scalar.value() != null ? String.valueOf(scalar.value()) : null) != null) {
+            return List.of((scalar.value() != null ? String.valueOf(scalar.value()) : null));
         }
         return List.of("");
     }
@@ -173,8 +173,8 @@ public final class TrMenuParser {
     private static List<String> extractStrings(ConfigNode.ListNode listNode) {
         List<String> out = new ArrayList<>(listNode.elements().size());
         for (ConfigNode elem : listNode.elements()) {
-            if (elem instanceof ConfigNode.ScalarNode scalar && scalar.asString() != null) {
-                out.add(scalar.asString());
+            if (elem instanceof ConfigNode.ScalarNode scalar && (scalar.value() != null ? String.valueOf(scalar.value()) : null) != null) {
+                out.add((scalar.value() != null ? String.valueOf(scalar.value()) : null));
             }
         }
         return out;
@@ -191,7 +191,7 @@ public final class TrMenuParser {
     private static @Nullable ConfigNode firstNode(ConfigSection sec, String... keys) {
         for (String key : keys) {
             if (sec.has(key)) {
-                return sec.rawNode(key);
+                var entry = sec.node().entries().get(key); return entry != null ? entry.value() : null;
             }
         }
         return null;
