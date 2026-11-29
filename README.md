@@ -17,7 +17,7 @@
 | **命令框架** | `com.aether:aether-command` | Paper 1.21.4+ 原生 Brigadier 命令框架：`AetherCommandRegistrar`（安全挂载 `LifecycleEvents.COMMANDS`）、流式 `AetherCommandBuilder`、玩家/选择器解析、前缀补全与配置重载诊断输出。 |
 | **运行时与线程优化** | `com.aether:aether-runtime` | Folia 优先的高并发运行时设施：单写者异步分片事件循环（`ShardedEventLoop` / `ShardedEventLoopGroup`）、O(1) 256 槽时间轮（`TickWheel`）、解耦帧尾刷盘钩子（`FrameFlusher`）、独立后台 IO 池（`BackgroundIoExecutor`）、统一调度器（`AetherScheduler`）、无强引用空间键（`BlockPos` / `ChunkKey`）、无锁乐观读区块索引（`LoadedChunkRegistry`）与区块级预算区域调度桥（`RegionWorkDispatcher`）。 |
 | **多方言数据库** | `com.aether:aether-database` | 零 ORM 高性能持久层：`AetherDatabase`（SQLite WAL 单写连接 + MySQL / MariaDB / PostgreSQL HikariCP 连接池）、跨方言类型与便携 UPSERT 生成（`SqlDialect`）、版本化 DDL 迁移器（`SchemaMigrator`）与高并发写合并批处理器（`WriteBehindBatcher`）。 |
-| **YAML GUI 引擎** | `com.aether:aether-gui` | 基于 **Sparrow-UI** 的声明式 YAML 菜单引擎：支持字符矩阵布局、1.21+ 物品属性与头颅染色、静态图标零分配共享缓存、基于 `Signal` 的单槽位局部响应式重绘、异步物品加载、异步分页与下一页预取（`Page.async` + `prefetch`）、点击节流与权限守卫。 |
+| **YAML GUI 引擎** | `com.aether:aether-gui` | 基于 **Sparrow-UI** 的极致性能 TrMenu 风格声明式菜单引擎：支持跨玩家共享 `Structure` / 冻结 `Pane` / 静态 `Item` 与子 `Pane` 复用、加载期预编译条件与分点击动作、`Signal` 单槽位局部响应式重绘、异步分页与下一页预取（`Page.async` + `prefetch`）、点击节流与原生窗口导航栈。 |
 | **PacketEvents 发包层** | `com.aether:aether-packet` | 纯发包虚拟实体与空间视野引擎：无冲突 ID 分配（`EntityIdAllocator`）、跨版本元数据索引表（`MetadataSchemaRegistry`，兼容 1.21.4 ~ 26.3 含 1.21.9+ 索引变更）、脏追踪与覆盖层回滚容器（`MetadataContainer`）、原子 Bundle 与零拷贝 `retainedDuplicate` 多端广播发包器（`PacketDispatcher`，实现 `FrameFlusher`）、`VirtualEntity`、防抖交互路由（`PacketInteractionRouter<T>`）及无锁空间视野追踪（`WorldSpatialGrid` / `SpatialViewerTracker`）。 |
 | **第三方零硬依赖桥接** | `com.aether:aether-hook` | 基于 `MethodHandle`/反射的可选依赖桥接（缺失目标插件时零报错）：事件驱动延迟挂钩（`DeferredPluginHook`，解决 Paper 插件软依赖加载顺序问题）、`VaultEconomyBridge`、`LuckPermsBridge`、缓存权限与数值限额解析（`PermissionLimitResolver`）及异步皮肤服务（`SkinsRestorerBridge` / `SkinService`）。 |
 | **通用工具与指标** | `com.aether:aether-common` | 轻量通用组件：紧凑数字格式化（`NumberFormatUtil`，如 `1.2K`/`3.5M`）、零 GC 60 槽滑动窗口统计（`SlidingSalesTracker`）、Folia 批量汇总通知（`BatchedNotifierService`）、Paper 原生物品字节序列化（`InventorySerializer`）、线程安全冷却管理（`CooldownManager`）、GitHub Releases 异步更新检查（`GitHubUpdateChecker`）与快速三角函数查表（`FastTrig`）。 |
@@ -65,157 +65,152 @@ dependencies {
 
 ---
 
-## YAML GUI 引擎（`aether-gui`）深度指南
+## YAML GUI 引擎（`aether-gui`）— TrMenu 风格与极致性能设计
 
-### Sparrow-UI 性能优化特性
+### 核心性能优化机制（深度利用 Sparrow-UI）
 
-`aether-gui` 在声明式 YAML 之上完整打通了 Sparrow-UI 的核心性能能力：
+1. **跨玩家共享 `Structure`、`Pane` 与 `Item` 图（零分配打开）**：
+   - 加载 YAML 时仅编译一次 `Structure.of(...)` 与 `Item` 实例，当 `Options.Shared-Pane: true`（默认开启）时，整张冻结的 `NormalPane` 在所有在线玩家间共享。
+   - 动态内容通过 Sparrow-UI 的 `RenderContext#player()` 和 `Window#data(MenuSessionData.class)` 按需读取当前玩家与会话上下文，实现 **千人并发打开零 `Structure`/零 `Pane`/零 `Item` 对象分配**。
+2. **全局静态物品与共享子 `Pane` 复用**：
+   - 无占位符、无条件、无点击动作的边框/装饰自动进入 `TrMenuRegistry` 全局 `Item.simple(...)` 共享池。
+   - 可通过 `registry.registerSharedSubPane('N', sharedNavbarPane)` 将公共导航栏/顶栏作为共享子 `Pane` 嵌入任意菜单。
+3. **加载期全量预编译（点击与渲染零字符串解析）**：
+   - `condition:`（支持 `&&`、`||`、`!`、`perm:`、`context:` 及自定义 Java 谓词）在加载时编译为函数式 Lambda。
+   - `actions:`（支持 `all`、`left`、`right`、`shift_left`、`shift_right`、`middle`、`drop`、`offhand`）在加载时编译为 `EnumMap<ClickType, List<TrAction>>`，点击时直接 O(1) 查表执行。
+4. **`Signal` 单槽位局部响应式重绘 + 模板 O(1) 克隆**：
+   - `registry.bindSignals("main", 'A', balanceSignal)` 底层绑定 `ItemBuilder#dependsOn(...)`，状态变更仅重绘单个槽位。
+   - 需要为单名玩家挂载独立 `Page` 或 `Scroll` 时，`compiledMenu.copyPaneBuilder()` 通过 Sparrow-UI `Pane.Builder#copy()` O(1) 浅拷贝已预填充的静态模板。
+5. **异步分页 + 自动预取下一页**：
+   - `PaginatedGuiBuilder#openAsync(...)` 基于 `Page.async(ioExecutor, fetcher, totalPages)` 异步加载数据，并在打开与每次翻页时自动调用 `page.prefetch(nextPage)` 预热下一页。
+6. **内置点击节流守卫**：
+   - 支持全局 `Options.Min-Click-Delay` 与单图标 `throttle:`，直接挂载 Sparrow-UI `ItemGuards.throttle(...)`。
 
-1. **静态图标共享缓存（零分配）**：不含 `{placeholder}` 的边框与静态装饰物品通过 `Item.simple(...)` 缓存为共享实例，百人同时打开菜单也不重复构造 `ItemStack`。
-2. **`Signal` 局部槽位重绘**：通过 `SparrowGuiBuilder#reactiveButton(symbol, resolverSupplier, signals...)` 绑定 Sparrow-UI `Signal<?>`，状态变更时仅重绘对应单个槽位，绝不重建整张菜单。
-3. **异步物品渲染（防主/区域线程卡顿）**：通过 `SparrowGuiBuilder#asyncButton(...)` 先立即展示占位物品，再在后台线程解析头颅纹理或数据库统计并无感替换。
-4. **异步分页 + 下一页预取**：`PaginatedGuiBuilder#openAsync(...)` 底层采用 `Page.async(ioExecutor, fetcher, totalPages)`，并在打开及每次翻页时自动调用 `page.prefetch(nextPage)` 预加载下一页数据，翻页零等待。
-5. **响应式实时分页**：`PaginatedGuiBuilder#openReactive(...)` 绑定 `Signal<List<Item>>`，底层集合增删时自动增量同步界面。
-6. **内置点击节流与权限守卫**：在 YAML 中声明 `click-throttle-ms` 与 `permission` 会自动挂载 `ItemGuards.throttle(...)` 和 `ItemGuards.permission(...)`，防止连点刷包与越权触发。
-7. **按槽位按需刷新**：仅在 YAML 中显式配置 `update-ticks` 或 `update-on-click: true` 的按钮才会开启定时或点击后重绘，其余按钮保持静态常量零开销。
-
-### YAML 菜单文件格式规范
-
-#### 示例 1：常规交互菜单（`menus/main.yml`）
+### TrMenu 风格 YAML 菜单格式（`menus/main.yml`）
 
 ```yaml
-# 支持 MiniMessage 与 {placeholder} 占位符
-title: "<gradient:#5eead4:#38bdf8><bold>主菜单</bold></gradient> <gray>({player})"
+# 支持单行字符串或列表（列表配合 Options.Title-Update 启用动画标题）
+Title: '<gradient:#5eead4:#38bdf8><bold>主菜单</bold></gradient> <gray>({player})'
 
-# 1~6 行，每行 9 个字符；# 默认作为背景填充符
-layout:
-  - "#########"
-  - "#..A.B..#"
-  - "#...C...#"
-  - "####X####"
+Options:
+  Title-Update: 0          # 标题刷新间隔（tick），0 表示静态
+  Min-Click-Delay: 150     # 全局默认点击节流（毫秒）
+  Back-On-Close: false     # 按 ESC 关闭时是否自动回到上一级窗口
+  Shared-Pane: true        # 开启跨玩家共享冻结 Pane（极致性能，默认 true）
 
-# 静态装饰物品定义（键为单个布局字符）
-items:
-  "#":
-    material: GRAY_STAINED_GLASS_PANE
-    name: " "
-    hide-tooltip: true
+# 支持 TrMenu 反引号写法 '`#########`' 或普通字符串 '#########'
+Layout:
+  - '`#########`'
+  - '`#..A.B..#`'
+  - '`#...C...#`'
+  - '`####X####`'
 
-# 可交互按钮定义（键为单个布局字符）
-buttons:
+Icons:
+  # 纯静态装饰：自动共享为全局唯一 StaticItem，零额外内存开销
+  '#':
+    display:
+      material: GRAY_STAINED_GLASS_PANE
+      name: ' '
+      hide-tooltip: true
+
+  # 动态图标 + 条件优先级子图标（icons:）+ 分点击类型动作（actions:）
   A:
-    action: "open_shop"                 # 绑定到 SparrowGuiBuilder#onAction("open_shop", ...)
-    permission: "myplugin.shop"         # 可见性校验 + 点击权限守卫（无权限自动隐藏为填充物）
-    visible-contexts: ["normal", "vip"] # 可选：仅在指定 contextTag 下显示
-    click-sound: "ui.button.click:0.8:1.2" # 格式：sound_key[:volume[:pitch]]
-    click-throttle-ms: 250              # 点击防抖节流（毫秒）
-    update-ticks: 20                    # 可选：每 20 tick 局部刷新该槽位（0 表示不定时刷新）
-    update-on-click: false              # 可选：点击后自动重绘该槽位
-    item:
+    update: 20             # 可选：每 20 tick 局部刷新该槽位（不写或 0 则按 Signal/静态渲染）
+    refresh-on-click: true # 可选：点击后立即局部重绘该槽位
+    throttle: 250          # 可选：覆盖全局点击节流（毫秒）
+    display:
       material: EMERALD
       amount: 1
-      name: "<green>商店 <gray>(余额: {balance})"
+      name: '<green>道具商店 <gray>(余额: {balance})'
+      shiny: true          # 等价于 glow: true（1.21+ 附魔光效）
+      item-model: 'myplugin:shop_icon'
+      custom-model-data: 1001
+      flags: [HIDE_ATTRIBUTES]
       lore:
-        - "<gray>点击打开道具商店"
-        - "<yellow>当前折扣: <white>{discount}%"
-      glow: true                        # 附魔光效（1.21+ setEnchantmentGlintOverride）
-      hide-tooltip: false
-      item-model: "myplugin:shop_icon"  # 1.21.4+ 原生 item_model 命名空间键
-      custom-model-data: 1001           # 兼容 CustomModelData
-      item-flags:
-        - HIDE_ATTRIBUTES
+        - '<gray>左键：快速购买'
+        - '<gray>右键：查看详情'
+    # TrMenu 风格条件子图标：按顺序匹配首个满足 condition 的变体，均不满足则回退到主 display
+    icons:
+      - condition: 'perm:myplugin.vip && !context:locked'
+        display:
+          material: DIAMOND
+          name: '<aqua>VIP 专属商店 <gray>(8折)'
+          shiny: true
+          lore:
+            - '<yellow>已激活 VIP 折扣！'
+        actions:
+          all:
+            - 'sound: ui.button.click:0.8:1.2'
+            - 'open: vip_shop'
+    actions:
+      left:
+        - 'sound: ui.button.click:0.8:1.0'
+        - 'call: buy_item'
+      right:
+        - 'tell: <yellow>正在打开预览...'
+        - 'open: shop_preview'
+      shift_left:
+        - 'console: give {player} emerald 1'
 
   B:
-    action: "open_profile"
-    click-throttle-ms: 300
-    item:
+    display:
       material: PLAYER_HEAD
-      head: "player:{player}"           # 支持 "player:<名>"、"base64:<纹理>" 或原始 Base64
-      name: "<aqua>个人档案"
-      lore:
-        - "<gray>查看你的统计数据"
+      skull: 'player:{player}' # 支持 player:<名> / base64:<纹理> / 原始 Base64
+      name: '<aqua>个人资料'
+    actions:
+      all:
+        - 'command: profile'
 
   C:
-    action: "toggle_mode"
-    update-on-click: true
-    item:
+    display:
       material: LEATHER_CHESTPLATE
-      color: "#38BDF8"                  # 十六进制染色（支持皮革甲、药水、地图）
-      name: "<gold>切换模式"
+      color: '#38BDF8'         # 支持皮革甲、药水、地图十六进制染色
+      name: '<gold>外观设置'
+    actions:
+      all:
+        - 'open: cosmetics'
 
   X:
-    action: "close"                     # 内置动作：直接关闭当前窗口
-    click-sound: "block.wooden_door.close:0.6:1.0"
-    material: BARRIER                   # 简化写法：不嵌套 item: 节点也可直接写物品字段
-    name: "<red>关闭菜单"
+    display:
+      material: BARRIER
+      name: '<red>返回 / 关闭'
+    actions:
+      left:
+        - 'back'               # 返回 Sparrow-UI 上一级窗口（若为根窗口则关闭）
+      right:
+        - 'close'              # 直接关闭窗口
 ```
 
-#### 示例 2：分页菜单（`menus/list.yml`）
+### 内置动作前缀速查
 
-```yaml
-title: "<gold>物品列表"
-
-# 约定保留字符：
-#   . = 分页内容槽位（数量自动决定每页容量）
-#   < = 上一页   > = 下一页   B = 返回/关闭
-#   # = 主边框   = = 次边框   L / R = 顶部左右扩展功能槽
-layout:
-  - "L#######R"
-  - "#.......#"
-  - "#.......#"
-  - "#.......#"
-  - "#.......#"
-  - "###<B>###"
-
-items:
-  "#":
-    material: BLACK_STAINED_GLASS_PANE
-    name: " "
-    hide-tooltip: true
-  "<":
-    material: ARROW
-    name: "<yellow>上一页 <gray>({current}/{total})"
-    click-sound: "item.book.page_turn:0.8:1.0"
-  ">":
-    material: ARROW
-    name: "<yellow>下一页 <gray>({current}/{total})"
-    click-sound: "item.book.page_turn:0.8:1.1"
-  "B":
-    material: BARRIER
-    name: "<red>返回"
-    click-sound: "ui.button.click:0.7:0.9"
-```
+| 前缀 | 作用 |
+| :--- | :--- |
+| `close` | 关闭当前窗口 |
+| `back` | 返回上一级导航窗口（若无上一级则关闭） |
+| `refresh` | 立即局部重绘当前被点击的槽位 |
+| `sound: <key[:vol[:pitch]]>` | 播放 Adventure 音效 |
+| `tell: <minimessage>` | 向玩家发送 MiniMessage 消息（自动替换会话占位符） |
+| `open: <menuId>` | 使用 Sparrow-UI 导航栈切换到注册表中的目标菜单 |
+| `command: <cmd>` / `console: <cmd>` | 以玩家或控制台身份执行命令（支持 `{player}`） |
+| `call: <handlerId>` | 触发通过 `TrMenuRegistry#registerAction` 注册的 Java 回调 |
 
 ### Java 接入示例
 
 ```java
-// 1. 响应式普通菜单（仅当 balanceSignal 变化时局部重绘 'A' 槽位）
-MutableSignal<Double> balanceSignal = Signals.mutable(1000.0);
+TrMenuRegistry menus = new TrMenuRegistry()
+    .registerCondition("has_money", (player, arg) -> vaultBridge.has(player, Double.parseDouble(arg)))
+    .registerAction("buy_item", (click, session) -> handleBuy(click.player()))
+    .bindSignals("main", 'A', balanceSignal);
 
-new SparrowGuiBuilder(mainLayout)
-    .placeholders(AetherMessageService.placeholder("player", player.getName()))
-    .reactiveButton('A', () -> new TagResolver[] {
-        AetherMessageService.placeholder("balance", NumberFormatUtil.formatCompact(balanceSignal.get())),
-        AetherMessageService.placeholder("discount", 15)
-    }, balanceSignal)
-    .onAction("open_shop", (p, act) -> openShop(p))
-    .open(player);
+// 加载并预编译（生成共享 Structure、共享 Item、共享冻结 Pane）
+menus.loadAndCompile("main", mainYamlSection);
+menus.loadAndCompile("vip_shop", vipShopYamlSection);
 
-// 2. 异步数据库分页菜单（自动预取下一页，翻页零卡顿）
-PaginatedGuiBuilder.openAsync(
-    player,
-    GuiItems.mm(listLayout.title()),
-    ioExecutor,
-    pageIndex -> queryPageItemsFromDb(player.getUniqueId(), pageIndex, 28),
-    () -> queryTotalPages(player.getUniqueId(), 28),
-    null,
-    null,
-    () -> openMainMenu(player),
-    listLayout,
-    Material.GRAY_STAINED_GLASS_PANE,
-    GuiItems.mm("<red>返回"),
-    GuiItems.mm("<red>关闭")
-);
+// 极速打开（复用共享 Pane，仅传入轻量会话上下文）
+menus.open("main", player, MenuSessionData.ofContext(
+    "normal",
+    AetherMessageService.placeholder("balance", NumberFormatUtil.formatCompact(balance))
+));
 ```
 
 ---
@@ -260,7 +255,7 @@ registrar.register(
     AetherCommandBuilder.literal("myplugin")
         .requiresPermission("myplugin.use")
         .onNonPlayer(sender -> messages.send(sender, "player-only"))
-        .executesPlayer((player, ctx) -> openMainMenu(player))
+        .executesPlayer((player, ctx) -> menus.open("main", player))
         .build(),
     "Main command",
     List.of("mp")
