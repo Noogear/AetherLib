@@ -13,5 +13,6 @@ include(
     "aether-command",
     "aether-gui",
     "aether-hook",
-    "aether-packet"
+    "aether-packet",
+    "aether-hologram"
 )

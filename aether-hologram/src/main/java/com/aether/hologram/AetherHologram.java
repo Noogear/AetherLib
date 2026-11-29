@@ -1,0 +1,358 @@
+package com.aether.hologram;
+
+import com.aether.packet.PacketDispatcher;
+import com.aether.runtime.spatial.ChunkKey;
+import com.github.retrooper.packetevents.PacketEvents;
+import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
+import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes;
+import com.github.retrooper.packetevents.protocol.entity.type.EntityType;
+import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.util.Vector3d;
+import com.github.retrooper.packetevents.util.Vector3f;
+import com.github.retrooper.packetevents.wrapper.PacketWrapper;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerDestroyEntities;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityMetadata;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity;
+import org.bukkit.Bukkit;
+import org.bukkit.Location;
+import org.bukkit.entity.Player;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
+
+/**
+ * Base packet-driven Display hologram using {@link PacketDispatcher} for version-bucketed
+ * zero-copy broadcasts and atomic bundle spawning.
+ */
+public abstract class AetherHologram {
+
+    // Verified across Minecraft 1.21.4+ Display SynchedEntityData layout.
+    protected static final int IDX_INTERPOLATION_DELAY = 8;
+    protected static final int IDX_INTERPOLATION_DURATION = 9;
+    protected static final int IDX_TELEPORT_DURATION = 10;
+    protected static final int IDX_SCALE = 12;
+    protected static final int IDX_BILLBOARD = 15;
+    protected static final int IDX_BRIGHTNESS = 16;
+    protected static final int IDX_VIEW_RANGE = 17;
+
+    private static final Optional<Vector3d> ZERO_VELOCITY = Optional.of(Vector3d.zero());
+
+    protected final String id;
+    protected final int entityId;
+    protected final UUID entityUuid;
+
+    protected volatile String worldName;
+    protected volatile double x;
+    protected volatile double y;
+    protected volatile double z;
+    protected volatile ChunkKey chunkKey;
+
+    protected volatile RenderMode renderMode = RenderMode.NEARBY;
+    protected volatile double viewDistanceSq = 48.0 * 48.0;
+    protected volatile HologramDisplayOptions options;
+    protected volatile Predicate<Player> viewCondition = player -> true;
+    protected volatile boolean destroyed;
+
+    protected final Set<UUID> viewers = ConcurrentHashMap.newKeySet();
+    protected final Set<UUID> explicitViewers = ConcurrentHashMap.newKeySet();
+    protected final Set<UUID> blacklistedViewers = ConcurrentHashMap.newKeySet();
+
+    protected AetherHologram(
+            String id,
+            int entityId,
+            String worldName,
+            double x,
+            double y,
+            double z,
+            HologramDisplayOptions options
+    ) {
+        this.id = Objects.requireNonNull(id, "id");
+        this.entityId = entityId;
+        this.entityUuid = UUID.randomUUID();
+        this.worldName = Objects.requireNonNull(worldName, "worldName");
+        this.x = x;
+        this.y = y;
+        this.z = z;
+        this.chunkKey = new ChunkKey(worldName, ((int) Math.floor(x)) >> 4, ((int) Math.floor(z)) >> 4);
+        this.options = options != null ? options : HologramDisplayOptions.DEFAULT;
+    }
+
+    public String id() {
+        return id;
+    }
+
+    public int entityId() {
+        return entityId;
+    }
+
+    public UUID entityUuid() {
+        return entityUuid;
+    }
+
+    public String worldName() {
+        return worldName;
+    }
+
+    public double x() {
+        return x;
+    }
+
+    public double y() {
+        return y;
+    }
+
+    public double z() {
+        return z;
+    }
+
+    public ChunkKey chunkKey() {
+        return chunkKey;
+    }
+
+    public RenderMode renderMode() {
+        return renderMode;
+    }
+
+    public AetherHologram renderMode(RenderMode mode) {
+        this.renderMode = Objects.requireNonNull(mode, "mode");
+        return this;
+    }
+
+    public double viewDistanceSq() {
+        return viewDistanceSq;
+    }
+
+    public AetherHologram viewDistance(double blocks) {
+        double clamped = Math.max(4.0, blocks);
+        this.viewDistanceSq = clamped * clamped;
+        return this;
+    }
+
+    public HologramDisplayOptions options() {
+        return options;
+    }
+
+    public AetherHologram options(HologramDisplayOptions options) {
+        this.options = Objects.requireNonNull(options, "options");
+        return this;
+    }
+
+    public AetherHologram viewCondition(Predicate<Player> condition) {
+        this.viewCondition = Objects.requireNonNull(condition, "condition");
+        return this;
+    }
+
+    public void addExplicitViewer(UUID playerId) {
+        explicitViewers.add(playerId);
+    }
+
+    public void removeExplicitViewer(UUID playerId) {
+        explicitViewers.remove(playerId);
+    }
+
+    public void blacklistViewer(UUID playerId) {
+        blacklistedViewers.add(playerId);
+    }
+
+    public void unblacklistViewer(UUID playerId) {
+        blacklistedViewers.remove(playerId);
+    }
+
+    public Set<UUID> viewers() {
+        return Collections.unmodifiableSet(viewers);
+    }
+
+    public boolean hasViewer(UUID playerId) {
+        return viewers.contains(playerId);
+    }
+
+    public boolean isDestroyed() {
+        return destroyed;
+    }
+
+    public boolean shouldView(Player player, Location playerLoc) {
+        if (destroyed || player == null || !player.isOnline()) {
+            return false;
+        }
+        UUID uuid = player.getUniqueId();
+        if (blacklistedViewers.contains(uuid)) {
+            return false;
+        }
+        RenderMode mode = this.renderMode;
+        if (mode == RenderMode.NONE) {
+            return false;
+        }
+        if (playerLoc.getWorld() == null || !playerLoc.getWorld().getName().equalsIgnoreCase(worldName)) {
+            return false;
+        }
+        if (mode == RenderMode.VIEWER_LIST) {
+            return explicitViewers.contains(uuid);
+        }
+        if (mode == RenderMode.NEARBY) {
+            double dx = playerLoc.getX() - x;
+            double dy = playerLoc.getY() - y;
+            double dz = playerLoc.getZ() - z;
+            if ((dx * dx + dy * dy + dz * dz) > viewDistanceSq) {
+                return false;
+            }
+        }
+        return viewCondition.test(player);
+    }
+
+    public void appendSpawnPackets(@Nullable Player viewer, List<PacketWrapper<?>> out) {
+        out.add(new WrapperPlayServerSpawnEntity(
+                entityId,
+                Optional.of(entityUuid),
+                entityType(),
+                new Vector3d(x, y, z),
+                0f, 0f, 0f,
+                0,
+                ZERO_VELOCITY
+        ));
+        List<EntityData<?>> meta = buildFullMetadata(viewer);
+        if (!meta.isEmpty()) {
+            out.add(new WrapperPlayServerEntityMetadata(entityId, meta));
+        }
+    }
+
+    public PacketWrapper<?> buildDestroyPacket() {
+        return new WrapperPlayServerDestroyEntities(entityId);
+    }
+
+    public void spawnFor(Player player, PacketDispatcher dispatcher) {
+        if (destroyed || player == null) {
+            return;
+        }
+        User user = resolveUser(player);
+        if (user == null) {
+            return;
+        }
+        if (!viewers.add(player.getUniqueId())) {
+            return;
+        }
+        List<PacketWrapper<?>> packets = new ArrayList<>(2);
+        appendSpawnPackets(player, packets);
+        dispatcher.writeAtomicBundle(user, packets);
+    }
+
+    public void despawnFor(Player player, PacketDispatcher dispatcher) {
+        if (player == null || !viewers.remove(player.getUniqueId())) {
+            return;
+        }
+        onViewerRemoved(player.getUniqueId());
+        User user = resolveUser(player);
+        if (user != null) {
+            dispatcher.writeOrSend(user, buildDestroyPacket());
+        }
+    }
+
+    public void despawnFor(UUID playerId, PacketDispatcher dispatcher) {
+        if (!viewers.remove(playerId)) {
+            return;
+        }
+        onViewerRemoved(playerId);
+        Player player = Bukkit.getServer() != null ? Bukkit.getPlayer(playerId) : null;
+        if (player != null && player.isOnline()) {
+            User user = resolveUser(player);
+            if (user != null) {
+                dispatcher.writeOrSend(user, buildDestroyPacket());
+            }
+        }
+    }
+
+    public void teleport(String newWorldName, double newX, double newY, double newZ, PacketDispatcher dispatcher) {
+        this.worldName = Objects.requireNonNull(newWorldName, "newWorldName");
+        this.x = newX;
+        this.y = newY;
+        this.z = newZ;
+        this.chunkKey = new ChunkKey(newWorldName, ((int) Math.floor(newX)) >> 4, ((int) Math.floor(newZ)) >> 4);
+        Collection<User> users = resolveActiveViewerUsers();
+        if (!users.isEmpty()) {
+            PacketWrapper<?> tp = new WrapperPlayServerEntityTeleport(
+                    entityId,
+                    new Vector3d(newX, newY, newZ),
+                    0f, 0f,
+                    false
+            );
+            dispatcher.broadcastSharedPacket(users, tp);
+        }
+    }
+
+    public void destroy(PacketDispatcher dispatcher) {
+        this.destroyed = true;
+        Collection<User> users = resolveActiveViewerUsers();
+        viewers.clear();
+        clearViewerState();
+        if (!users.isEmpty()) {
+            dispatcher.broadcastSharedPacket(users, buildDestroyPacket());
+        }
+    }
+
+    protected List<EntityData<?>> buildCommonDisplayMetadata() {
+        HologramDisplayOptions opt = this.options;
+        List<EntityData<?>> meta = new ArrayList<>(10);
+        if (opt.interpolationDuration() > 0) {
+            meta.add(new EntityData<>(IDX_INTERPOLATION_DELAY, EntityDataTypes.INT, 0));
+            meta.add(new EntityData<>(IDX_INTERPOLATION_DURATION, EntityDataTypes.INT, opt.interpolationDuration()));
+        }
+        if (opt.teleportDuration() > 0) {
+            meta.add(new EntityData<>(IDX_TELEPORT_DURATION, EntityDataTypes.INT, opt.teleportDuration()));
+        }
+        if (opt.scaleX() != 1.0f || opt.scaleY() != 1.0f || opt.scaleZ() != 1.0f) {
+            meta.add(new EntityData<>(IDX_SCALE, EntityDataTypes.VECTOR3F,
+                    new Vector3f(opt.scaleX(), opt.scaleY(), opt.scaleZ())));
+        }
+        meta.add(new EntityData<>(IDX_BILLBOARD, EntityDataTypes.BYTE, opt.billboard()));
+        if (opt.brightness() >= 0) {
+            meta.add(new EntityData<>(IDX_BRIGHTNESS, EntityDataTypes.INT, opt.brightness()));
+        }
+        meta.add(new EntityData<>(IDX_VIEW_RANGE, EntityDataTypes.FLOAT, opt.viewRange()));
+        return meta;
+    }
+
+    protected Collection<User> resolveActiveViewerUsers() {
+        if (viewers.isEmpty() || Bukkit.getServer() == null) {
+            return List.of();
+        }
+        List<User> list = new ArrayList<>(viewers.size());
+        for (UUID uuid : viewers) {
+            Player p = Bukkit.getPlayer(uuid);
+            if (p == null || !p.isOnline()) {
+                continue;
+            }
+            User u = resolveUser(p);
+            if (u != null) {
+                list.add(u);
+            }
+        }
+        return list;
+    }
+
+    protected static @Nullable User resolveUser(Player player) {
+        var api = PacketEvents.getAPI();
+        if (api == null || !api.isLoaded()) {
+            return null;
+        }
+        return api.getPlayerManager().getUser(player);
+    }
+
+    protected abstract EntityType entityType();
+
+    protected abstract List<EntityData<?>> buildFullMetadata(@Nullable Player viewer);
+
+    protected void onViewerRemoved(UUID playerId) {
+    }
+
+    protected void clearViewerState() {
+    }
+}
