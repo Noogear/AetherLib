@@ -74,10 +74,10 @@ public final class NumberFormatUtil {
         String sign = value.signum() < 0 ? "-" : "";
         int index = 0;
         while (abs.compareTo(THOUSAND) >= 0 && index < SUFFIXES.length - 1) {
-            abs = abs.divide(THOUSAND, 4, RoundingMode.HALF_UP);
+            abs = abs.divide(THOUSAND, 4, RoundingMode.DOWN);
             index++;
         }
-        return sign + stripTrailing(abs.setScale(2, RoundingMode.HALF_UP)) + SUFFIXES[index];
+        return sign + stripTrailing(abs.setScale(2, RoundingMode.DOWN)) + SUFFIXES[index];
     }
 
     public static String formatExact(BigInteger value) {
