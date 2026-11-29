@@ -18,9 +18,9 @@ import java.util.concurrent.atomic.AtomicInteger;
  * Generic lock-free Netty {@code INTERACT_ENTITY} packet interceptor with O(1) virtual entity ID
  * lookup, per-(player, target) click debounce, and Folia {@link Player#getScheduler()} dispatch.
  *
- * @param <T> owner/target key type (e.g. {@link UUID} for minions or pets)
+ * @param <T> owner/target key type
  */
-public final class PacketInteractionRouter<T> extends PacketListenerAbstract {
+public final class PacketInteractionRouter<T> extends PacketListenerAbstract implements AutoCloseable {
 
     @FunctionalInterface
     public interface ClickHandler<T> {
@@ -72,6 +72,11 @@ public final class PacketInteractionRouter<T> extends PacketListenerAbstract {
     public void clearAll() {
         entityToTarget.clear();
         lastClickNanos.clear();
+    }
+
+    @Override
+    public void close() {
+        clearAll();
     }
 
     @Override

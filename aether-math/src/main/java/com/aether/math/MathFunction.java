@@ -3,7 +3,9 @@ package com.aether.math;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.DoubleBinaryOperator;
@@ -103,7 +105,16 @@ public enum MathFunction {
     };
 
     static final String INTERNAL_NAME = MathFunction.class.getName().replace('.', '/');
+    private static final Map<String, MathFunction> BY_NAME;
     private static final ConcurrentHashMap<String, RegisteredFunction> CUSTOM_REGISTRY = new ConcurrentHashMap<>();
+
+    static {
+        Map<String, MathFunction> map = new HashMap<>(values().length * 2);
+        for (MathFunction f : values()) {
+            map.put(f.name().toLowerCase(Locale.ROOT), f);
+        }
+        BY_NAME = Map.copyOf(map);
+    }
 
     public static double saturate(double x) {
         return Math.max(0.0, Math.min(1.0, x));
@@ -141,11 +152,10 @@ public enum MathFunction {
     }
 
     public static MathFunction fromName(String name) {
-        try {
-            return valueOf(name.toUpperCase(Locale.ROOT));
-        } catch (IllegalArgumentException e) {
+        if (name == null || name.isEmpty()) {
             return null;
         }
+        return BY_NAME.get(name.toLowerCase(Locale.ROOT));
     }
 
     public static void register(String name, int argCount, Function<double[], Double> evaluator) {

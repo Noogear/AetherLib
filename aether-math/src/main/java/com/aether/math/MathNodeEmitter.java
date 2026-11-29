@@ -14,17 +14,20 @@ public final class MathNodeEmitter {
     }
 
     public static VariableEmitter slotBased(int[] varSlots) {
+        return slotBased(varSlots, 1);
+    }
+
+    public static VariableEmitter slotBased(int[] varSlots, int arrayLocalSlot) {
         return (var, mv) -> {
             int slot = varSlots[var.index()];
             if (slot >= 0) {
                 mv.visitVarInsn(Opcodes.DLOAD, slot);
             } else {
-                mv.visitVarInsn(Opcodes.ALOAD, 1);
+                mv.visitVarInsn(Opcodes.ALOAD, arrayLocalSlot);
                 MathASMUtils.emitIntConst(mv, var.index());
                 mv.visitInsn(Opcodes.DALOAD);
             }
             if (var.hasDefault()) {
-                // If value is NaN (value != value), replace with defaultVal
                 Label ok = new Label();
                 mv.visitInsn(Opcodes.DUP2);
                 mv.visitInsn(Opcodes.DUP2);

@@ -19,6 +19,7 @@ import java.util.regex.Pattern;
 public final class GitHubUpdateChecker {
 
     private static final Pattern TAG_PATTERN = Pattern.compile("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
+    private static volatile @Nullable HttpClient sharedClient;
 
     private final String repoSlug;
     private final String currentVersion;
@@ -59,16 +60,13 @@ public final class GitHubUpdateChecker {
         String apiUrl = "https://api.github.com/repos/" + repoSlug + "/releases/latest";
         return CompletableFuture.supplyAsync(() -> {
             try {
-                HttpClient client = HttpClient.newBuilder()
-                        .connectTimeout(Duration.ofSeconds(4))
-                        .build();
                 HttpRequest request = HttpRequest.newBuilder(URI.create(apiUrl))
                         .timeout(Duration.ofSeconds(5))
                         .header("Accept", "application/vnd.github+json")
                         .header("User-Agent", repoSlug + "/" + currentVersion)
                         .GET()
                         .build();
-                HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
+                HttpResponse<String> response = httpClient().send(request, HttpResponse.BodyHandlers.ofString());
                 if (response.statusCode() != 200) {
                     return null;
                 }
@@ -79,9 +77,26 @@ public final class GitHubUpdateChecker {
                     return tag;
                 }
             } catch (Throwable ignored) {
+                return null;
             }
             return null;
         }, ioExecutor);
+    }
+
+    private static HttpClient httpClient() {
+        HttpClient client = sharedClient;
+        if (client == null) {
+            synchronized (GitHubUpdateChecker.class) {
+                client = sharedClient;
+                if (client == null) {
+                    client = HttpClient.newBuilder()
+                            .connectTimeout(Duration.ofSeconds(4))
+                            .build();
+                    sharedClient = client;
+                }
+            }
+        }
+        return client;
     }
 
     private static String stripPrefix(String version) {

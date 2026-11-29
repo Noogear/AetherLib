@@ -2,8 +2,6 @@ package com.aether.database;
 
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Locale;
-
 /**
  * Immutable database connection configuration record (directly bindable by {@code aether-config}
  * or constructed programmatically).
@@ -52,7 +50,15 @@ public record DatabaseConfig(
         if (raw == null || raw.isBlank()) {
             return "";
         }
-        String cleaned = raw.trim().replaceAll("[^a-zA-Z0-9_]", "");
-        return cleaned.toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0, len = raw.length(); i < len; i++) {
+            char c = raw.charAt(i);
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_') {
+                sb.append(c);
+            } else if (c >= 'A' && c <= 'Z') {
+                sb.append((char) (c + 32));
+            }
+        }
+        return sb.toString();
     }
 }

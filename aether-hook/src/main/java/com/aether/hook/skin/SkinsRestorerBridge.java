@@ -5,16 +5,18 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
-import java.lang.reflect.Method;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
 
 /**
- * Zero-hard-dependency reflection bridge for optional {@code SkinsRestorer} v15+ integration.
+ * Zero-hard-dependency {@link MethodHandle} bridge for optional {@code SkinsRestorer} v15+ integration.
  */
-public final class SkinsRestorerBridge {
+public final class SkinsRestorerBridge implements AutoCloseable {
 
     public record RawProperty(String value, @Nullable String signature) {
     }
@@ -22,12 +24,11 @@ public final class SkinsRestorerBridge {
     private volatile boolean available;
     private @Nullable Object playerStorage;
     private @Nullable Object skinStorage;
-    private @Nullable Method getSkinForPlayerMethod;
-    private @Nullable Method findOrCreateSkinDataMethod;
-    private @Nullable Method inputDataGetPropertyMethod;
-    private @Nullable Method skinPropGetValueMethod;
-    private @Nullable Method skinPropGetSignatureMethod;
-    private @Nullable Method applyEventGetPlayerMethod;
+    private @Nullable MethodHandle getSkinForPlayerHandle;
+    private @Nullable MethodHandle findOrCreateSkinDataHandle;
+    private @Nullable MethodHandle inputDataGetPropertyHandle;
+    private @Nullable MethodHandle skinPropGetValueHandle;
+    private @Nullable MethodHandle skinPropGetSignatureHandle;
 
     public boolean init(Plugin plugin, @Nullable Logger logger, @Nullable Consumer<UUID> onPlayerSkinChanged) {
         if (Bukkit.getServer() == null || !Bukkit.getPluginManager().isPluginEnabled("SkinsRestorer")) {
@@ -35,28 +36,36 @@ public final class SkinsRestorerBridge {
             return false;
         }
         try {
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
             Class<?> providerClass = Class.forName("net.skinsrestorer.api.SkinsRestorerProvider");
-            Object api = providerClass.getMethod("get").invoke(null);
+            Class<?> apiClass = Class.forName("net.skinsrestorer.api.SkinsRestorer");
+            Object api = lookup.findStatic(providerClass, "get", MethodType.methodType(apiClass)).invoke();
 
-            Object pStorage = api.getClass().getMethod("getPlayerStorage").invoke(api);
-            Object sStorage = api.getClass().getMethod("getSkinStorage").invoke(api);
-
-            this.getSkinForPlayerMethod = pStorage.getClass().getMethod("getSkinForPlayer", UUID.class, String.class);
-            this.findOrCreateSkinDataMethod = sStorage.getClass().getMethod("findOrCreateSkinData", String.class);
-
+            Class<?> playerStorageClass = Class.forName("net.skinsrestorer.api.storage.PlayerStorage");
+            Class<?> skinStorageClass = Class.forName("net.skinsrestorer.api.storage.SkinStorage");
             Class<?> skinPropertyClass = Class.forName("net.skinsrestorer.api.property.SkinProperty");
-            this.skinPropGetValueMethod = skinPropertyClass.getMethod("getValue");
-            this.skinPropGetSignatureMethod = skinPropertyClass.getMethod("getSignature");
-
             Class<?> inputDataClass = Class.forName("net.skinsrestorer.api.property.InputDataResult");
-            this.inputDataGetPropertyMethod = inputDataClass.getMethod("getProperty");
+
+            Object pStorage = lookup.findVirtual(apiClass, "getPlayerStorage", MethodType.methodType(playerStorageClass)).invoke(api);
+            Object sStorage = lookup.findVirtual(apiClass, "getSkinStorage", MethodType.methodType(skinStorageClass)).invoke(api);
+
+            this.getSkinForPlayerHandle = lookup.findVirtual(
+                    playerStorageClass, "getSkinForPlayer", MethodType.methodType(Optional.class, UUID.class, String.class));
+            this.findOrCreateSkinDataHandle = lookup.findVirtual(
+                    skinStorageClass, "findOrCreateSkinData", MethodType.methodType(Optional.class, String.class));
+            this.inputDataGetPropertyHandle = lookup.findVirtual(
+                    inputDataClass, "getProperty", MethodType.methodType(skinPropertyClass));
+            this.skinPropGetValueHandle = lookup.findVirtual(
+                    skinPropertyClass, "getValue", MethodType.methodType(String.class));
+            this.skinPropGetSignatureHandle = lookup.findVirtual(
+                    skinPropertyClass, "getSignature", MethodType.methodType(String.class));
 
             this.playerStorage = pStorage;
             this.skinStorage = sStorage;
             this.available = true;
 
             if (onPlayerSkinChanged != null) {
-                subscribeSkinEvents(plugin, api, onPlayerSkinChanged);
+                subscribeSkinEvents(lookup, plugin, apiClass, api, onPlayerSkinChanged);
             }
             if (logger != null) {
                 logger.info("Connected to SkinsRestorer skin cache bridge.");
@@ -68,22 +77,30 @@ public final class SkinsRestorerBridge {
         }
     }
 
-    private void subscribeSkinEvents(Plugin plugin, Object api, Consumer<UUID> onPlayerSkinChanged) {
+    private void subscribeSkinEvents(
+            MethodHandles.Lookup lookup,
+            Plugin plugin,
+            Class<?> apiClass,
+            Object api,
+            Consumer<UUID> onPlayerSkinChanged
+    ) {
         try {
-            Object eventBus = api.getClass().getMethod("getEventBus").invoke(api);
+            Class<?> eventBusClass = Class.forName("net.skinsrestorer.api.event.SkinsRestorerEventBus");
             Class<?> eventClass = Class.forName("net.skinsrestorer.api.event.SkinApplyEvent");
-            this.applyEventGetPlayerMethod = eventClass.getMethod("getPlayer", Class.class);
-            Method subscribeMethod = eventBus.getClass().getMethod("subscribe", Object.class, Class.class, Consumer.class);
+            Object eventBus = lookup.findVirtual(apiClass, "getEventBus", MethodType.methodType(eventBusClass)).invoke(api);
+            MethodHandle getPlayer = lookup.findVirtual(eventClass, "getPlayer", MethodType.methodType(Object.class, Class.class));
+            MethodHandle subscribe = lookup.findVirtual(
+                    eventBusClass, "subscribe", MethodType.methodType(void.class, Object.class, Class.class, Consumer.class));
             Consumer<Object> listener = event -> {
                 try {
-                    Object playerObj = applyEventGetPlayerMethod.invoke(event, Player.class);
+                    Object playerObj = getPlayer.invoke(event, Player.class);
                     if (playerObj instanceof Player player) {
                         onPlayerSkinChanged.accept(player.getUniqueId());
                     }
                 } catch (Throwable ignored) {
                 }
             };
-            subscribeMethod.invoke(eventBus, plugin, eventClass, listener);
+            subscribe.invoke(eventBus, plugin, eventClass, listener);
         } catch (Throwable ignored) {
         }
     }
@@ -93,11 +110,11 @@ public final class SkinsRestorerBridge {
     }
 
     public Optional<RawProperty> getPlayerSkin(UUID uuid, String playerName) {
-        if (!available || playerStorage == null || getSkinForPlayerMethod == null) {
+        if (!available || playerStorage == null || getSkinForPlayerHandle == null) {
             return Optional.empty();
         }
         try {
-            Object optObj = getSkinForPlayerMethod.invoke(playerStorage, uuid, playerName);
+            Object optObj = getSkinForPlayerHandle.invoke(playerStorage, uuid, playerName);
             if (optObj instanceof Optional<?> opt && opt.isPresent()) {
                 return extract(opt.get());
             }
@@ -107,13 +124,13 @@ public final class SkinsRestorerBridge {
     }
 
     public Optional<RawProperty> findOrCreateSkin(String input) {
-        if (!available || skinStorage == null || findOrCreateSkinDataMethod == null) {
+        if (!available || skinStorage == null || findOrCreateSkinDataHandle == null || inputDataGetPropertyHandle == null) {
             return Optional.empty();
         }
         try {
-            Object optObj = findOrCreateSkinDataMethod.invoke(skinStorage, input);
+            Object optObj = findOrCreateSkinDataHandle.invoke(skinStorage, input);
             if (optObj instanceof Optional<?> opt && opt.isPresent()) {
-                Object prop = inputDataGetPropertyMethod.invoke(opt.get());
+                Object prop = inputDataGetPropertyHandle.invoke(opt.get());
                 return extract(prop);
             }
         } catch (Throwable ignored) {
@@ -121,15 +138,22 @@ public final class SkinsRestorerBridge {
         return Optional.empty();
     }
 
+    @Override
+    public void close() {
+        this.available = false;
+        this.playerStorage = null;
+        this.skinStorage = null;
+    }
+
     private Optional<RawProperty> extract(@Nullable Object prop) {
-        if (prop == null || skinPropGetValueMethod == null || skinPropGetSignatureMethod == null) {
+        if (prop == null || skinPropGetValueHandle == null || skinPropGetSignatureHandle == null) {
             return Optional.empty();
         }
         try {
-            Object valObj = skinPropGetValueMethod.invoke(prop);
-            Object sigObj = skinPropGetSignatureMethod.invoke(prop);
-            if (valObj instanceof String val && !val.isBlank()) {
-                return Optional.of(new RawProperty(val, sigObj instanceof String s ? s : null));
+            String val = (String) skinPropGetValueHandle.invoke(prop);
+            String sig = (String) skinPropGetSignatureHandle.invoke(prop);
+            if (val != null && !val.isBlank()) {
+                return Optional.of(new RawProperty(val, sig));
             }
         } catch (Throwable ignored) {
         }

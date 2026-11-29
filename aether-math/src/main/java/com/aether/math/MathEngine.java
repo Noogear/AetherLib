@@ -9,19 +9,15 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.Arrays;
-import java.util.Collections;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Bytecode-compiling mathematical expression engine.
- *
- * <p>Compiles parsed ASTs directly to JVM 21 hidden classes via {@link MethodHandles.Lookup#defineHiddenClass}
- * so evicted expressions can be garbage-collected without leaking Metaspace. Batch compilation binds
- * methods via {@link MethodHandle#invokeExact} for zero-reflection dispatch.
+ * Bytecode-compiling mathematical expression engine backed by Java 21 hidden classes and
+ * lock-free bounded caching.
  */
 public final class MathEngine {
 
@@ -32,7 +28,8 @@ public final class MathEngine {
     private static final String EVAL_DESC = "([D)D";
 
     private static final ConcurrentHashMap<String, BatchResult> BATCH_CACHE = new ConcurrentHashMap<>();
-    private static volatile Map<String, CompiledMathExpression> COMPILE_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, CompiledMathExpression> COMPILE_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentLinkedQueue<String> CACHE_ORDER = new ConcurrentLinkedQueue<>();
     private static volatile int maxCacheCapacity = 0;
 
     private MathEngine() {
@@ -51,31 +48,52 @@ public final class MathEngine {
             throw new IllegalArgumentException("capacity must be >= 0");
         }
         maxCacheCapacity = capacity;
-        if (capacity == 0) {
-            ConcurrentHashMap<String, CompiledMathExpression> newCache = new ConcurrentHashMap<>();
-            newCache.putAll(COMPILE_CACHE);
-            COMPILE_CACHE = newCache;
-        } else {
-            Map<String, CompiledMathExpression> lru = Collections.synchronizedMap(
-                    new LinkedHashMap<>(capacity * 4 / 3 + 1, 0.75f, true) {
-                        @Override
-                        protected boolean removeEldestEntry(Map.Entry<String, CompiledMathExpression> eldest) {
-                            return size() > maxCacheCapacity;
-                        }
-                    });
-            lru.putAll(COMPILE_CACHE);
-            COMPILE_CACHE = lru;
-        }
+        evictIfNeeded();
     }
 
     public static void clearCache() {
         COMPILE_CACHE.clear();
+        CACHE_ORDER.clear();
         BATCH_CACHE.clear();
     }
 
     public static CompiledMathExpression compile(String expression, String... varNames) {
         String cacheKey = expression + '\0' + Arrays.toString(varNames);
-        return COMPILE_CACHE.computeIfAbsent(cacheKey, k -> doCompile(expression, varNames));
+        CompiledMathExpression existing = COMPILE_CACHE.get(cacheKey);
+        if (existing != null) {
+            return existing;
+        }
+        CompiledMathExpression compiled = doCompile(expression, varNames);
+        CompiledMathExpression raced = COMPILE_CACHE.putIfAbsent(cacheKey, compiled);
+        if (raced != null) {
+            return raced;
+        }
+        if (maxCacheCapacity > 0) {
+            CACHE_ORDER.offer(cacheKey);
+            evictIfNeeded();
+        }
+        return compiled;
+    }
+
+    private static void evictIfNeeded() {
+        int cap = maxCacheCapacity;
+        if (cap <= 0) {
+            return;
+        }
+        while (COMPILE_CACHE.size() > cap) {
+            String oldest = CACHE_ORDER.poll();
+            if (oldest == null) {
+                // Fallback if entries were inserted while capacity was 0
+                var it = COMPILE_CACHE.keySet().iterator();
+                if (it.hasNext()) {
+                    COMPILE_CACHE.remove(it.next());
+                } else {
+                    break;
+                }
+            } else {
+                COMPILE_CACHE.remove(oldest);
+            }
+        }
     }
 
     private static CompiledMathExpression doCompile(String expression, String[] varNames) {
@@ -131,7 +149,7 @@ public final class MathEngine {
 
         MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "eval", specDesc, null, null);
         mv.visitCode();
-        MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots));
+        MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots, 1));
         mv.visitInsn(Opcodes.DRETURN);
         mv.visitMaxs(0, 0);
         mv.visitEnd();
@@ -141,16 +159,7 @@ public final class MathEngine {
     }
 
     private static CompiledMathExpression compileArray(MathNode root, int varCount) {
-        int[] usageCount = MathNode.countUsages(root, varCount);
-        int[] varSlots = new int[varCount];
-        Arrays.fill(varSlots, -1);
-        int nextSlot = 2;
-        for (int i = 0; i < varCount; i++) {
-            if (usageCount[i] >= 2) {
-                varSlots[i] = nextSlot;
-                nextSlot += 2;
-            }
-        }
+        int[] varSlots = allocateCachedSlots(root, varCount, 2);
 
         int id = CLASS_COUNTER.incrementAndGet();
         String className = GENERATED_PKG + "/MathExprA$" + id;
@@ -165,17 +174,8 @@ public final class MathEngine {
 
         MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "evaluate", EVAL_DESC, null, null);
         mv.visitCode();
-
-        for (int i = 0; i < varCount; i++) {
-            if (varSlots[i] >= 0) {
-                mv.visitVarInsn(Opcodes.ALOAD, 1);
-                MathASMUtils.emitIntConst(mv, i);
-                mv.visitInsn(Opcodes.DALOAD);
-                mv.visitVarInsn(Opcodes.DSTORE, varSlots[i]);
-            }
-        }
-
-        MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots));
+        emitSlotPreloads(mv, varSlots, 1);
+        MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots, 1));
         mv.visitInsn(Opcodes.DRETURN);
         mv.visitMaxs(0, 0);
         mv.visitEnd();
@@ -184,10 +184,6 @@ public final class MathEngine {
         return defineHiddenInstance(cw.toByteArray());
     }
 
-    /**
-     * Compiles multiple expressions sharing the same variable list into a single JVM hidden class
-     * and binds each method via {@link MethodHandle#invokeExact} for zero-reflection dispatch.
-     */
     public static BatchResult compileBatch(String[] expressions, String... varNames) {
         if (expressions == null || expressions.length == 0) {
             throw new IllegalArgumentException("expressions must not be empty");
@@ -252,65 +248,43 @@ public final class MathEngine {
     }
 
     private static void emitBatchMethod(ClassWriter cw, MathNode root, String methodName, int varCount) {
-        // Static method: slot 0 = double[] vars, cached slots start at 1
+        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, methodName, EVAL_DESC, null, null);
+        mv.visitCode();
         if (root instanceof MathNode.LiteralNode(double value)) {
-            MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, methodName, EVAL_DESC, null, null);
-            mv.visitCode();
             MathASMUtils.emitDoubleConst(mv, value);
-            mv.visitInsn(Opcodes.DRETURN);
-            mv.visitMaxs(0, 0);
-            mv.visitEnd();
-            return;
+        } else {
+            int[] varSlots = allocateCachedSlots(root, varCount, 1);
+            emitSlotPreloads(mv, varSlots, 0);
+            MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots, 0));
         }
+        mv.visitInsn(Opcodes.DRETURN);
+        mv.visitMaxs(0, 0);
+        mv.visitEnd();
+    }
 
+    private static int[] allocateCachedSlots(MathNode root, int varCount, int firstFreeSlot) {
         int[] usageCount = MathNode.countUsages(root, varCount);
         int[] varSlots = new int[varCount];
         Arrays.fill(varSlots, -1);
-        int nextSlot = 1;
+        int nextSlot = firstFreeSlot;
         for (int i = 0; i < varCount; i++) {
             if (usageCount[i] >= 2) {
                 varSlots[i] = nextSlot;
                 nextSlot += 2;
             }
         }
+        return varSlots;
+    }
 
-        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, methodName, EVAL_DESC, null, null);
-        mv.visitCode();
-
-        for (int i = 0; i < varCount; i++) {
+    private static void emitSlotPreloads(MethodVisitor mv, int[] varSlots, int arrayLocalSlot) {
+        for (int i = 0; i < varSlots.length; i++) {
             if (varSlots[i] >= 0) {
-                mv.visitVarInsn(Opcodes.ALOAD, 0);
+                mv.visitVarInsn(Opcodes.ALOAD, arrayLocalSlot);
                 MathASMUtils.emitIntConst(mv, i);
                 mv.visitInsn(Opcodes.DALOAD);
                 mv.visitVarInsn(Opcodes.DSTORE, varSlots[i]);
             }
         }
-
-        VariableEmitter staticSlotEmitter = (var, visitor) -> {
-            int slot = varSlots[var.index()];
-            if (slot >= 0) {
-                visitor.visitVarInsn(Opcodes.DLOAD, slot);
-            } else {
-                visitor.visitVarInsn(Opcodes.ALOAD, 0);
-                MathASMUtils.emitIntConst(visitor, var.index());
-                visitor.visitInsn(Opcodes.DALOAD);
-            }
-            if (var.hasDefault()) {
-                org.objectweb.asm.Label ok = new org.objectweb.asm.Label();
-                visitor.visitInsn(Opcodes.DUP2);
-                visitor.visitInsn(Opcodes.DUP2);
-                visitor.visitInsn(Opcodes.DCMPL);
-                visitor.visitJumpInsn(Opcodes.IFEQ, ok);
-                visitor.visitInsn(Opcodes.POP2);
-                MathASMUtils.emitDoubleConst(visitor, var.defaultVal());
-                visitor.visitLabel(ok);
-            }
-        };
-
-        MathNodeEmitter.emit(root, mv, staticSlotEmitter);
-        mv.visitInsn(Opcodes.DRETURN);
-        mv.visitMaxs(0, 0);
-        mv.visitEnd();
     }
 
     private static Map<String, Integer> buildIndexMap(String[] varNames) {

@@ -18,24 +18,19 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Reusable Adventure MiniMessage localization renderer backed by {@code aether-config}
- * {@link ConfigHandle} (or an in-memory map), unifying the duplicated {@code MessageService}
- * across Aether plugins.
+ * {@link ConfigHandle} (or an in-memory map).
  *
- * <p>Supports {@code <key>}, {@code {key}}, and {@code <lang:{key}>} placeholders, optional
- * auto-prefixed messages, italic-disabled UI component rendering, and lock-free static caching.
+ * <p>Supports {@code <key>}, {@code {key}}, and {@code <lang:{key}>} placeholders via a single-pass
+ * zero-regex scanner, optional auto-prefixed messages, italic-disabled UI rendering, and static caching.
  *
  * @param <C> the plugin's messages config type
  */
 public final class AetherMessageService<C> {
 
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
-    private static final Pattern BRACE_PLACEHOLDER_PATTERN = Pattern.compile("\\{([a-zA-Z0-9_-]+)}");
-    private static final Pattern LANG_BRACE_PATTERN = Pattern.compile("<lang:\\{([a-zA-Z0-9_-]+)}>");
 
     private final @Nullable ConfigHandle<C> handle;
     private final Function<C, Map<String, String>> mapExtractor;
@@ -46,10 +41,7 @@ public final class AetherMessageService<C> {
     private volatile Map<String, String> messages = Map.of();
     private volatile String prefix = "";
 
-    public AetherMessageService(
-            Map<String, String> defaultMessages,
-            String defaultPrefix
-    ) {
+    public AetherMessageService(Map<String, String> defaultMessages, String defaultPrefix) {
         this.handle = null;
         this.mapExtractor = ignored -> defaultMessages;
         this.prefixExtractor = ignored -> defaultPrefix;
@@ -142,22 +134,14 @@ public final class AetherMessageService<C> {
     }
 
     public void send(@Nullable CommandSender sender, String key, TagResolver... resolvers) {
-        if (sender == null) {
-            return;
-        }
-        String template = raw(key);
-        if (template.isEmpty()) {
+        if (sender == null || raw(key).isEmpty()) {
             return;
         }
         sender.sendMessage(renderWithPrefix(key, true, resolvers));
     }
 
     public void sendRaw(@Nullable CommandSender sender, String key, TagResolver... resolvers) {
-        if (sender == null) {
-            return;
-        }
-        String template = raw(key);
-        if (template.isEmpty()) {
+        if (sender == null || raw(key).isEmpty()) {
             return;
         }
         sender.sendMessage(renderWithPrefix(key, false, resolvers));
@@ -185,20 +169,48 @@ public final class AetherMessageService<C> {
     }
 
     /**
-     * Converts {@code {key}} and {@code <lang:{key}>} tokens into lowercase MiniMessage {@code <key>} tags.
+     * Single-pass zero-regex conversion of {@code {key}} and {@code <lang:{key}>} tokens
+     * into lowercase MiniMessage {@code <key>} tags.
      */
-    public static String normalizePlaceholders(String input) {
-        if (input == null || input.indexOf('{') < 0) {
-            return input == null ? "" : input;
+    public static String normalizePlaceholders(@Nullable String input) {
+        if (input == null || input.isEmpty()) {
+            return "";
         }
-        String stage1 = LANG_BRACE_PATTERN.matcher(input).replaceAll(m ->
-                "<lang:<" + m.group(1).toLowerCase(Locale.ROOT) + ">>");
-        Matcher matcher = BRACE_PLACEHOLDER_PATTERN.matcher(stage1);
-        StringBuilder sb = new StringBuilder(stage1.length());
-        while (matcher.find()) {
-            matcher.appendReplacement(sb, Matcher.quoteReplacement("<" + matcher.group(1).toLowerCase(Locale.ROOT) + ">"));
+        int firstBrace = input.indexOf('{');
+        if (firstBrace < 0) {
+            return input;
         }
-        matcher.appendTail(sb);
+        int len = input.length();
+        StringBuilder sb = new StringBuilder(len);
+        int i = 0;
+        while (i < len) {
+            char c = input.charAt(i);
+            if (c == '{') {
+                int end = i + 1;
+                while (end < len && isPlaceholderChar(input.charAt(end))) {
+                    end++;
+                }
+                if (end > i + 1 && end < len && input.charAt(end) == '}') {
+                    sb.append('<');
+                    for (int k = i + 1; k < end; k++) {
+                        sb.append(Character.toLowerCase(input.charAt(k)));
+                    }
+                    sb.append('>');
+                    i = end + 1;
+                    continue;
+                }
+            }
+            sb.append(c);
+            i++;
+        }
         return sb.toString();
+    }
+
+    private static boolean isPlaceholderChar(char c) {
+        return (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9')
+                || c == '_'
+                || c == '-';
     }
 }

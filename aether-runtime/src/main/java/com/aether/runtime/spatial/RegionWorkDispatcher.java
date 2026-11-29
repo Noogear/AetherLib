@@ -13,12 +13,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * Budgeted chunk-scoped Folia/Paper region task dispatcher.
- *
- * <p>Groups queued region-thread tasks by {@link ChunkKey}—chunks never span multiple Folia
- * regions—and caps the number of world-mutating actions executed per chunk drain cycle so dense
- * farms or automated actors cannot starve region or main ticks.
  */
-public final class RegionWorkDispatcher {
+public final class RegionWorkDispatcher implements AutoCloseable {
 
     private final Plugin plugin;
     private final LoadedChunkRegistry loadedChunks;
@@ -100,6 +96,11 @@ public final class RegionWorkDispatcher {
     public void shutdown() {
         acceptingWork.set(false);
         chunkQueues.clear();
+    }
+
+    @Override
+    public void close() {
+        shutdown();
     }
 
     private static final class ChunkQueue {

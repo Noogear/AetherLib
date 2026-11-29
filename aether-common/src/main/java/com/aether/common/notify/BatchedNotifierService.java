@@ -18,7 +18,7 @@ import java.util.function.BiConsumer;
  * Folia-safe periodic batched notifier aggregating high-frequency per-player events (such as auto-sell
  * earnings) and flushing periodic summaries on {@code GlobalRegionScheduler}.
  */
-public final class BatchedNotifierService {
+public final class BatchedNotifierService implements AutoCloseable {
 
     public record Summary(long itemCount, double revenue, int eventCount) {
     }
@@ -54,6 +54,11 @@ public final class BatchedNotifierService {
             task = null;
         }
         pending.clear();
+    }
+
+    @Override
+    public void close() {
+        stop();
     }
 
     public void record(UUID playerId, long itemCount, double revenue) {

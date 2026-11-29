@@ -31,13 +31,16 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Adventure-friendly {@link ItemStack} builder utilities for YAML-driven Paper 1.21.4+ chest GUIs.
+ * Adventure-friendly {@link ItemStack} builder utilities for YAML-driven Paper 1.21.4+ GUIs,
+ * with parsed {@link Sound} caching to avoid per-click string parsing.
  */
 public final class GuiItems {
 
     private static final MiniMessage MM = MiniMessage.miniMessage();
+    private static final ConcurrentHashMap<String, Sound> SOUND_CACHE = new ConcurrentHashMap<>();
 
     private GuiItems() {
     }
@@ -158,8 +161,15 @@ public final class GuiItems {
         if (player == null || soundKey == null || soundKey.isBlank()) {
             return;
         }
+        Sound sound = SOUND_CACHE.computeIfAbsent(soundKey.trim(), GuiItems::parseSound);
+        if (sound != null) {
+            player.playSound(sound);
+        }
+    }
+
+    private static @Nullable Sound parseSound(String trimmed) {
         try {
-            String[] parts = soundKey.trim().split(":");
+            String[] parts = trimmed.split(":");
             String keyStr;
             float volume = 0.8f;
             float pitch = 1.0f;
@@ -173,12 +183,13 @@ public final class GuiItems {
                     keyStr = joinUntil(parts, parts.length - 1);
                 }
             } else {
-                keyStr = soundKey.trim();
+                keyStr = trimmed;
             }
             String normalized = keyStr.toLowerCase(Locale.ROOT).replace('_', '.');
             Key key = normalized.contains(":") ? Key.key(normalized) : Key.key("minecraft", normalized);
-            player.playSound(Sound.sound(key, Sound.Source.MASTER, volume, pitch));
+            return Sound.sound(key, Sound.Source.MASTER, volume, pitch);
         } catch (Throwable ignored) {
+            return null;
         }
     }
 

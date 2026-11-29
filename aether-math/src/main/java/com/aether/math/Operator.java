@@ -10,7 +10,6 @@ import java.util.function.DoubleBinaryOperator;
  */
 public enum Operator {
 
-    // Arithmetic (precedence 1..3)
     ADD("+", 1, true, Double::sum, Opcodes.DADD),
     SUBTRACT("-", 1, true, (l, r) -> l - r, Opcodes.DSUB),
     MULTIPLY("*", 2, true, (l, r) -> l * r, Opcodes.DMUL),
@@ -23,7 +22,6 @@ public enum Operator {
         }
     },
 
-    // Comparison (precedence 0; IEEE-754 NaN-safe: DCMPG for < / <=, DCMPL for > / >= / == / !=)
     EQ("==", 0, true, (l, r) -> l == r ? 1.0 : 0.0, -1) {
         @Override
         public void emit(MethodVisitor mv) {
@@ -61,7 +59,6 @@ public enum Operator {
         }
     },
 
-    // Short-circuit boolean operators (emitted directly by MathNodeEmitter)
     AND("&&", -1, true, (l, r) -> (l != 0.0 && r != 0.0) ? 1.0 : 0.0, -1) {
         @Override
         public void emit(MethodVisitor mv) {
@@ -108,14 +105,38 @@ public enum Operator {
     }
 
     public static Operator fromSymbol(String s) {
-        for (Operator op : values()) {
-            if (op.symbol.equals(s)) return op;
-        }
-        return null;
+        if (s == null) return null;
+        return switch (s) {
+            case "+" -> ADD;
+            case "-" -> SUBTRACT;
+            case "*" -> MULTIPLY;
+            case "/" -> DIVIDE;
+            case "%" -> MODULO;
+            case "^" -> POWER;
+            case "==" -> EQ;
+            case "!=" -> NEQ;
+            case ">" -> GT;
+            case "<" -> LT;
+            case ">=" -> GTE;
+            case "<=" -> LTE;
+            case "&&" -> AND;
+            case "||" -> OR;
+            default -> null;
+        };
     }
 
     public static Operator fromSymbol(char c) {
-        return fromSymbol(String.valueOf(c));
+        return switch (c) {
+            case '+' -> ADD;
+            case '-' -> SUBTRACT;
+            case '*' -> MULTIPLY;
+            case '/' -> DIVIDE;
+            case '%' -> MODULO;
+            case '^' -> POWER;
+            case '>' -> GT;
+            case '<' -> LT;
+            default -> null;
+        };
     }
 
     public String getSymbol() {

@@ -16,7 +16,7 @@ import java.util.function.Consumer;
  * Folia-first unified scheduler bridge wrapping Paper's {@code EntityScheduler},
  * {@code RegionScheduler}, {@code GlobalRegionScheduler}, and {@code AsyncScheduler}.
  */
-public final class AetherScheduler {
+public final class AetherScheduler implements AutoCloseable {
 
     private final Plugin plugin;
 
@@ -110,7 +110,14 @@ public final class AetherScheduler {
     }
 
     public void cancelAll() {
-        Bukkit.getGlobalRegionScheduler().cancelTasks(plugin);
-        Bukkit.getAsyncScheduler().cancelTasks(plugin);
+        if (Bukkit.getServer() != null) {
+            Bukkit.getGlobalRegionScheduler().cancelTasks(plugin);
+            Bukkit.getAsyncScheduler().cancelTasks(plugin);
+        }
+    }
+
+    @Override
+    public void close() {
+        cancelAll();
     }
 }
