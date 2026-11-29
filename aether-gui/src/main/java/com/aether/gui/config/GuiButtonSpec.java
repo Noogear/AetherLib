@@ -8,7 +8,8 @@ import java.util.Set;
 
 /**
  * Declarative button binding associating a layout character symbol with an action ID, optional
- * item appearance, permission guard, optional context tags, and click sound.
+ * item appearance, permission guard, optional context tags, click sound, and Sparrow-UI
+ * performance controls (click throttle, periodic refresh, update-on-click).
  */
 public record GuiButtonSpec(
         char symbol,
@@ -16,14 +17,30 @@ public record GuiButtonSpec(
         @Nullable GuiItemSpec item,
         @Nullable String permission,
         Set<String> visibleContexts,
-        @Nullable String clickSound
+        @Nullable String clickSound,
+        long clickThrottleMs,
+        int updateTicks,
+        boolean updateOnClick
 ) {
     public GuiButtonSpec {
         visibleContexts = visibleContexts == null ? Set.of() : Set.copyOf(visibleContexts);
+        clickThrottleMs = Math.max(0L, clickThrottleMs);
+        updateTicks = Math.max(0, updateTicks);
     }
 
     public GuiButtonSpec(char symbol, @Nullable String action, @Nullable GuiItemSpec item) {
-        this(symbol, action, item, null, Set.of(), item != null ? item.clickSound() : null);
+        this(symbol, action, item, null, Set.of(), item != null ? item.clickSound() : null, 0L, 0, false);
+    }
+
+    public GuiButtonSpec(
+            char symbol,
+            @Nullable String action,
+            @Nullable GuiItemSpec item,
+            @Nullable String permission,
+            Set<String> visibleContexts,
+            @Nullable String clickSound
+    ) {
+        this(symbol, action, item, permission, visibleContexts, clickSound, 0L, 0, false);
     }
 
     public boolean isVisibleFor(@Nullable Player viewer, @Nullable String contextTag) {

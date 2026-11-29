@@ -15,8 +15,7 @@ import java.util.Set;
 
 /**
  * Parses declarative YAML menu blueprints from {@code aether-config} {@link ConfigSection}
- * into {@link GuiLayoutConfig}. Supports both {@code items:} and {@code buttons:} conventions
- * used across AetherSky and AetherMinions.
+ * into {@link GuiLayoutConfig}.
  */
 public final class YamlMenuLoader {
 
@@ -49,6 +48,14 @@ public final class YamlMenuLoader {
                 String action = btnSec.getString("action", "");
                 String permission = blankToNull(btnSec.getString("permission", null));
                 String clickSound = blankToNull(btnSec.getString("click-sound", btnSec.getString("clickSound", null)));
+                long clickThrottleMs = btnSec.has("click-throttle-ms")
+                        ? btnSec.getLong("click-throttle-ms", 0L)
+                        : btnSec.getLong("throttle-ms", 0L);
+                int updateTicks = btnSec.has("update-ticks")
+                        ? btnSec.getInt("update-ticks", 0)
+                        : btnSec.getInt("updateTicks", 0);
+                boolean updateOnClick = btnSec.getBoolean("update-on-click", btnSec.getBoolean("updateOnClick", false));
+
                 Set<String> contexts = new LinkedHashSet<>();
                 for (String ctx : btnSec.getStringList("visible-contexts")) {
                     if (ctx != null && !ctx.isBlank()) {
@@ -58,7 +65,10 @@ public final class YamlMenuLoader {
                 GuiItemSpec item = btnSec.has("item")
                         ? parseItem(btnSec.section("item"))
                         : (btnSec.has("material") ? parseItem(btnSec) : null);
-                buttons.put(symbol, new GuiButtonSpec(symbol, action, item, permission, contexts, clickSound));
+                buttons.put(symbol, new GuiButtonSpec(
+                        symbol, action, item, permission, contexts, clickSound,
+                        clickThrottleMs, updateTicks, updateOnClick
+                ));
                 if (item != null) {
                     items.putIfAbsent(String.valueOf(symbol), item);
                 }

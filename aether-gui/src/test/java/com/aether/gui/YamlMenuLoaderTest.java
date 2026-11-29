@@ -34,6 +34,9 @@ class YamlMenuLoaderTest {
                     action: "open_shop"
                     permission: "myplugin.shop"
                     click-sound: "ui.button.click:0.8:1.2"
+                    click-throttle-ms: 250
+                    update-ticks: 20
+                    update-on-click: true
                     item:
                       material: EMERALD
                       name: "<green>Shop"
@@ -62,6 +65,9 @@ class YamlMenuLoaderTest {
         assertEquals("open_shop", btnA.action());
         assertEquals("myplugin.shop", btnA.permission());
         assertEquals("ui.button.click:0.8:1.2", btnA.resolvedClickSound());
+        assertEquals(250L, btnA.clickThrottleMs());
+        assertEquals(20, btnA.updateTicks());
+        assertTrue(btnA.updateOnClick());
         assertNotNull(btnA.item());
         assertEquals("EMERALD", btnA.item().material());
         assertTrue(btnA.item().glow());
@@ -69,6 +75,7 @@ class YamlMenuLoaderTest {
         GuiButtonSpec btnB = cfg.button('B');
         assertNotNull(btnB);
         assertEquals("close", btnB.action());
+        assertEquals(0L, btnB.clickThrottleMs());
         assertNotNull(btnB.item());
         assertEquals("BARRIER", btnB.item().material());
     }
