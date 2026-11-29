@@ -707,7 +707,7 @@ public final class ProtectionService {
 
     static boolean isEventDenied(Event event) {
         if (event instanceof PlayerInteractEvent interact) {
-            return interact.useInteractedBlock() == Event.Result.DENY || interact.isCancelled();
+            return interact.useInteractedBlock() == Event.Result.DENY || interact.useItemInHand() == Event.Result.DENY;
         }
         return event instanceof Cancellable c && c.isCancelled();
     }

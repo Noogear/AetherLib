@@ -5,11 +5,11 @@ import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.node.ConfigNode;
 import com.aether.config.view.ConfigSection;
 import com.aether.config.yaml.YamlFormat;
-import com.aether.gui.trmenu.MenuSessionData;
-import com.aether.gui.trmenu.TrCondition;
-import com.aether.gui.trmenu.TrIconSpec;
-import com.aether.gui.trmenu.TrMenuParser;
-import com.aether.gui.trmenu.TrMenuSpec;
+import com.aether.gui.menu.MenuCondition;
+import com.aether.gui.menu.MenuIconSpec;
+import com.aether.gui.menu.MenuParser;
+import com.aether.gui.menu.MenuSession;
+import com.aether.gui.menu.MenuSpec;
 import org.junit.jupiter.api.Test;
 
 import java.io.StringReader;
@@ -17,10 +17,10 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
 
-class TrMenuParserTest {
+class MenuParserTest {
 
     @Test
-    void parsesTrMenuFormatWithBackticksSubIconsAndClickActions() throws Exception {
+    void parsesLayoutSubIconsAndClickActions() throws Exception {
         String yaml = """
                 Title:
                   - '<gold>主菜单'
@@ -48,7 +48,7 @@ class TrMenuParserTest {
                     throttle: 250
                     display:
                       material: EMERALD
-                      name: '<green>普通商店 <gray>({balance})'
+                      name: '<green>商店 <gray>({balance})'
                       shiny: true
                       lore:
                         - '<gray>左键购买，右键预览'
@@ -56,7 +56,7 @@ class TrMenuParserTest {
                       - condition: 'context:vip'
                         display:
                           material: DIAMOND
-                          name: '<aqua>VIP 专属商店'
+                          name: '<aqua>VIP 商店'
                         actions:
                           all:
                             - 'sound: ui.button.click:0.8:1.2'
@@ -78,7 +78,7 @@ class TrMenuParserTest {
         ConfigDiagnostics diagnostics = new ConfigDiagnostics();
         ConfigNode.MapNode root = YamlFormat.create().parse("main.yml", new StringReader(yaml), diagnostics);
         ConfigSection section = ConfigSection.ofNode("main.yml", "", root, diagnostics, CodecRegistry.defaults());
-        TrMenuSpec spec = TrMenuParser.parse("main", section);
+        MenuSpec spec = MenuParser.parse("main", section);
 
         assertEquals("main", spec.id());
         assertEquals(2, spec.titles().size());
@@ -88,18 +88,15 @@ class TrMenuParserTest {
         assertTrue(spec.backOnClose());
         assertTrue(spec.sharedPane());
 
-        // Backticks stripped cleanly
         assertEquals("#########", spec.layout().get(0));
         assertEquals("#..A.B..#", spec.layout().get(1));
         assertEquals("####X####", spec.layout().get(2));
 
-        // '#' is pure static -> globally shareable
-        TrIconSpec border = spec.icon('#');
+        MenuIconSpec border = spec.icon('#');
         assertNotNull(border);
         assertTrue(border.isPureStaticDisplay());
 
-        // 'A' has sub-icons, update, throttle, left/right actions
-        TrIconSpec iconA = spec.icon('A');
+        MenuIconSpec iconA = spec.icon('A');
         assertNotNull(iconA);
         assertFalse(iconA.isPureStaticDisplay());
         assertEquals(20, iconA.updateTicks());
@@ -111,14 +108,13 @@ class TrMenuParserTest {
         assertEquals(1, iconA.actions().get("left").size());
         assertEquals(1, iconA.actions().get("right").size());
 
-        // Condition compilation test
-        TrCondition vipCond = TrCondition.compile("context:vip || context:admin", Map.of());
-        assertTrue(vipCond.test(null, MenuSessionData.ofContext("vip")));
-        assertTrue(vipCond.test(null, MenuSessionData.ofContext("admin")));
-        assertFalse(vipCond.test(null, MenuSessionData.ofContext("normal")));
+        MenuCondition vipCond = MenuCondition.compile("context:vip || context:admin", Map.of());
+        assertTrue(vipCond.test(null, MenuSession.ofContext("vip")));
+        assertTrue(vipCond.test(null, MenuSession.ofContext("admin")));
+        assertFalse(vipCond.test(null, MenuSession.ofContext("normal")));
 
-        TrCondition negated = TrCondition.compile("!context:banned && context:vip", Map.of());
-        assertTrue(negated.test(null, MenuSessionData.ofContext("vip")));
-        assertFalse(negated.test(null, MenuSessionData.ofContext("banned")));
+        MenuCondition negated = MenuCondition.compile("!context:banned && context:vip", Map.of());
+        assertTrue(negated.test(null, MenuSession.ofContext("vip")));
+        assertFalse(negated.test(null, MenuSession.ofContext("banned")));
     }
 }

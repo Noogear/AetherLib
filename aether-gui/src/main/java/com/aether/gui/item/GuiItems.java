@@ -1,7 +1,6 @@
 package com.aether.gui.item;
 
 import com.aether.config.paper.AetherMessageService;
-import com.aether.gui.config.GuiItemSpec;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
 import net.kyori.adventure.key.Key;

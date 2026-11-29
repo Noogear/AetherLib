@@ -64,7 +64,7 @@ dependencies {
 
 ## YAML 菜单写法（`aether-gui`）
 
-菜单配置参考 TrMenu 风格，支持 MiniMessage 与 `{placeholder}` 占位符。
+菜单配置支持 MiniMessage 与 `{placeholder}` 占位符。
 
 ### 基础示例
 
@@ -173,12 +173,12 @@ Icons:
 ### 加载与打开
 
 ```java
-TrMenuRegistry menus = new TrMenuRegistry()
+MenuRegistry menus = new MenuRegistry()
     .registerCondition("has_money", (player, arg) -> economy.has(player, Double.parseDouble(arg)))
     .registerAction("buy_item", (click, session) -> handleBuy(click.player()));
 
 menus.loadAndCompile("main", mainMenuSection);
-menus.open("main", player, MenuSessionData.ofContext(
+menus.open("main", player, MenuSession.ofContext(
     "normal",
     AetherMessageService.placeholder("balance", "1.2K")
 ));

@@ -1,4 +1,4 @@
-package com.aether.gui.trmenu;
+package com.aether.gui.menu;
 
 import com.aether.gui.item.GuiItems;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
@@ -6,32 +6,18 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
 import java.util.Locale;
-import java.util.Objects;
 
 /**
- * Pre-compiled zero-parsing action executed when a TrMenu-style icon is clicked.
- *
- * <p>Supported action prefixes (case-insensitive):
- * <ul>
- *   <li>{@code close} — closes the active Sparrow-UI window</li>
- *   <li>{@code back} — navigates back in the Sparrow-UI window stack (or closes if root)</li>
- *   <li>{@code refresh} — triggers an immediate re-render of the clicked slot</li>
- *   <li>{@code sound: <key[:volume[:pitch]]>} — plays an Adventure sound</li>
- *   <li>{@code tell: <minimessage>} — sends a MiniMessage formatted line to the viewer</li>
- *   <li>{@code open: <menuId>} — navigates to another compiled menu in {@link TrMenuRegistry}</li>
- *   <li>{@code command: <cmd>} — executes a command as the player</li>
- *   <li>{@code console: <cmd>} — executes a command as console ({@code {player}} replaced)</li>
- *   <li>{@code call: <handlerId>} / {@code action: <handlerId>} — invokes a Java handler registered on {@link TrMenuRegistry}</li>
- * </ul>
+ * Pre-compiled action executed when a menu icon is clicked.
  */
 @FunctionalInterface
-public interface TrAction {
+public interface MenuAction {
 
-    TrAction NOOP = (click, session, registry) -> {};
+    MenuAction NOOP = (click, session, registry) -> {};
 
-    void execute(ItemClick click, MenuSessionData session, TrMenuRegistry registry);
+    void execute(ItemClick click, MenuSession session, MenuRegistry registry);
 
-    static TrAction compile(String raw) {
+    static MenuAction compile(String raw) {
         if (raw == null || raw.isBlank()) {
             return NOOP;
         }
@@ -62,29 +48,24 @@ public interface TrAction {
             case "tell", "msg", "message" -> (click, session, registry) ->
                     click.player().sendMessage(GuiItems.mm(payload, session.resolvers()));
             case "open", "menu" -> (click, session, registry) -> {
-                CompiledTrMenu target = registry.menu(payload);
+                CompiledMenu target = registry.menu(payload);
                 if (target != null) {
                     target.navigateFrom(click.window(), click.player(), session);
                 }
             };
             case "command", "cmd", "player" -> (click, session, registry) -> {
                 Player p = click.player();
-                String cmd = payload.replace("{player}", p.getName());
-                p.performCommand(cmd);
+                p.performCommand(payload.replace("{player}", p.getName()));
             };
             case "console" -> (click, session, registry) -> {
                 Player p = click.player();
-                String cmd = payload.replace("{player}", p.getName());
                 if (Bukkit.getServer() != null) {
-                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
+                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), payload.replace("{player}", p.getName()));
                 }
             };
-            case "call", "action", "js", "custom" -> (click, session, registry) ->
+            case "call", "action", "custom" -> (click, session, registry) ->
                     registry.invokeHandler(payload, click, session);
-            default -> {
-                Objects.requireNonNull(prefix);
-                yield (click, session, registry) -> registry.invokeHandler(trimmed, click, session);
-            }
+            default -> (click, session, registry) -> registry.invokeHandler(trimmed, click, session);
         };
     }
 }

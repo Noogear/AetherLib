@@ -1,8 +1,8 @@
-package com.aether.gui.trmenu;
+package com.aether.gui.menu;
 
 import com.aether.config.node.ConfigNode;
 import com.aether.config.view.ConfigSection;
-import com.aether.gui.config.GuiItemSpec;
+import com.aether.gui.item.GuiItemSpec;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -12,23 +12,17 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Parses TrMenu-style YAML menu files ({@code Title}, {@code Layout}, {@code Icons}, {@code Options})
+ * Parses declarative YAML menu files ({@code Title}, {@code Layout}, {@code Icons}, {@code Options})
  * from an {@code aether-config} {@link ConfigSection}.
- *
- * <p>Accepts both standard YAML layout rows ({@code "#########"}) and TrMenu backtick-quoted rows
- * ({@code "`#########`"}), case-insensitive top-level keys, nested {@code display:} or flat item
- * fields, conditional sub-icons ({@code icons:}), and per-click-type {@code actions:}.
  */
-public final class TrMenuParser {
+public final class MenuParser {
 
-    private TrMenuParser() {
+    private MenuParser() {
     }
 
-    public static TrMenuSpec parse(String id, ConfigSection root) {
-        // Title: single string or list of animated titles
+    public static MenuSpec parse(String id, ConfigSection root) {
         List<String> titles = parseTitles(root);
 
-        // Options
         int titleUpdateTicks = 0;
         long minClickDelayMs = 100L;
         boolean backOnClose = false;
@@ -41,7 +35,6 @@ public final class TrMenuParser {
             sharedPane = firstBoolean(opts, true, "Shared-Pane", "shared-pane", "sharedPane");
         }
 
-        // Layout: strips optional TrMenu backticks `...`
         List<String> rawLayout = firstStringList(root, "Layout", "layout", "rows");
         List<String> layout = new ArrayList<>(rawLayout.size());
         for (String row : rawLayout) {
@@ -50,8 +43,7 @@ public final class TrMenuParser {
             }
         }
 
-        // Icons
-        Map<Character, TrIconSpec> icons = new LinkedHashMap<>();
+        Map<Character, MenuIconSpec> icons = new LinkedHashMap<>();
         ConfigSection iconsSec = firstSection(root, "Icons", "icons");
         if (iconsSec != null) {
             for (String key : iconsSec.keys()) {
@@ -61,10 +53,10 @@ public final class TrMenuParser {
             }
         }
 
-        return new TrMenuSpec(id, titles, titleUpdateTicks, minClickDelayMs, backOnClose, sharedPane, layout, icons);
+        return new MenuSpec(id, titles, titleUpdateTicks, minClickDelayMs, backOnClose, sharedPane, layout, icons);
     }
 
-    private static TrIconSpec parseIcon(char symbol, ConfigSection sec) {
+    private static MenuIconSpec parseIcon(char symbol, ConfigSection sec) {
         String condition = blankToNull(firstString(sec, null, "condition", "Condition", "requirement"));
         int updateTicks = firstInt(sec, 0, "update", "update-ticks", "updateTicks");
         boolean refreshOnClick = firstBoolean(sec, false, "refresh-on-click", "update-on-click", "refreshOnClick");
@@ -77,8 +69,7 @@ public final class TrMenuParser {
                 ? parseDisplay(displaySec)
                 : (hasAny(sec, "material", "mat") ? parseDisplay(sec) : null);
 
-        // Conditional priority sub-icons (icons: list of maps)
-        List<TrIconSpec> subIcons = new ArrayList<>();
+        List<MenuIconSpec> subIcons = new ArrayList<>();
         ConfigNode rawSub = firstNode(sec, "icons", "Icons", "variants");
         if (rawSub instanceof ConfigNode.ListNode listNode) {
             for (ConfigNode elem : listNode.elements()) {
@@ -91,10 +82,8 @@ public final class TrMenuParser {
             }
         }
 
-        // Actions map: all, left, right, shift_left, shift_right, middle, drop, offhand
         Map<String, List<String>> actions = parseActions(sec);
-
-        return new TrIconSpec(symbol, condition, display, updateTicks, refreshOnClick, throttleMs, subIcons, actions);
+        return new MenuIconSpec(symbol, condition, display, updateTicks, refreshOnClick, throttleMs, subIcons, actions);
     }
 
     private static GuiItemSpec parseDisplay(ConfigSection sec) {
@@ -126,7 +115,7 @@ public final class TrMenuParser {
         }
         Map<String, List<String>> result = new LinkedHashMap<>();
         if (raw instanceof ConfigNode.ScalarNode scalar) {
-            String s = (scalar.value() != null ? String.valueOf(scalar.value()) : null);
+            String s = scalarToString(scalar);
             if (s != null && !s.isBlank()) {
                 result.put("all", List.of(s.trim()));
             }
@@ -144,7 +133,7 @@ public final class TrMenuParser {
                 String clickKey = entry.key().trim().toLowerCase(Locale.ROOT);
                 ConfigNode val = entry.value();
                 if (val instanceof ConfigNode.ScalarNode scalar) {
-                    String s = (scalar.value() != null ? String.valueOf(scalar.value()) : null);
+                    String s = scalarToString(scalar);
                     if (s != null && !s.isBlank()) {
                         result.put(clickKey, List.of(s.trim()));
                     }
@@ -164,8 +153,9 @@ public final class TrMenuParser {
         if (node instanceof ConfigNode.ListNode listNode) {
             List<String> titles = extractStrings(listNode);
             if (!titles.isEmpty()) return titles;
-        } else if (node instanceof ConfigNode.ScalarNode scalar && (scalar.value() != null ? String.valueOf(scalar.value()) : null) != null) {
-            return List.of((scalar.value() != null ? String.valueOf(scalar.value()) : null));
+        } else if (node instanceof ConfigNode.ScalarNode scalar) {
+            String s = scalarToString(scalar);
+            if (s != null) return List.of(s);
         }
         return List.of("");
     }
@@ -173,25 +163,30 @@ public final class TrMenuParser {
     private static List<String> extractStrings(ConfigNode.ListNode listNode) {
         List<String> out = new ArrayList<>(listNode.elements().size());
         for (ConfigNode elem : listNode.elements()) {
-            if (elem instanceof ConfigNode.ScalarNode scalar && (scalar.value() != null ? String.valueOf(scalar.value()) : null) != null) {
-                out.add((scalar.value() != null ? String.valueOf(scalar.value()) : null));
+            if (elem instanceof ConfigNode.ScalarNode scalar) {
+                String s = scalarToString(scalar);
+                if (s != null) out.add(s);
             }
         }
         return out;
     }
 
+    private static @Nullable String scalarToString(ConfigNode.ScalarNode scalar) {
+        return scalar.value() != null ? String.valueOf(scalar.value()) : null;
+    }
+
     private static String stripBackticks(String row) {
-        String s = row;
-        if (s.length() >= 2 && s.charAt(0) == '`' && s.charAt(s.length() - 1) == '`') {
-            return s.substring(1, s.length() - 1);
+        if (row.length() >= 2 && row.charAt(0) == '`' && row.charAt(row.length() - 1) == '`') {
+            return row.substring(1, row.length() - 1);
         }
-        return s;
+        return row;
     }
 
     private static @Nullable ConfigNode firstNode(ConfigSection sec, String... keys) {
         for (String key : keys) {
             if (sec.has(key)) {
-                var entry = sec.node().entries().get(key); return entry != null ? entry.value() : null;
+                var entry = sec.node().entries().get(key);
+                return entry != null ? entry.value() : null;
             }
         }
         return null;
@@ -215,45 +210,35 @@ public final class TrMenuParser {
 
     private static @Nullable String firstString(ConfigSection sec, @Nullable String def, String... keys) {
         for (String key : keys) {
-            if (sec.has(key)) {
-                return sec.getString(key, def);
-            }
+            if (sec.has(key)) return sec.getString(key, def);
         }
         return def;
     }
 
     private static int firstInt(ConfigSection sec, int def, String... keys) {
         for (String key : keys) {
-            if (sec.has(key)) {
-                return sec.getInt(key, def);
-            }
+            if (sec.has(key)) return sec.getInt(key, def);
         }
         return def;
     }
 
     private static long firstLong(ConfigSection sec, long def, String... keys) {
         for (String key : keys) {
-            if (sec.has(key)) {
-                return sec.getLong(key, def);
-            }
+            if (sec.has(key)) return sec.getLong(key, def);
         }
         return def;
     }
 
     private static boolean firstBoolean(ConfigSection sec, boolean def, String... keys) {
         for (String key : keys) {
-            if (sec.has(key)) {
-                return sec.getBoolean(key, def);
-            }
+            if (sec.has(key)) return sec.getBoolean(key, def);
         }
         return def;
     }
 
     private static List<String> firstStringList(ConfigSection sec, String... keys) {
         for (String key : keys) {
-            if (sec.has(key)) {
-                return sec.getStringList(key);
-            }
+            if (sec.has(key)) return sec.getStringList(key);
         }
         return List.of();
     }

@@ -6,7 +6,6 @@ import java.util.function.Consumer;
 
 /**
  * O(1) 256-slot hashed timing wheel executing on each {@link ShardedEventLoop} thread at 50ms resolution.
- * Unified from AetherMinions and AetherPets.
  */
 public final class TickWheel {
 

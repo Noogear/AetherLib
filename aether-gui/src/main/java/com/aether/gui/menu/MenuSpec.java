@@ -1,4 +1,4 @@
-package com.aether.gui.trmenu;
+package com.aether.gui.menu;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -8,10 +8,9 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Immutable TrMenu-style menu blueprint parsed from YAML ({@code Title}, {@code Layout},
- * {@code Icons}, and {@code Options}).
+ * Immutable menu blueprint parsed from YAML ({@code Title}, {@code Layout}, {@code Icons}, and {@code Options}).
  */
-public record TrMenuSpec(
+public record MenuSpec(
         String id,
         List<String> titles,
         int titleUpdateTicks,
@@ -19,9 +18,9 @@ public record TrMenuSpec(
         boolean backOnClose,
         boolean sharedPane,
         List<String> layout,
-        Map<Character, TrIconSpec> icons
+        Map<Character, MenuIconSpec> icons
 ) {
-    public TrMenuSpec {
+    public MenuSpec {
         titles = (titles != null && !titles.isEmpty()) ? List.copyOf(titles) : List.of(id);
         titleUpdateTicks = Math.max(0, titleUpdateTicks);
         minClickDelayMs = Math.max(0L, minClickDelayMs);
@@ -37,7 +36,7 @@ public record TrMenuSpec(
         return titles.size() > 1 && titleUpdateTicks > 0;
     }
 
-    public @Nullable TrIconSpec icon(char symbol) {
+    public @Nullable MenuIconSpec icon(char symbol) {
         return icons.get(symbol);
     }
 

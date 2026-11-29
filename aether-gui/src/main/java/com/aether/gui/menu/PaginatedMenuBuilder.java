@@ -1,7 +1,6 @@
-package com.aether.gui.sparrow;
+package com.aether.gui.menu;
 
-import com.aether.gui.config.GuiItemSpec;
-import com.aether.gui.config.GuiLayoutConfig;
+import com.aether.gui.item.GuiItemSpec;
 import com.aether.gui.item.GuiItems;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
@@ -23,21 +22,15 @@ import java.util.function.IntFunction;
 import java.util.function.IntSupplier;
 
 /**
- * Reusable YAML-driven paginated chest menu builder backed by Sparrow-UI {@link Page},
- * supporting:
- * <ul>
- *   <li>Static list pagination ({@link #open})</li>
- *   <li>Reactive {@link Signal}-driven live pagination ({@link #openReactive})</li>
- *   <li>Non-blocking {@link Page#async} IO pagination with automatic next-page {@link Page#prefetch(int)} ({@link #openAsync})</li>
- *   <li>Built-in navigation click throttling ({@link ItemGuards#throttle(long)}) and {@code dependsOn} partial re-renders</li>
- * </ul>
+ * Reusable YAML-driven paginated menu builder supporting static lists, reactive {@link Signal}
+ * lists, and non-blocking {@link Page#async} IO pagination with automatic next-page prefetch.
  */
-public final class PaginatedGuiBuilder {
+public final class PaginatedMenuBuilder {
 
     private static final int DEFAULT_PAGE_SIZE = 28;
     private static final long NAV_THROTTLE_MS = 120L;
 
-    private PaginatedGuiBuilder() {
+    private PaginatedMenuBuilder() {
     }
 
     public static void open(
@@ -47,21 +40,17 @@ public final class PaginatedGuiBuilder {
             @Nullable Item topExtraLeft,
             @Nullable Item topExtraRight,
             @Nullable Runnable onBack,
-            @Nullable GuiLayoutConfig layoutConfig,
+            @Nullable MenuSpec menuSpec,
             Material fillerMaterial,
             Component backLabel,
             Component closeLabel
     ) {
-        List<String> layoutRows = resolveRows(layoutConfig, topExtraRight != null);
-        int pageSize = resolvePageSize(layoutConfig, layoutRows);
+        List<String> layoutRows = resolveRows(menuSpec, topExtraRight != null);
+        int pageSize = resolvePageSize(menuSpec, layoutRows);
         Page<Item> page = Page.of(entries, pageSize);
-        openWithPage(player, title, page, false, topExtraLeft, topExtraRight, onBack, layoutConfig, layoutRows, fillerMaterial, backLabel, closeLabel);
+        openWithPage(player, title, page, false, topExtraLeft, topExtraRight, onBack, menuSpec, layoutRows, fillerMaterial, backLabel, closeLabel);
     }
 
-    /**
-     * Opens a reactive paginated menu backed by a Sparrow-UI {@link Signal} of items;
-     * updates to the signal automatically re-render only modified slots.
-     */
     public static void openReactive(
             Player player,
             Component title,
@@ -69,25 +58,17 @@ public final class PaginatedGuiBuilder {
             @Nullable Item topExtraLeft,
             @Nullable Item topExtraRight,
             @Nullable Runnable onBack,
-            @Nullable GuiLayoutConfig layoutConfig,
+            @Nullable MenuSpec menuSpec,
             Material fillerMaterial,
             Component backLabel,
             Component closeLabel
     ) {
-        List<String> layoutRows = resolveRows(layoutConfig, topExtraRight != null);
-        int pageSize = resolvePageSize(layoutConfig, layoutRows);
+        List<String> layoutRows = resolveRows(menuSpec, topExtraRight != null);
+        int pageSize = resolvePageSize(menuSpec, layoutRows);
         Page<Item> page = Page.of(entriesSignal, pageSize);
-        openWithPage(player, title, page, false, topExtraLeft, topExtraRight, onBack, layoutConfig, layoutRows, fillerMaterial, backLabel, closeLabel);
+        openWithPage(player, title, page, false, topExtraLeft, topExtraRight, onBack, menuSpec, layoutRows, fillerMaterial, backLabel, closeLabel);
     }
 
-    /**
-     * Opens an asynchronous paginated menu backed by {@link Page#async} for database or IO queries,
-     * with automatic lookahead prefetching ({@link Page#prefetch(int)}) of the next page.
-     *
-     * @param ioExecutor         off-thread executor (e.g. {@code BackgroundIoExecutor})
-     * @param pageFetcher        zero-based page index &rarr; items for that page
-     * @param totalPagesSupplier total page count supplier (&ge; 1)
-     */
     public static void openAsync(
             Player player,
             Component title,
@@ -97,14 +78,14 @@ public final class PaginatedGuiBuilder {
             @Nullable Item topExtraLeft,
             @Nullable Item topExtraRight,
             @Nullable Runnable onBack,
-            @Nullable GuiLayoutConfig layoutConfig,
+            @Nullable MenuSpec menuSpec,
             Material fillerMaterial,
             Component backLabel,
             Component closeLabel
     ) {
-        List<String> layoutRows = resolveRows(layoutConfig, topExtraRight != null);
+        List<String> layoutRows = resolveRows(menuSpec, topExtraRight != null);
         Page<Item> page = Page.async(ioExecutor, pageFetcher, totalPagesSupplier);
-        openWithPage(player, title, page, true, topExtraLeft, topExtraRight, onBack, layoutConfig, layoutRows, fillerMaterial, backLabel, closeLabel);
+        openWithPage(player, title, page, true, topExtraLeft, topExtraRight, onBack, menuSpec, layoutRows, fillerMaterial, backLabel, closeLabel);
     }
 
     private static void openWithPage(
@@ -115,21 +96,21 @@ public final class PaginatedGuiBuilder {
             @Nullable Item topExtraLeft,
             @Nullable Item topExtraRight,
             @Nullable Runnable onBack,
-            @Nullable GuiLayoutConfig layoutConfig,
+            @Nullable MenuSpec menuSpec,
             List<String> layoutRows,
             Material fillerMaterial,
             Component backLabel,
             Component closeLabel
     ) {
-        GuiItemSpec primaryFillerCfg = layoutConfig != null ? layoutConfig.item('#') : null;
+        GuiItemSpec primaryFillerCfg = displayOf(menuSpec, '#');
         Material resolvedFiller = fillerMaterial != null ? fillerMaterial : Material.GRAY_STAINED_GLASS_PANE;
         Item border = Item.simple(GuiItems.fromSpec(
                 primaryFillerCfg, resolvedFiller, Component.text(" "), List.of(), false, null
         ));
 
-        GuiItemSpec prevCfg = layoutConfig != null ? layoutConfig.item('<') : null;
-        GuiItemSpec nextCfg = layoutConfig != null ? layoutConfig.item('>') : null;
-        GuiItemSpec backCfg = layoutConfig != null ? layoutConfig.item('B') : null;
+        GuiItemSpec prevCfg = displayOf(menuSpec, '<');
+        GuiItemSpec nextCfg = displayOf(menuSpec, '>');
+        GuiItemSpec backCfg = displayOf(menuSpec, 'B');
 
         Item prevBtn = Item.builder()
                 .setItemProvider(ctx -> {
@@ -149,9 +130,7 @@ public final class PaginatedGuiBuilder {
                 .dependsOn(page.page(), page.count())
                 .addClickGuard(ItemGuards.throttle(NAV_THROTTLE_MS))
                 .addClickHandler(click -> {
-                    if (page.page().get() <= 0) {
-                        return;
-                    }
+                    if (page.page().get() <= 0) return;
                     GuiItems.playClickSound(click.player(), prevCfg);
                     page.advance(-1);
                 })
@@ -177,9 +156,7 @@ public final class PaginatedGuiBuilder {
                 .addClickHandler(click -> {
                     int curIdx = page.page().get();
                     int total = Math.max(1, page.count().get());
-                    if (curIdx + 1 >= total) {
-                        return;
-                    }
+                    if (curIdx + 1 >= total) return;
                     GuiItems.playClickSound(click.player(), nextCfg);
                     page.advance(1);
                     if (prefetchNext && curIdx + 2 < total) {
@@ -222,7 +199,7 @@ public final class PaginatedGuiBuilder {
             pane.addIngredient('R', topExtraRight != null ? topExtraRight : border);
         }
         if (containsSymbol(layoutRows, '=')) {
-            GuiItemSpec secCfg = layoutConfig != null ? layoutConfig.item('=') : null;
+            GuiItemSpec secCfg = displayOf(menuSpec, '=');
             pane.addIngredient('=', Item.simple(GuiItems.fromSpec(secCfg, resolvedFiller, Component.text(" "), List.of(), false, null)));
         }
 
@@ -235,9 +212,15 @@ public final class PaginatedGuiBuilder {
                 .open(player);
     }
 
-    private static List<String> resolveRows(@Nullable GuiLayoutConfig cfg, boolean hasTopRight) {
-        if (cfg != null && !cfg.layout().isEmpty()) {
-            return cfg.layout();
+    private static @Nullable GuiItemSpec displayOf(@Nullable MenuSpec spec, char symbol) {
+        if (spec == null) return null;
+        MenuIconSpec icon = spec.icon(symbol);
+        return icon != null ? icon.display() : null;
+    }
+
+    private static List<String> resolveRows(@Nullable MenuSpec spec, boolean hasTopRight) {
+        if (spec != null && !spec.layout().isEmpty()) {
+            return spec.layout();
         }
         return List.of(
                 hasTopRight ? "L#######R" : "L########",
@@ -249,9 +232,9 @@ public final class PaginatedGuiBuilder {
         );
     }
 
-    private static int resolvePageSize(@Nullable GuiLayoutConfig cfg, List<String> rows) {
-        if (cfg != null && !cfg.layout().isEmpty()) {
-            int count = cfg.countSymbol('.');
+    private static int resolvePageSize(@Nullable MenuSpec spec, List<String> rows) {
+        if (spec != null && !spec.layout().isEmpty()) {
+            int count = spec.countSymbol('.');
             return count > 0 ? count : DEFAULT_PAGE_SIZE;
         }
         int count = 0;
@@ -265,9 +248,7 @@ public final class PaginatedGuiBuilder {
 
     private static boolean containsSymbol(List<String> rows, char symbol) {
         for (String row : rows) {
-            if (row != null && row.indexOf(symbol) >= 0) {
-                return true;
-            }
+            if (row != null && row.indexOf(symbol) >= 0) return true;
         }
         return false;
     }

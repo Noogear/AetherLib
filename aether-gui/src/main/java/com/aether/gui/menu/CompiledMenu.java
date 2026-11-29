@@ -1,6 +1,6 @@
-package com.aether.gui.trmenu;
+package com.aether.gui.menu;
 
-import com.aether.gui.config.GuiItemSpec;
+import com.aether.gui.item.GuiItemSpec;
 import com.aether.gui.item.GuiItems;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
@@ -28,32 +28,19 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Pre-compiled TrMenu-style menu engineered for extreme runtime performance on Sparrow-UI:
- * <ul>
- *   <li><b>Shared {@link Structure}</b>: layout string matrix is compiled once at load time.</li>
- *   <li><b>Shared {@link Item} graph</b>: pure-static icons become shared {@link Item#simple(ItemStack)}
- *       constants; dynamic/conditional icons read {@code RenderContext#player()} and
- *       {@code Window#data(MenuSessionData.class)}, allowing a single {@link Item} instance to serve
- *       all concurrent viewers.</li>
- *   <li><b>Shared frozen {@link Pane}</b>: when {@code Options.Shared-Pane: true} (default), the
- *       entire {@link NormalPane} is built once, frozen, and shared across all viewers — opening
- *       a menu allocates zero {@code Structure}, zero {@code Pane}, and zero {@code Item} objects.</li>
- *   <li><b>O(1) template cloning</b>: for per-viewer reactive overrides or pagination,
- *       {@link #copyPaneBuilder()} clones the pre-populated {@link Pane.Builder} in O(1).</li>
- *   <li><b>Zero-parsing clicks</b>: all conditions and click-type action lists are pre-compiled
- *       at load time into lambdas and {@link EnumMap}s.</li>
- * </ul>
+ * Pre-compiled declarative menu with shared {@link Structure}, shared {@link Item} graph,
+ * optional shared frozen {@link NormalPane}, O(1) template cloning, and pre-compiled click dispatch.
  */
-public final class CompiledTrMenu {
+public final class CompiledMenu {
 
-    private final TrMenuSpec spec;
-    private final TrMenuRegistry registry;
+    private final MenuSpec spec;
+    private final MenuRegistry registry;
     private final Structure sharedStructure;
     private final Pane.Builder<NormalPane, ?> templatePaneBuilder;
     private final @Nullable NormalPane sharedPane;
     private final @Nullable Component staticTitle;
 
-    CompiledTrMenu(TrMenuSpec spec, TrMenuRegistry registry) {
+    CompiledMenu(MenuSpec spec, MenuRegistry registry) {
         this.spec = Objects.requireNonNull(spec, "spec");
         this.registry = Objects.requireNonNull(registry, "registry");
         if (spec.layout().isEmpty()) {
@@ -65,22 +52,19 @@ public final class CompiledTrMenu {
                 : null;
 
         Pane.Builder<NormalPane, ?> builder = Pane.builder(sharedStructure);
-        for (Map.Entry<Character, TrIconSpec> entry : spec.icons().entrySet()) {
+        for (Map.Entry<Character, MenuIconSpec> entry : spec.icons().entrySet()) {
             char symbol = entry.getKey();
             if (!sharedStructure.contains(String.valueOf(symbol))) {
                 continue;
             }
-            // Allow globally shared Sparrow-UI sub-panes (e.g. shared navbar/header)
             Pane sharedSubPane = registry.sharedSubPane(symbol);
             if (sharedSubPane != null) {
                 builder.addIngredient(symbol, sharedSubPane);
                 continue;
             }
-            Item compiledItem = compileIcon(entry.getValue());
-            builder.addIngredient(symbol, compiledItem);
+            builder.addIngredient(symbol, compileIcon(entry.getValue()));
         }
 
-        // Bind any shared sub-panes declared on registry whose symbol appears in layout but not in Icons
         for (Map.Entry<Character, Pane> subEntry : registry.sharedSubPanes().entrySet()) {
             char symbol = subEntry.getKey();
             if (!spec.icons().containsKey(symbol) && sharedStructure.contains(String.valueOf(symbol))) {
@@ -92,7 +76,7 @@ public final class CompiledTrMenu {
         this.sharedPane = spec.sharedPane() ? builder.copy().setFrozen(true).build() : null;
     }
 
-    public TrMenuSpec spec() {
+    public MenuSpec spec() {
         return spec;
     }
 
@@ -104,47 +88,30 @@ public final class CompiledTrMenu {
         return sharedPane;
     }
 
-    /**
-     * Clones the pre-populated template {@link Pane.Builder} in O(1) so callers can inject
-     * per-viewer {@code Page}, {@code Scroll}, or {@code Signal}-bound ingredients without
-     * rebuilding static borders or icons.
-     */
     public Pane.Builder<NormalPane, ?> copyPaneBuilder() {
         return templatePaneBuilder.copy();
     }
 
-    /**
-     * Fast-path open using the globally shared {@link NormalPane} (zero Pane/Item allocation).
-     */
     public void open(Player player) {
-        open(player, MenuSessionData.EMPTY);
+        open(player, MenuSession.EMPTY);
     }
 
-    /**
-     * Fast-path open with per-viewer {@link MenuSessionData} stored in {@code Window#data()}.
-     */
-    public void open(Player player, MenuSessionData session) {
+    public void open(Player player, MenuSession session) {
         Pane pane = sharedPane != null ? sharedPane : templatePaneBuilder.copy().setFrozen(true).build();
         buildWindow(pane, player, session).open(player);
     }
 
-    /**
-     * Navigates from an existing Sparrow-UI {@link Window} into this menu (enabling native {@code back} stack).
-     */
-    public void navigateFrom(Window currentWindow, Player player, MenuSessionData session) {
+    public void navigateFrom(Window currentWindow, Player player, MenuSession session) {
         Pane pane = sharedPane != null ? sharedPane : templatePaneBuilder.copy().setFrozen(true).build();
         currentWindow.navigate(buildWindow(pane, player, session));
     }
 
-    /**
-     * Opens with a customized per-viewer {@link Pane} (typically created via {@link #copyPaneBuilder()}).
-     */
-    public void openCustomPane(Player player, Pane customPane, MenuSessionData session) {
+    public void openCustomPane(Player player, Pane customPane, MenuSession session) {
         buildWindow(customPane, player, session).open(player);
     }
 
-    private Window.Builder<?, ?> buildWindow(Pane pane, Player player, MenuSessionData session) {
-        MenuSessionData safeSession = session != null ? session : MenuSessionData.EMPTY;
+    private Window.Builder<?, ?> buildWindow(Pane pane, Player player, MenuSession session) {
+        MenuSession safeSession = session != null ? session : MenuSession.EMPTY;
         Component title = resolveTitle(player, safeSession);
         return Window.builder(pane)
                 .setTitle(title)
@@ -152,7 +119,7 @@ public final class CompiledTrMenu {
                 .setData(safeSession);
     }
 
-    private Component resolveTitle(Player player, MenuSessionData session) {
+    private Component resolveTitle(Player player, MenuSession session) {
         if (staticTitle != null) {
             return staticTitle;
         }
@@ -160,25 +127,23 @@ public final class CompiledTrMenu {
         return GuiItems.mm(spec.primaryTitle(), merged);
     }
 
-    private Item compileIcon(TrIconSpec iconSpec) {
-        // Ultra-fast path: pure static icon -> globally shared constant Item.simple(...)
+    private Item compileIcon(MenuIconSpec iconSpec) {
         if (iconSpec.isPureStaticDisplay()) {
             return registry.sharedStaticItem(iconSpec.display());
         }
 
         CompiledVariant primary = compileVariant(iconSpec);
         List<CompiledVariant> variants = new ArrayList<>(iconSpec.subIcons().size() + 1);
-        for (TrIconSpec sub : iconSpec.subIcons()) {
+        for (MenuIconSpec sub : iconSpec.subIcons()) {
             variants.add(compileVariant(sub));
         }
         variants.add(primary);
 
         ItemBuilder builder = Item.builder();
 
-        // Check if display is completely constant (only actions are interactive, no conditions/sub-icons/placeholders)
         if (variants.size() == 1
-                && primary.condition == TrCondition.ALWAYS_TRUE
-                && TrIconSpec.isDisplayStatic(primary.display)
+                && primary.condition == MenuCondition.ALWAYS_TRUE
+                && MenuIconSpec.isDisplayStatic(primary.display)
                 && iconSpec.updateTicks() == 0
                 && !iconSpec.refreshOnClick()) {
             ItemStack constant = primary.staticStack != null
@@ -188,7 +153,7 @@ public final class CompiledTrMenu {
         } else {
             builder.setItemProvider(ctx -> {
                 Player viewer = ctx.player();
-                MenuSessionData session = extractSession(ctx.window);
+                MenuSession session = extractSession(ctx.window);
                 CompiledVariant active = selectVariant(variants, viewer, session);
                 if (active == null || active.display == null) {
                     return ItemStack.empty();
@@ -220,7 +185,7 @@ public final class CompiledTrMenu {
 
         if (iconSpec.hasActions()) {
             builder.addClickHandler(click -> {
-                MenuSessionData session = extractSession(click.window());
+                MenuSession session = extractSession(click.window());
                 CompiledVariant active = selectVariant(variants, click.player(), session);
                 if (active != null) {
                     active.dispatchClick(click, session, registry);
@@ -231,21 +196,21 @@ public final class CompiledTrMenu {
         return builder.build();
     }
 
-    private CompiledVariant compileVariant(TrIconSpec iconSpec) {
-        TrCondition cond = TrCondition.compile(iconSpec.condition(), registry.conditionEvaluators());
-        ItemStack staticStack = (iconSpec.display() != null && TrIconSpec.isDisplayStatic(iconSpec.display()))
+    private CompiledVariant compileVariant(MenuIconSpec iconSpec) {
+        MenuCondition cond = MenuCondition.compile(iconSpec.condition(), registry.conditionEvaluators());
+        ItemStack staticStack = (iconSpec.display() != null && MenuIconSpec.isDisplayStatic(iconSpec.display()))
                 ? GuiItems.fromSpec(iconSpec.display(), Material.STONE, null, List.of(), false, null)
                 : null;
 
-        List<TrAction> allActions = compileActionList(iconSpec.actions().get("all"));
-        EnumMap<ClickType, List<TrAction>> byClick = new EnumMap<>(ClickType.class);
+        List<MenuAction> allActions = compileActionList(iconSpec.actions().get("all"));
+        EnumMap<ClickType, List<MenuAction>> byClick = new EnumMap<>(ClickType.class);
         for (Map.Entry<String, List<String>> e : iconSpec.actions().entrySet()) {
             if ("all".equalsIgnoreCase(e.getKey())) continue;
-            List<TrAction> compiled = compileActionList(e.getValue());
+            List<MenuAction> compiled = compileActionList(e.getValue());
             if (compiled.isEmpty()) continue;
             for (ClickType ct : mapClickTypes(e.getKey())) {
                 byClick.merge(ct, compiled, (a, b) -> {
-                    List<TrAction> merged = new ArrayList<>(a.size() + b.size());
+                    List<MenuAction> merged = new ArrayList<>(a.size() + b.size());
                     merged.addAll(a);
                     merged.addAll(b);
                     return merged;
@@ -255,14 +220,14 @@ public final class CompiledTrMenu {
         return new CompiledVariant(cond, iconSpec.display(), staticStack, allActions, byClick);
     }
 
-    private static List<TrAction> compileActionList(@Nullable List<String> raw) {
+    private static List<MenuAction> compileActionList(@Nullable List<String> raw) {
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
-        List<TrAction> out = new ArrayList<>(raw.size());
+        List<MenuAction> out = new ArrayList<>(raw.size());
         for (String line : raw) {
-            TrAction action = TrAction.compile(line);
-            if (action != TrAction.NOOP) {
+            MenuAction action = MenuAction.compile(line);
+            if (action != MenuAction.NOOP) {
                 out.add(action);
             }
         }
@@ -287,7 +252,7 @@ public final class CompiledTrMenu {
     private static @Nullable CompiledVariant selectVariant(
             List<CompiledVariant> variants,
             @Nullable Player player,
-            MenuSessionData session
+            MenuSession session
     ) {
         for (int i = 0, n = variants.size(); i < n; i++) {
             CompiledVariant v = variants.get(i);
@@ -298,12 +263,12 @@ public final class CompiledTrMenu {
         return null;
     }
 
-    private static MenuSessionData extractSession(@Nullable Window window) {
+    private static MenuSession extractSession(@Nullable Window window) {
         if (window == null) {
-            return MenuSessionData.EMPTY;
+            return MenuSession.EMPTY;
         }
-        MenuSessionData data = window.data(MenuSessionData.class);
-        return data != null ? data : MenuSessionData.EMPTY;
+        MenuSession data = window.data(MenuSession.class);
+        return data != null ? data : MenuSession.EMPTY;
     }
 
     private static TagResolver[] mergePlayerResolver(@Nullable Player player, TagResolver[] extra) {
@@ -321,20 +286,20 @@ public final class CompiledTrMenu {
     }
 
     private record CompiledVariant(
-            TrCondition condition,
+            MenuCondition condition,
             @Nullable GuiItemSpec display,
             @Nullable ItemStack staticStack,
-            List<TrAction> allActions,
-            EnumMap<ClickType, List<TrAction>> byClickType
+            List<MenuAction> allActions,
+            EnumMap<ClickType, List<MenuAction>> byClickType
     ) {
-        void dispatchClick(ItemClick click, MenuSessionData session, TrMenuRegistry registry) {
+        void dispatchClick(ItemClick click, MenuSession session, MenuRegistry registry) {
             if (display != null && display.clickSound() != null) {
                 GuiItems.playClickSound(click.player(), display.clickSound());
             }
             for (int i = 0, n = allActions.size(); i < n; i++) {
                 allActions.get(i).execute(click, session, registry);
             }
-            List<TrAction> specific = byClickType.get(click.clickType());
+            List<MenuAction> specific = byClickType.get(click.clickType());
             if (specific != null) {
                 for (int i = 0, n = specific.size(); i < n; i++) {
                     specific.get(i).execute(click, session, registry);

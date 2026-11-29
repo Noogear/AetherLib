@@ -9,7 +9,6 @@ import java.util.Objects;
 
 /**
  * Immutable chunk coordinate key without holding strong {@link World} references.
- * Unified from AetherChests and AetherMinions.
  */
 public record ChunkKey(String worldName, int chunkX, int chunkZ) {
 

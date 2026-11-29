@@ -17,8 +17,6 @@ import java.util.function.Consumer;
  * Dedicated single-writer asynchronous shard event loop running a phased 50ms simulation tick,
  * draining lock-free MPSC commands, advancing an embedded O(1) {@link TickWheel}, parking cleanly
  * when idle, and invoking an optional {@link FrameFlusher} at the end of every active frame.
- *
- * <p>Unifies {@code WorkerShard} (AetherMinions) and {@code PetEventLoop} (AetherPets).
  */
 public final class ShardedEventLoop {
 

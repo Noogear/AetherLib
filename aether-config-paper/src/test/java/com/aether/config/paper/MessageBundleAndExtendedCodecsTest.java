@@ -42,7 +42,7 @@ class MessageBundleAndExtendedCodecsTest {
         Path file = tempDir.resolve("ext.yml");
         Files.writeString(file, """
                 greeting: '<green>Welcome <player> to island <island>!'
-                namespace-key: 'aethersky:block_break'
+                namespace-key: 'demo:block_break'
                 offset: '1.5,64.0,-2.5'
                 spawn-point:
                   x: 0
@@ -68,7 +68,7 @@ class MessageBundleAndExtendedCodecsTest {
                 )
         );
         assertEquals("Welcome Alex to island SkyHome!", rendered);
-        assertEquals(Key.key("aethersky:block_break"), cfg.namespaceKey());
+        assertEquals(Key.key("demo:block_break"), cfg.namespaceKey());
         assertEquals(new Vector(1.5, 64.0, -2.5), cfg.offset());
         assertEquals(new BlockVector(0, 100, 0), cfg.spawnPoint());
         assertEquals(GameMode.SURVIVAL, cfg.gameMode());

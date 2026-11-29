@@ -60,7 +60,7 @@ class ProtectionServiceTest {
 
     @Test
     void breakProbeDisablesDropsAndExpAndTagsProbeEvent() {
-        Plugin host = pluginProxy("AetherMinions", true);
+        Plugin host = pluginProxy("HostPlugin", true);
         Plugin claim = pluginProxy("Dominion", true);
         ProtectionService service = newService(host, new AtomicLong(1_000L));
 
@@ -88,7 +88,7 @@ class ProtectionServiceTest {
 
     @Test
     void interactProbeDetectsUseInteractedBlockDenyAndAttributesCulprit() {
-        Plugin host = pluginProxy("AetherMinions", true);
+        Plugin host = pluginProxy("HostPlugin", true);
         Plugin wg = pluginProxy("WorldGuard", true);
         ProtectionService service = newService(host, new AtomicLong(1_000L));
         service.configure(new ProtectionConfig(false, ProbeMode.INTERACT, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0));
@@ -114,7 +114,7 @@ class ProtectionServiceTest {
 
     @Test
     void skipsMonitorOwnerExcludedAndIgnoredListeners() {
-        Plugin host = pluginProxy("AetherMinions", true);
+        Plugin host = pluginProxy("HostPlugin", true);
         Plugin excluded = pluginProxy("CraftEngine", true);
         Plugin ignoredByName = pluginProxy("QuickShop", true);
         Plugin monitorPlugin = pluginProxy("CoreProtect", true);
@@ -171,7 +171,7 @@ class ProtectionServiceTest {
         ProtectionProvider authoritativeAllow = new ProtectionProvider() {
             @Override
             public String name() {
-                return "AetherChests";
+                return "CustomContainerPlugin";
             }
 
             @Override

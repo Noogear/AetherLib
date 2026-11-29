@@ -249,7 +249,7 @@ class UpgradeFeaturesTest {
         Files.writeString(polyFile, """
                 rules:
                   - kind: grant
-                    permission: aethersky.fly
+                    permission: demo.fly
                   - kind: limit
                     max-amount: 16
                 """, StandardCharsets.UTF_8);

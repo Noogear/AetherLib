@@ -6,7 +6,7 @@ import java.util.Arrays;
 
 /**
  * Zero-GC fixed-size 60-bucket ring buffer tracking recent sales revenue and sold item counts
- * over a configurable sliding time window (shared between AetherChests and AetherMinions).
+ * over a configurable sliding time window.
  */
 public final class SlidingSalesTracker {
 

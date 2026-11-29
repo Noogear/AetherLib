@@ -8,7 +8,7 @@ import java.util.function.Consumer;
 
 /**
  * Lock-free coalescing write-behind batcher for high-churn state mutations (e.g. dirty chunks,
- * minion stats, chest balances). Multiple updates to the same key between flushes overwrite each
+ * entity stats, container states). Multiple updates to the same key between flushes overwrite each
  * other so only the latest snapshot hits SQL.
  *
  * @param <K> key type

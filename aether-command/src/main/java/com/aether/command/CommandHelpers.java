@@ -13,7 +13,6 @@ import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
@@ -115,8 +114,7 @@ public final class CommandHelpers {
 
     public static void reportDiagnostics(
             CommandSender sender,
-            @Nullable ConfigDiagnostics diagnostics,
-            Collection<String> extraContext
+            @Nullable ConfigDiagnostics diagnostics
     ) {
         if (diagnostics == null || diagnostics.isEmpty()) {
             return;

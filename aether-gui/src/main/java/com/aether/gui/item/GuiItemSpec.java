@@ -1,4 +1,4 @@
-package com.aether.gui.config;
+package com.aether.gui.item;
 
 import com.aether.config.annotation.Default;
 import org.jetbrains.annotations.Nullable;

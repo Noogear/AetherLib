@@ -50,7 +50,7 @@ public final class PermissionLimitResolver {
      * <ol>
      *   <li>{@code bypassPermission} &rarr; {@link Integer#MAX_VALUE}</li>
      *   <li>explicit {@code groupLimits} map (permission &rarr; max value)</li>
-     *   <li>numeric suffix permissions matching {@code numericPrefix} (e.g. {@code "aetherminions.limit."})</li>
+     *   <li>numeric suffix permissions matching {@code numericPrefix} (e.g. {@code "myplugin.limit."})</li>
      *   <li>{@code defaultLimit} fallback</li>
      * </ol>
      */

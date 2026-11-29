@@ -1,4 +1,4 @@
-package com.aether.gui.trmenu;
+package com.aether.gui.menu;
 
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
@@ -10,23 +10,23 @@ import java.util.Map;
 import java.util.function.BiPredicate;
 
 /**
- * Pre-compiled zero-parsing condition evaluator for TrMenu-style {@code condition:} expressions.
+ * Pre-compiled condition evaluator for declarative {@code condition:} expressions.
  *
  * <p>Built-in syntax (supports {@code &&}, {@code ||}, and {@code !} negation):
  * <ul>
  *   <li>{@code perm:<node>} — checks {@link Player#hasPermission(String)}</li>
- *   <li>{@code context:<tag>} — checks {@link MenuSessionData#contextTag()}</li>
- *   <li>{@code <customName>:<arg>} — delegates to custom evaluators registered in {@link TrMenuRegistry}</li>
+ *   <li>{@code context:<tag>} — checks {@link MenuSession#contextTag()}</li>
+ *   <li>{@code <customName>:<arg>} — delegates to custom evaluators registered in {@link MenuRegistry}</li>
  * </ul>
  */
 @FunctionalInterface
-public interface TrCondition {
+public interface MenuCondition {
 
-    TrCondition ALWAYS_TRUE = (player, session) -> true;
+    MenuCondition ALWAYS_TRUE = (player, session) -> true;
 
-    boolean test(@Nullable Player player, MenuSessionData session);
+    boolean test(@Nullable Player player, MenuSession session);
 
-    static TrCondition compile(
+    static MenuCondition compile(
             @Nullable String expression,
             Map<String, BiPredicate<Player, String>> customEvaluators
     ) {
@@ -35,10 +35,9 @@ public interface TrCondition {
         }
         String trimmed = expression.trim();
 
-        // OR has lower precedence than AND
         if (trimmed.contains("||")) {
             String[] parts = trimmed.split("\\|\\|");
-            List<TrCondition> clauses = new ArrayList<>(parts.length);
+            List<MenuCondition> clauses = new ArrayList<>(parts.length);
             for (String part : parts) {
                 clauses.add(compile(part, customEvaluators));
             }
@@ -52,7 +51,7 @@ public interface TrCondition {
 
         if (trimmed.contains("&&")) {
             String[] parts = trimmed.split("&&");
-            List<TrCondition> clauses = new ArrayList<>(parts.length);
+            List<MenuCondition> clauses = new ArrayList<>(parts.length);
             for (String part : parts) {
                 clauses.add(compile(part, customEvaluators));
             }
@@ -66,17 +65,16 @@ public interface TrCondition {
 
         boolean negate = trimmed.startsWith("!");
         String atom = negate ? trimmed.substring(1).trim() : trimmed;
-        TrCondition base = compileAtom(atom, customEvaluators);
+        MenuCondition base = compileAtom(atom, customEvaluators);
         return negate ? (player, session) -> !base.test(player, session) : base;
     }
 
-    private static TrCondition compileAtom(
+    private static MenuCondition compileAtom(
             String atom,
             Map<String, BiPredicate<Player, String>> customEvaluators
     ) {
         int colon = atom.indexOf(':');
         if (colon <= 0) {
-            // Bare permission shorthand
             return (player, session) -> player != null && player.hasPermission(atom);
         }
         String type = atom.substring(0, colon).trim().toLowerCase(Locale.ROOT);

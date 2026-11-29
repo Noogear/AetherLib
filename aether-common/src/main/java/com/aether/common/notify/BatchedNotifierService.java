@@ -16,7 +16,7 @@ import java.util.function.BiConsumer;
 
 /**
  * Folia-safe periodic batched notifier aggregating high-frequency per-player events (such as auto-sell
- * earnings in AetherChests and AetherMinions) and flushing summaries on {@code GlobalRegionScheduler}.
+ * earnings) and flushing periodic summaries on {@code GlobalRegionScheduler}.
  */
 public final class BatchedNotifierService {
 
