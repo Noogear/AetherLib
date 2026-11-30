@@ -11,7 +11,8 @@ import java.lang.invoke.MethodType;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
-import java.util.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Zero-hard-dependency {@link MethodHandle} bridge for optional {@code SkinsRestorer} v15+ integration.

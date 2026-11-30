@@ -59,7 +59,9 @@ public final class MenuRegistry {
 
     @SafeVarargs
     public final MenuRegistry bindViewerSignals(String menuId, char symbol, KeyedSignal<UUID, ?>... signals) {
-        viewerSignals.put(signalKey(menuId, symbol), signals != null ? signals : new KeyedSignal[0]);
+        @SuppressWarnings("unchecked")
+        KeyedSignal<UUID, ?>[] safeSignals = signals != null ? signals : (KeyedSignal<UUID, ?>[]) new KeyedSignal<?, ?>[0];
+        viewerSignals.put(signalKey(menuId, symbol), safeSignals);
         return this;
     }
 

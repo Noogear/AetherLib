@@ -1,0 +1,23 @@
+[versions]
+aetherLib = "1.0.0-SNAPSHOT"
+paper = "1.21.4-R0.1-SNAPSHOT"
+packetevents = "2.14.0"
+sparrowUi = "beta.38"
+hikaricp = "6.2.1"
+sqlite = "3.49.1.0"
+snakeyaml = "2.2"
+fastutil = "8.5.15"
+jetbrainsAnnotations = "24.1.0"
+junit = "5.11.4"
+
+[libraries]
+aether-bom = { module = "com.aether:aether-bom", version.ref = "aetherLib" }
+paper-api = { module = "io.papermc.paper:paper-api", version.ref = "paper" }
+packetevents-spigot = { module = "com.github.retrooper:packetevents-spigot", version.ref = "packetevents" }
+sparrow-ui = { module = "net.momirealms:sparrow-ui", version.ref = "sparrowUi" }
+hikaricp = { module = "com.zaxxer:HikariCP", version.ref = "hikaricp" }
+sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite" }
+snakeyaml = { module = "org.yaml:snakeyaml", version.ref = "snakeyaml" }
+fastutil = { module = "it.unimi.dsi:fastutil", version.ref = "fastutil" }
+jetbrains-annotations = { module = "org.jetbrains:annotations", version.ref = "jetbrainsAnnotations" }
+junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }

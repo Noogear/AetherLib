@@ -1,6 +1,6 @@
 package com.aether.gui.item;
 
-import com.aether.config.paper.AetherMessageService;
+import com.aether.config.paper.MessageBundle;
 import com.aether.gui.menu.MenuIconSpec;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
@@ -130,7 +130,7 @@ public final class CompiledItemTemplate {
         String dynName = null;
         if (spec.name() != null) {
             if (hasDynamicTokens(spec.name())) {
-                dynName = AetherMessageService.normalizePlaceholders(spec.name());
+                dynName = MessageBundle.normalizePlaceholders(spec.name());
             } else {
                 staticName = GuiItems.mm(spec.name());
             }
@@ -142,7 +142,7 @@ public final class CompiledItemTemplate {
             if (line == null) continue;
             if (hasDynamicTokens(line)) {
                 allStaticLore = false;
-                compiledLines.add(new CompiledLoreLine(null, AetherMessageService.normalizePlaceholders(line)));
+                compiledLines.add(new CompiledLoreLine(null, MessageBundle.normalizePlaceholders(line)));
             } else {
                 compiledLines.add(new CompiledLoreLine(GuiItems.mm(line), null));
             }

@@ -6,7 +6,10 @@ import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -58,7 +61,42 @@ public final class SpatialViewerTracker {
         return grid.queryNearbyUsers(worldId, x, y, z, radius);
     }
 
+    public AsyncViewerDiff computeViewerDiffAsync(
+            UUID worldId,
+            double x,
+            double y,
+            double z,
+            double viewDistance,
+            Set<UUID> currentViewers
+    ) {
+        if (worldId == null) {
+            return new AsyncViewerDiff(List.of(), List.copyOf(currentViewers));
+        }
+        List<WorldSpatialGrid.ViewerEntry> nearby = grid.queryNearbyUsers(worldId, x, y, z, viewDistance);
+        Set<UUID> desired = new HashSet<>(nearby.size());
+        List<WorldSpatialGrid.ViewerEntry> added = new ArrayList<>();
+
+        for (int i = 0, size = nearby.size(); i < size; i++) {
+            WorldSpatialGrid.ViewerEntry entry = nearby.get(i);
+            desired.add(entry.uuid());
+            if (!currentViewers.contains(entry.uuid())) {
+                added.add(entry);
+            }
+        }
+
+        List<UUID> removed = new ArrayList<>();
+        for (UUID existing : currentViewers) {
+            if (!desired.contains(existing)) {
+                removed.add(existing);
+            }
+        }
+        return new AsyncViewerDiff(added, removed);
+    }
+
     public void clear() {
         grid.clear();
+    }
+
+    public record AsyncViewerDiff(List<WorldSpatialGrid.ViewerEntry> added, List<UUID> removed) {
     }
 }

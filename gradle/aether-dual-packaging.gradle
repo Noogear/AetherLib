@@ -1,0 +1,107 @@
+// Shared Aether full/slim dual-packaging convention script.
+// Applied from each plugin's plugin/build.gradle.kts via:
+//   apply(from = rootProject.projectDir.parentFile.resolve("AetherLib/gradle/aether-dual-packaging.gradle"))
+
+def pluginName = project.ext.aetherPluginName as String
+def relocatePrefix = project.ext.aetherRelocatePrefix as String
+def mainClass = project.ext.aetherMainClass as String
+def loaderClass = project.ext.aetherLoaderClass as String
+def loaderExclude = project.ext.aetherLoaderExclude as String
+def relocatePackages = project.ext.aetherRelocatePackages as List<String>
+def includeSparrow = project.ext.has('aetherIncludeSparrow') ? (project.ext.aetherIncludeSparrow as boolean) : false
+def slimProjects = project.ext.has('aetherSlimProjects') ? (project.ext.aetherSlimProjects as List<String>) : [':api']
+def mojangManifest = project.ext.has('aetherMojangManifest') ? (project.ext.aetherMojangManifest as boolean) : false
+def mergeServices = project.ext.has('aetherMergeServiceFiles') ? (project.ext.aetherMergeServiceFiles as boolean) : false
+
+tasks.named('jar') {
+    archiveBaseName.set(pluginName)
+    archiveClassifier.set('plain')
+}
+
+tasks.named('shadowJar') {
+    archiveBaseName.set(pluginName)
+    archiveClassifier.set('full')
+    exclude(loaderExclude)
+    exclude('META-INF/maven/**')
+    exclude('META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'module-info.class')
+    dependencies {
+        exclude(dependency('org.yaml:snakeyaml'))
+    }
+    relocate('com.zaxxer.hikari', "${relocatePrefix}.libs.hikari")
+    if (includeSparrow) {
+        relocate('net.momirealms.sparrow.ui', "${relocatePrefix}.libs.sparrow.ui")
+    }
+    relocatePackages.each { pkg ->
+        relocate("com.aether.${pkg}", "${relocatePrefix}.libs.aether.${pkg}")
+    }
+    if (mojangManifest) {
+        manifest {
+            attributes('Paperweight-Mappings-Namespace': 'mojang')
+        }
+    }
+    if (mergeServices) {
+        mergeServiceFiles()
+    }
+}
+
+def generateSlimResources = tasks.register('generateSlimResources') {
+    def inputYml = file('src/main/resources/paper-plugin.yml')
+    def outDir = layout.buildDirectory.dir('generated/slim-resources')
+    def ver = project.version.toString()
+    inputs.file(inputYml)
+    inputs.property('version', ver)
+    outputs.dir(outDir)
+    doLast {
+        def targetDir = outDir.get().asFile
+        targetDir.mkdirs()
+        def content = inputYml.getText('UTF-8')
+            .replace('${version}', ver)
+            .replace(
+                "main: ${mainClass}",
+                "main: ${mainClass}\nloader: ${loaderClass}"
+            )
+        new File(targetDir, 'paper-plugin.yml').setText(content, 'UTF-8')
+    }
+}
+
+def shadowTaskClass = tasks.named('shadowJar').get().class
+def slimShadowJar = tasks.register('slimShadowJar', shadowTaskClass) {
+    dependsOn(generateSlimResources, tasks.named('classes'))
+    archiveBaseName.set(pluginName)
+    archiveClassifier.set('slim')
+    from(project.sourceSets.main.output) {
+        exclude('paper-plugin.yml')
+    }
+    from(generateSlimResources)
+    configurations = [project.configurations.runtimeClasspath]
+    exclude('META-INF/maven/**')
+    exclude('META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'module-info.class')
+    dependencies {
+        slimProjects.each { projPath ->
+            include(project(projPath))
+        }
+        include(dependency('com.aether:.*'))
+        if (includeSparrow) {
+            include(dependency('net.momirealms:sparrow-ui:.*'))
+        }
+        exclude(dependency('org.yaml:snakeyaml'))
+    }
+    if (includeSparrow) {
+        relocate('net.momirealms.sparrow.ui', "${relocatePrefix}.libs.sparrow.ui")
+    }
+    relocatePackages.each { pkg ->
+        relocate("com.aether.${pkg}", "${relocatePrefix}.libs.aether.${pkg}")
+    }
+    if (mojangManifest) {
+        manifest {
+            attributes('Paperweight-Mappings-Namespace': 'mojang')
+        }
+    }
+    if (mergeServices) {
+        mergeServiceFiles()
+    }
+}
+
+tasks.named('assemble') {
+    dependsOn(tasks.named('shadowJar'), slimShadowJar)
+}

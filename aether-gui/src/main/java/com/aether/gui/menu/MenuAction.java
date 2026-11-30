@@ -1,6 +1,6 @@
 package com.aether.gui.menu;
 
-import com.aether.config.paper.AetherMessageService;
+import com.aether.config.paper.MessageBundle;
 import com.aether.gui.item.GuiItems;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
@@ -244,7 +244,7 @@ public interface MenuAction {
                 }
             };
         }
-        String normalized = AetherMessageService.normalizePlaceholders(payload);
+        String normalized = MessageBundle.normalizePlaceholders(payload);
         return new PlayerAwareAction() {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
@@ -264,7 +264,7 @@ public interface MenuAction {
                 }
             };
         }
-        String normalized = AetherMessageService.normalizePlaceholders(payload);
+        String normalized = MessageBundle.normalizePlaceholders(payload);
         return new PlayerAwareAction() {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
@@ -287,8 +287,8 @@ public interface MenuAction {
                 }
             };
         }
-        String normTitle = AetherMessageService.normalizePlaceholders(rawTitle);
-        String normSub = AetherMessageService.normalizePlaceholders(rawSub);
+        String normTitle = MessageBundle.normalizePlaceholders(rawTitle);
+        String normSub = MessageBundle.normalizePlaceholders(rawSub);
         return new PlayerAwareAction() {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {

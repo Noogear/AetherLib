@@ -22,27 +22,27 @@ public final class MenuParser {
 
     public static MenuSpec parse(String id, ConfigSection root) {
         List<String> titles = parseTitles(root);
-        int titleUpdateTicks = root.has("Title-Update") ? root.getInt("Title-Update", 0) : 0;
+        int titleUpdateTicks = root.has("title-update") ? root.getInt("title-update", 0) : 0;
 
         long minClickDelayMs = 100L;
         boolean backOnClose = false;
         boolean sharedPane = true;
-        if (root.has("Options")) {
-            ConfigSection opts = root.section("Options");
-            minClickDelayMs = opts.getLong("Min-Click-Delay", 100L);
-            backOnClose = opts.getBoolean("Back-On-Close", false);
-            sharedPane = opts.getBoolean("Shared-Pane", true);
+        if (root.has("options")) {
+            ConfigSection opts = root.section("options");
+            minClickDelayMs = opts.getLong("min-click-delay", 100L);
+            backOnClose = opts.getBoolean("back-on-close", false);
+            sharedPane = opts.getBoolean("shared-pane", true);
         }
 
         List<String> openActions = List.of();
         List<String> closeActions = List.of();
-        if (root.has("Events")) {
-            ConfigSection events = root.section("Events");
-            openActions = events.has("Open") ? events.getStringList("Open") : List.of();
-            closeActions = events.has("Close") ? events.getStringList("Close") : List.of();
+        if (root.has("events")) {
+            ConfigSection events = root.section("events");
+            openActions = events.has("open") ? events.getStringList("open") : List.of();
+            closeActions = events.has("close") ? events.getStringList("close") : List.of();
         }
 
-        List<String> rawLayout = root.has("Layout") ? root.getStringList("Layout") : List.of();
+        List<String> rawLayout = root.has("layout") ? root.getStringList("layout") : List.of();
         List<String> layout = new ArrayList<>(rawLayout.size());
         for (String row : rawLayout) {
             if (row != null) {
@@ -51,8 +51,8 @@ public final class MenuParser {
         }
 
         Map<Character, MenuIconSpec> icons = new LinkedHashMap<>();
-        if (root.has("Icons")) {
-            ConfigSection iconsSec = root.section("Icons");
+        if (root.has("icons")) {
+            ConfigSection iconsSec = root.section("icons");
             for (String key : iconsSec.keys()) {
                 if (key.isEmpty()) continue;
                 char symbol = key.charAt(0);
@@ -153,7 +153,7 @@ public final class MenuParser {
     }
 
     private static List<String> parseTitles(ConfigSection root) {
-        ConfigNode node = nodeOf(root, "Title");
+        ConfigNode node = nodeOf(root, "title");
         if (node instanceof ConfigNode.ListNode listNode) {
             List<String> titles = extractStrings(listNode);
             if (!titles.isEmpty()) return titles;

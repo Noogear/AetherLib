@@ -1,6 +1,6 @@
 package com.aether.gui.item;
 
-import com.aether.config.paper.AetherMessageService;
+import com.aether.config.paper.MessageBundle;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
 import net.kyori.adventure.key.Key;
@@ -49,7 +49,7 @@ public final class GuiItems {
         if (miniMessage == null || miniMessage.isEmpty()) {
             return Component.empty();
         }
-        String normalized = AetherMessageService.normalizePlaceholders(miniMessage);
+        String normalized = MessageBundle.normalizePlaceholders(miniMessage);
         Component parsed = (resolvers == null || resolvers.length == 0)
                 ? MM.deserialize(normalized)
                 : MM.deserialize(normalized, TagResolver.resolver(resolvers));
@@ -316,4 +316,25 @@ public final class GuiItems {
         }
         return sb.toString();
     }
+
+    public static ItemStack fromConfig(
+            @Nullable GuiItemSpec spec,
+            Material fallbackMaterial,
+            @Nullable Component fallbackName,
+            @Nullable List<Component> fallbackLore,
+            boolean fallbackGlow,
+            @Nullable java.util.UUID headOwner,
+            TagResolver... resolvers
+    ) {
+        return fromSpec(
+                spec,
+                fallbackMaterial,
+                fallbackName,
+                fallbackLore,
+                fallbackGlow,
+                headOwner != null ? org.bukkit.Bukkit.getOfflinePlayer(headOwner) : null,
+                resolvers
+        );
+    }
+
 }

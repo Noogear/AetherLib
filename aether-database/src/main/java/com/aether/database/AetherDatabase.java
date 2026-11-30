@@ -69,6 +69,48 @@ public final class AetherDatabase implements AutoCloseable {
         return initialized;
     }
 
+    public @Nullable HikariDataSource hikariDataSource() {
+        return hikariDataSource;
+    }
+
+    /**
+     * Borrows a JDBC connection compatible with {@code try-with-resources}. For SQLite, returns a
+     * non-closing proxy over the shared WAL connection so closing the handle never shuts down the DB.
+     */
+    public Connection borrowConnection() throws SQLException {
+        ensureInitialized();
+        if (config.type() == DatabaseType.SQLITE) {
+            Connection conn = this.sqliteConnection;
+            if (conn == null || conn.isClosed()) {
+                throw new SQLException("SQLite connection is closed");
+            }
+            return (Connection) java.lang.reflect.Proxy.newProxyInstance(
+                    Connection.class.getClassLoader(),
+                    new Class<?>[]{Connection.class},
+                    (proxy, method, args) -> {
+                        if ("close".equals(method.getName())) {
+                            return null;
+                        }
+                        if ("isClosed".equals(method.getName())) {
+                            return conn.isClosed();
+                        }
+                        synchronized (sqliteLock) {
+                            try {
+                                return method.invoke(conn, args);
+                            } catch (java.lang.reflect.InvocationTargetException ite) {
+                                throw ite.getTargetException();
+                            }
+                        }
+                    }
+            );
+        }
+        HikariDataSource ds = this.hikariDataSource;
+        if (ds == null || ds.isClosed()) {
+            throw new SQLException("HikariDataSource is closed");
+        }
+        return ds.getConnection();
+    }
+
     public synchronized void initialize() throws SQLException {
         if (initialized) {
             return;

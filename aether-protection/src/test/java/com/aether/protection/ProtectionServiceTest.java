@@ -25,9 +25,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.logging.Handler;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -264,14 +263,18 @@ class ProtectionServiceTest {
     @Test
     void listenerExceptionIsLoggedRatherThanSilentlySwallowed() {
         Plugin buggy = pluginProxy("BuggyPlugin", true);
-        Logger logger = Logger.getLogger("test-exception-" + UUID.randomUUID());
-        logger.setUseParentHandlers(false);
-        List<LogRecord> records = new ArrayList<>();
-        logger.addHandler(new Handler() {
-            @Override public void publish(LogRecord record) { records.add(record); }
-            @Override public void flush() {}
-            @Override public void close() {}
-        });
+        List<String> records = new ArrayList<>();
+        Logger logger = (Logger) java.lang.reflect.Proxy.newProxyInstance(
+                Logger.class.getClassLoader(),
+                new Class<?>[]{Logger.class},
+                (proxy, method, args) -> {
+                    if (("warn".equals(method.getName()) || "error".equals(method.getName()) || "info".equals(method.getName()))
+                            && args != null && args.length > 0 && args[0] != null) {
+                        records.add(String.valueOf(args[0]));
+                    }
+                    return null;
+                }
+        );
 
         ProtectionService service = new ProtectionService(null, logger, null, loc -> true, System::currentTimeMillis);
         service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0));
@@ -283,14 +286,13 @@ class ProtectionServiceTest {
         Player player = playerProxy(UUID.randomUUID(), null);
         Block block = blockProxy(worldProxy("world"), 0, 64, 0, Material.STONE);
         assertTrue(service.canBreak(player, block));
-        assertTrue(records.stream().anyMatch(r -> r.getMessage().contains("BuggyPlugin")));
+        assertTrue(records.stream().anyMatch(m -> m.contains("BuggyPlugin")));
     }
 
     // ------------------------------------------------------------------ test helpers
 
     private static ProtectionService newService(Plugin owner, AtomicLong clock) {
-        Logger logger = Logger.getLogger("test-" + UUID.randomUUID());
-        logger.setUseParentHandlers(false);
+        Logger logger = LoggerFactory.getLogger("test-" + UUID.randomUUID());
         return new ProtectionService(owner, logger, "test.bypass", loc -> true, clock::get);
     }
 

@@ -38,8 +38,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
-import java.util.logging.Level;
-import java.util.logging.Logger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import java.util.regex.Pattern;
 
 /**
@@ -208,7 +208,7 @@ public final class ProtectionService {
                     try {
                         patterns.add(Pattern.compile(rule.substring("regex:".length())));
                     } catch (RuntimeException ex) {
-                        logger.warning("Invalid protection probe ignore pattern: " + rule);
+                        logger.warn("Invalid protection probe ignore pattern: " + rule);
                     }
                 } else if (rule.startsWith("@")) {
                     plugins.add(rule.substring(1).toLowerCase(Locale.ROOT));
@@ -499,7 +499,7 @@ public final class ProtectionService {
             try {
                 decision = provider.check(action, player, loc);
             } catch (Throwable ex) {
-                logger.log(Level.WARNING, "ProtectionProvider error in " + provider.name() + " for " + action, ex);
+                logger.warn("ProtectionProvider error in " + provider.name() + " for " + action, ex);
                 continue;
             }
             if (decision == ProviderDecision.DENY) {
@@ -624,9 +624,7 @@ public final class ProtectionService {
             try {
                 registered.callEvent(lifecycleEvent);
             } catch (Throwable ex) {
-                logger.log(
-                    Level.WARNING,
-                    "ProtectionProbeCheckEvent error in " + listenerPlugin.getName(),
+                logger.warn("ProtectionProbeCheckEvent error in " + listenerPlugin.getName(),
                     ex
                 );
             }
@@ -687,9 +685,7 @@ public final class ProtectionService {
             try {
                 registered.callEvent(event);
             } catch (Throwable ex) {
-                logger.log(
-                    Level.WARNING,
-                    "Protection probe error in " + listenerPlugin.getName()
+                logger.warn("Protection probe error in " + listenerPlugin.getName()
                         + (listenerClass.isEmpty() ? "" : " (" + listenerClass + ")")
                         + " for " + event.getEventName(),
                     ex

@@ -21,22 +21,22 @@ class MenuParserTest {
     @Test
     void parsesStrictTrMenuFormatWithEventsAndVariants() {
         String yaml = """
-                Title: '<gradient:#38bdf8:#c084fc>AetherMenu</gradient> <dark_gray>» <white>宠物仓库'
-                Title-Update: 20
-                Options:
-                  Min-Click-Delay: 120
-                  Shared-Pane: false
-                  Back-On-Close: true
-                Events:
-                  Open:
+                title: '<gradient:#38bdf8:#c084fc>AetherMenu</gradient> <dark_gray>» <white>宠物仓库'
+                title-update: 20
+                options:
+                  min-click-delay: 120
+                  shared-pane: false
+                  back-on-close: true
+                events:
+                  open:
                     - 'sound: minecraft:block.chest.open'
-                  Close:
+                  close:
                     - 'sound: minecraft:block.chest.close'
-                Layout:
+                layout:
                   - '`#########`'
                   - '`#..A.B..#`'
                   - '`#########`'
-                Icons:
+                icons:
                   '#':
                     display:
                       material: GRAY_STAINED_GLASS_PANE

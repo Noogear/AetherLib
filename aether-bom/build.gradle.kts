@@ -3,6 +3,15 @@ plugins {
     `maven-publish`
 }
 
+val paperApiVersion: String by project
+val snakeYamlVersion: String by project
+val hikariVersion: String by project
+val sparrowUiVersion: String by project
+val packetEventsVersion: String by project
+val fastutilVersion: String by project
+val sqliteJdbcVersion: String by project
+val jetbrainsAnnotationsVersion: String by project
+
 dependencies {
     constraints {
         rootProject.subprojects
@@ -10,6 +19,14 @@ dependencies {
             .forEach { sub ->
                 api("${sub.group}:${sub.name}:${sub.version}")
             }
+        api("io.papermc.paper:paper-api:$paperApiVersion")
+        api("org.yaml:snakeyaml:$snakeYamlVersion")
+        api("com.zaxxer:HikariCP:$hikariVersion")
+        api("net.momirealms:sparrow-ui:$sparrowUiVersion")
+        api("com.github.retrooper:packetevents-spigot:$packetEventsVersion")
+        api("it.unimi.dsi:fastutil:$fastutilVersion")
+        api("org.xerial:sqlite-jdbc:$sqliteJdbcVersion")
+        api("org.jetbrains:annotations:$jetbrainsAnnotationsVersion")
     }
 }
 

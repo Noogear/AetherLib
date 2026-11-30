@@ -108,6 +108,44 @@ public final class TickWheel {
         return activeEntries;
     }
 
+    public int size() {
+        return activeEntries;
+    }
+
+    public long ticksUntilNextDue() {
+        if (activeEntries <= 0) {
+            return Long.MAX_VALUE;
+        }
+        long min = Long.MAX_VALUE;
+        for (int offset = 1; offset <= WHEEL_SIZE; offset++) {
+            List<WheelEntry> bucket = buckets[(int) ((currentTick + offset) & WHEEL_MASK)];
+            for (int i = 0, sz = bucket.size(); i < sz; i++) {
+                WheelEntry entry = bucket.get(i);
+                if (!entry.cancelled) {
+                    long delta = Math.max(1L, entry.deadlineTick - currentTick);
+                    if (delta < min) {
+                        min = delta;
+                        if (min == 1L) {
+                            return 1L;
+                        }
+                    }
+                }
+            }
+        }
+        if (min == Long.MAX_VALUE && !overflow.isEmpty()) {
+            for (int i = 0, sz = overflow.size(); i < sz; i++) {
+                WheelEntry entry = overflow.get(i);
+                if (!entry.cancelled) {
+                    long delta = Math.max(1L, entry.deadlineTick - currentTick);
+                    if (delta < min) {
+                        min = delta;
+                    }
+                }
+            }
+        }
+        return min;
+    }
+
     public boolean isEmpty() {
         return activeEntries <= 0;
     }

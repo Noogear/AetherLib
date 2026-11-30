@@ -155,4 +155,45 @@ public final class SkinService {
             map.clear();
         }
     }
+
+    public boolean isSkinsRestorerActive() {
+        return skinsRestorer != null && skinsRestorer.isAvailable();
+    }
+
+    public Optional<ResolvedSkin> resolveMirror(@Nullable Player owner) {
+        if (owner == null) {
+            return Optional.empty();
+        }
+        cachePlayerTextures(owner);
+        Optional<ResolvedSkin> cached = getCachedPlayer(owner.getUniqueId());
+        if (cached.isPresent()) {
+            return cached;
+        }
+        if (skinsRestorer != null) {
+            return skinsRestorer.getPlayerSkin(owner.getUniqueId(), owner.getName())
+                    .map(s -> new ResolvedSkin(s.value(), s.signature()));
+        }
+        return Optional.empty();
+    }
+
+    public Optional<ResolvedSkin> getCachedNamed(String identifier) {
+        return Optional.empty();
+    }
+
+    public CompletableFuture<Optional<ResolvedSkin>> resolveNamedAsync(String identifier) {
+        if (identifier == null || identifier.isBlank()) {
+            return CompletableFuture.completedFuture(Optional.empty());
+        }
+        return resolveByNameAsync(identifier);
+    }
+
+    public void invalidateMirror(UUID uuid) {
+        if (uuid != null) {
+            invalidatePlayer(uuid);
+        }
+    }
+
+    public void clearCaches() {
+        clearCache();
+    }
 }
