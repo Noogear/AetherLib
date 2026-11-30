@@ -21,7 +21,7 @@ public record DatabaseConfig(
 ) {
     public DatabaseConfig {
         type = type != null ? type : DatabaseType.SQLITE;
-        file = (file == null || file.isBlank()) ? "data.db" : file.trim();
+        file = (file == null || file.isBlank()) ? "data/storage.db" : file.trim();
         host = (host == null || host.isBlank()) ? "127.0.0.1" : host.trim();
         port = port > 0 ? port : defaultPort(type);
         database = (database == null || database.isBlank()) ? "minecraft" : database.trim();

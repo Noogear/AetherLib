@@ -162,6 +162,9 @@ public final class AetherDatabase implements AutoCloseable {
                 if (ex instanceof RuntimeException runEx) {
                     throw runEx;
                 }
+                if (ex instanceof Error err) {
+                    throw err;
+                }
                 throw new SQLException("Transaction failed", ex);
             } finally {
                 try {

@@ -155,7 +155,15 @@ public final class AetherMessageService<C> {
         boolean hasExtra = resolvers != null && resolvers.length > 0;
         String currentPrefix = this.prefix;
         if (!hasExtra && template.indexOf('{') < 0 && !template.contains("<prefix>")) {
-            return staticCache.computeIfAbsent(template, MINI_MESSAGE::deserialize);
+            Component cached = staticCache.get(template);
+            if (cached != null) {
+                return cached;
+            }
+            Component parsed = MINI_MESSAGE.deserialize(template);
+            if (staticCache.size() < 4096) {
+                staticCache.putIfAbsent(template, parsed);
+            }
+            return parsed;
         }
         TagResolver combined = buildResolver(currentPrefix, resolvers);
         String normalized = normalizePlaceholders(template, combined);
@@ -278,7 +286,7 @@ public final class AetherMessageService<C> {
                 }
                 if (end > start && end + 1 < len && input.charAt(end) == '}' && input.charAt(end + 1) == '>') {
                     String lowerKey = input.substring(start, end).toLowerCase(Locale.ROOT);
-                    if (resolver == null || resolver.has(lowerKey)) {
+                    if (resolver.has(lowerKey)) {
                         sb.append('<').append(lowerKey).append('>');
                         i = end + 2;
                         continue;
