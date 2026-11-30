@@ -12,8 +12,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Strict Aether declarative YAML menu parser ({@code Title}, {@code Title-Update}, {@code Options},
- * {@code Events}, {@code Layout}, {@code Icons}) with zero legacy alias bloat.
+ * Strict Aether declarative YAML menu parser ({@code title}, {@code title-update}, {@code options},
+ * {@code events}, {@code layout}, {@code icons}) with zero legacy alias bloat.
  */
 public final class MenuParser {
 

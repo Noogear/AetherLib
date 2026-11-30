@@ -176,8 +176,8 @@ public interface MenuAction {
         return switch (type) {
             case LEFT -> "left";
             case RIGHT -> "right";
-            case SHIFT_LEFT -> "shift_left";
-            case SHIFT_RIGHT -> "shift_right";
+            case SHIFT_LEFT -> "shift-left";
+            case SHIFT_RIGHT -> "shift-right";
             case MIDDLE -> "middle";
             default -> null;
         };

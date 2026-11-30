@@ -19,7 +19,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class MenuParserTest {
 
     @Test
-    void parsesStrictTrMenuFormatWithEventsAndVariants() {
+    void parsesStrictMenuFormatWithEventsAndVariants() {
         String yaml = """
                 title: '<gradient:#38bdf8:#c084fc>AetherMenu</gradient> <dark_gray>» <white>宠物仓库'
                 title-update: 20

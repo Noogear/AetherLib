@@ -9,7 +9,7 @@ import java.util.Map;
 
 /**
  * Immutable Aether declarative YAML menu blueprint parsed from YAML
- * ({@code Title}, {@code Title-Update}, {@code Options}, {@code Events}, {@code Layout}, {@code Icons}).
+ * ({@code title}, {@code title-update}, {@code options}, {@code events}, {@code layout}, {@code icons}).
  */
 public record MenuSpec(
         String id,

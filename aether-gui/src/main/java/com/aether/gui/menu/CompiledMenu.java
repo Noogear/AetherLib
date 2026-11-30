@@ -259,8 +259,8 @@ public final class CompiledMenu {
         return switch (key.toLowerCase(Locale.ROOT).replace('-', '_')) {
             case "left" -> List.of(ClickType.LEFT);
             case "right" -> List.of(ClickType.RIGHT);
-            case "shift_left" -> List.of(ClickType.SHIFT_LEFT);
-            case "shift_right" -> List.of(ClickType.SHIFT_RIGHT);
+            case "shift-left" -> List.of(ClickType.SHIFT_LEFT);
+            case "shift-right" -> List.of(ClickType.SHIFT_RIGHT);
             case "middle" -> List.of(ClickType.MIDDLE);
             case "drop" -> List.of(ClickType.DROP, ClickType.CONTROL_DROP);
             case "offhand", "swap" -> List.of(ClickType.SWAP_OFFHAND);
