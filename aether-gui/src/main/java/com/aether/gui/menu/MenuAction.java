@@ -5,13 +5,21 @@ import com.aether.gui.item.GuiItems;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.title.Title;
+import net.momirealms.sparrow.ui.item.Item;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
+import net.momirealms.sparrow.ui.pane.Pane;
+import net.momirealms.sparrow.ui.window.Window;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.ClickType;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import com.aether.gui.item.GuiItems;
+import org.bukkit.Material;
+import java.util.Map;
+import java.util.Set;
 import java.util.Locale;
 import java.util.function.BiConsumer;
 
@@ -77,6 +85,101 @@ public interface MenuAction {
             case "console" -> compileConsoleCommandAction(payload);
             case "call" -> compileHandlerAction(payload.toLowerCase(Locale.ROOT), registry);
             default -> compileHandlerAction(lower, registry);
+        };
+    }
+
+
+    static void applyWindowEvents(
+            Window.Builder<?, ?> builder,
+            @Nullable MenuSpec spec,
+            Player player,
+            @Nullable MenuSession session,
+            @Nullable MenuRegistry registry
+    ) {
+        if (builder == null || spec == null) {
+            return;
+        }
+        MenuRegistry reg = registry != null ? registry : new MenuRegistry();
+        MenuSession ses = session != null ? session : MenuSession.EMPTY;
+        if (!spec.openActions().isEmpty()) {
+            List<MenuAction> open = spec.openActions().stream().map(line -> compile(line, reg)).toList();
+            builder.addOpenHandler(w -> executeChain(open, null, player, ses, reg));
+        }
+        if (!spec.closeActions().isEmpty()) {
+            List<MenuAction> close = spec.closeActions().stream().map(line -> compile(line, reg)).toList();
+            builder.addCloseHandler((w, reason) -> executeChain(close, null, player, ses, reg));
+        }
+    }
+
+    static void populateExtraIcons(
+            Pane.Builder<?, ?> paneBuilder,
+            @Nullable MenuSpec spec,
+            Set<Character> handledSymbols,
+            @Nullable MenuSession session,
+            @Nullable MenuRegistry registry
+    ) {
+        if (paneBuilder == null || spec == null || spec.icons().isEmpty()) {
+            return;
+        }
+        MenuRegistry reg = registry != null ? registry : new MenuRegistry();
+        MenuSession ses = session != null ? session : MenuSession.EMPTY;
+        for (Map.Entry<Character, MenuIconSpec> entry : spec.icons().entrySet()) {
+            char sym = entry.getKey();
+            if (handledSymbols != null && handledSymbols.contains(sym)) {
+                continue;
+            }
+            MenuIconSpec iconSpec = entry.getValue();
+            var itemBuilder = Item.builder()
+                    .setItemProvider(ctx -> GuiItems.fromSpec(
+                            iconSpec.display(),
+                            Material.STONE,
+                            null,
+                            List.of(),
+                            false,
+                            ctx.player(),
+                            ses.resolvers()
+                    ));
+            if (!iconSpec.actions().isEmpty()) {
+                itemBuilder.addClickHandler(click -> executeIconActions(iconSpec, click, ses, reg));
+            }
+            paneBuilder.addIngredient(sym, itemBuilder.build());
+        }
+    }
+
+    static void executeIconActions(@Nullable MenuIconSpec icon, @Nullable ItemClick click, @Nullable MenuSession session, @Nullable MenuRegistry registry) {
+        if (icon == null || icon.actions().isEmpty() || click == null) {
+            return;
+        }
+        MenuRegistry reg = registry != null ? registry : new MenuRegistry();
+        MenuSession ses = session != null ? session : MenuSession.EMPTY;
+        List<MenuAction> compiled = new ArrayList<>();
+        List<String> allLines = icon.actions().get("all");
+        if (allLines != null) {
+            for (String line : allLines) {
+                compiled.add(compile(line, reg));
+            }
+        }
+        String clickKey = mapClickKey(click.clickType());
+        if (clickKey != null) {
+            List<String> specificLines = icon.actions().get(clickKey);
+            if (specificLines != null) {
+                for (String line : specificLines) {
+                    compiled.add(compile(line, reg));
+                }
+            }
+        }
+        executeChain(compiled, click, click.player(), ses, reg);
+    }
+
+    private static @Nullable String mapClickKey(@Nullable ClickType type) {
+        if (type == null) return null;
+        return switch (type) {
+            case LEFT -> "left";
+            case RIGHT -> "right";
+            case SHIFT_LEFT -> "shift_left";
+            case SHIFT_RIGHT -> "shift_right";
+            case MIDDLE -> "middle";
+            default -> null;
         };
     }
 

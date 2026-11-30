@@ -115,7 +115,7 @@ public final class GuiItems {
             @Nullable OfflinePlayer skullOwner,
             TagResolver... resolvers
     ) {
-        Material mat = resolveMaterial(spec != null ? spec.material() : null, fallbackMaterial);
+        Material mat = resolveMaterial(spec != null ? spec.material() : null, fallbackMaterial, resolvers);
         int amount = spec != null ? spec.amount() : 1;
         ItemStack stack = new ItemStack(mat, amount);
         ItemMeta meta = stack.getItemMeta();
@@ -228,11 +228,25 @@ public final class GuiItems {
         }
     }
 
-    public static Material resolveMaterial(@Nullable String name, Material fallback) {
+    public static Material resolveMaterial(@Nullable String name, Material fallback, TagResolver... resolvers) {
         if (name == null || name.isBlank()) {
             return fallback;
         }
-        Material matched = Material.matchMaterial(name.trim().toUpperCase(Locale.ROOT));
+        String candidate = name.trim();
+        if (candidate.toLowerCase(Locale.ROOT).startsWith("head:")) {
+            return Material.PLAYER_HEAD;
+        }
+        if ((candidate.indexOf('{') >= 0 || candidate.indexOf('<') >= 0) && resolvers != null && resolvers.length > 0) {
+            String resolved = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText()
+                    .serialize(mm(candidate, resolvers)).trim();
+            if (resolved.isEmpty() || resolved.indexOf('{') >= 0 || resolved.indexOf('<') >= 0) {
+                return fallback;
+            }
+            candidate = resolved;
+        } else if (candidate.indexOf('{') >= 0 || candidate.indexOf('<') >= 0) {
+            return fallback;
+        }
+        Material matched = Material.matchMaterial(candidate.toUpperCase(Locale.ROOT));
         return matched != null ? matched : fallback;
     }
 

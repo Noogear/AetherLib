@@ -100,7 +100,11 @@ public final class MenuParser {
         boolean hideTooltip = sec.getBoolean("hide-tooltip", false);
         String itemModel = blankToNull(sec.getString("item-model", null));
         Integer cmd = sec.has("custom-model-data") ? sec.getInt("custom-model-data", 0) : null;
-        String head = blankToNull(sec.getString("head", null));
+        String head = null;
+        if (material != null && material.toLowerCase(Locale.ROOT).startsWith("head:")) {
+            head = blankToNull(material.substring("head:".length()));
+            material = "PLAYER_HEAD";
+        }
         String color = blankToNull(sec.getString("color", null));
         List<String> flags = sec.has("flags") ? sec.getStringList("flags") : List.of();
         String clickSound = blankToNull(sec.getString("click-sound", null));
