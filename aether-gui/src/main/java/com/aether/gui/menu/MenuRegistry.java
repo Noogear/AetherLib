@@ -28,6 +28,7 @@ import java.util.function.BiPredicate;
  */
 public final class MenuRegistry {
 
+    private final java.util.concurrent.atomic.AtomicLong generation = new java.util.concurrent.atomic.AtomicLong();
     private final ConcurrentHashMap<String, CompiledMenu> menus = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<GuiItemSpec, Item> sharedStaticItems = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Character, Pane> sharedSubPanes = new ConcurrentHashMap<>();
@@ -69,6 +70,7 @@ public final class MenuRegistry {
     public CompiledMenu compile(MenuSpec spec) {
         CompiledMenu compiled = new CompiledMenu(spec, this);
         menus.put(spec.id().toLowerCase(Locale.ROOT), compiled);
+        generation.incrementAndGet();
         return compiled;
     }
 
@@ -93,6 +95,26 @@ public final class MenuRegistry {
     public void clearMenus() {
         menus.clear();
         sharedStaticItems.clear();
+        generation.incrementAndGet();
+    }
+
+    long generation() {
+        return generation.get();
+    }
+
+    @Nullable CompiledMenu menuNormalized(String normalizedId) {
+        return menus.get(normalizedId);
+    }
+
+    @Nullable BiConsumer<ItemClick, MenuSession> findHandlerNormalized(String normalizedId) {
+        return actionHandlers.get(normalizedId);
+    }
+
+    void invokeHandlerNormalized(String normalizedId, ItemClick click, MenuSession session) {
+        BiConsumer<ItemClick, MenuSession> handler = actionHandlers.get(normalizedId);
+        if (handler != null) {
+            handler.accept(click, session);
+        }
     }
 
     Item sharedStaticItem(@Nullable GuiItemSpec spec) {

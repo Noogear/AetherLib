@@ -117,4 +117,32 @@ class MenuParserTest {
         assertTrue(negated.test(null, MenuSession.ofContext("vip")));
         assertFalse(negated.test(null, MenuSession.ofContext("banned")));
     }
+
+    @Test
+    void precompilesItemTemplateAndMenuActions() {
+        com.aether.gui.item.GuiItemSpec mixed = new com.aether.gui.item.GuiItemSpec(
+                "DIAMOND", 1, "<gold>Hello {player}",
+                java.util.List.of("<gray>Static line", "<aqua>Balance: {balance}", "<green>Another static"),
+                true, false, null, 7, null, null, java.util.List.of("HIDE_ATTRIBUTES"), "minecraft:ui.button.click"
+        );
+        com.aether.gui.item.CompiledItemTemplate tpl = com.aether.gui.item.CompiledItemTemplate.compile(mixed, org.bukkit.Material.STONE);
+        assertFalse(tpl.isFullyStatic());
+        assertEquals(2, tpl.staticLoreLineCount());
+        assertEquals(1, tpl.dynamicLoreLineCount());
+        assertNotNull(tpl.clickSound());
+
+        com.aether.gui.item.GuiItemSpec pureStatic = com.aether.gui.item.GuiItemSpec.named(
+                "EMERALD", "<green>Shop", java.util.List.of("<gray>Click to open"), false
+        );
+        assertTrue(com.aether.gui.item.CompiledItemTemplate.compile(pureStatic, org.bukkit.Material.STONE).isFullyStatic());
+
+        assertSame(com.aether.gui.menu.MenuAction.CLOSE, com.aether.gui.menu.MenuAction.compile("close"));
+        assertSame(com.aether.gui.menu.MenuAction.BACK, com.aether.gui.menu.MenuAction.compile("BACK"));
+        assertSame(com.aether.gui.menu.MenuAction.REFRESH, com.aether.gui.menu.MenuAction.compile("refresh"));
+
+        String[] parts = com.aether.gui.menu.MenuAction.splitPlayerToken("give {player} diamond 1");
+        assertNotNull(parts);
+        assertEquals("give Steve diamond 1", com.aether.gui.menu.MenuAction.joinSegments(parts, "Steve"));
+        assertNull(com.aether.gui.menu.MenuAction.splitPlayerToken("spawn"));
+    }
 }

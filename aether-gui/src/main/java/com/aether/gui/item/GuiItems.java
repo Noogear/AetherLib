@@ -202,7 +202,7 @@ public final class GuiItems {
         }
     }
 
-    private static @Nullable Sound parseSound(String trimmed) {
+    public static @Nullable Sound parseSound(String trimmed) {
         try {
             String[] parts = trimmed.split(":");
             String keyStr;
@@ -270,7 +270,7 @@ public final class GuiItems {
         skull.setPlayerProfile(profile);
     }
 
-    private static @Nullable Color parseHexColor(String hex) {
+    public static @Nullable Color parseHexColor(String hex) {
         String cleaned = hex.trim();
         if (cleaned.startsWith("#")) {
             cleaned = cleaned.substring(1);

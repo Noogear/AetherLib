@@ -1,5 +1,6 @@
 package com.aether.gui.menu;
 
+import com.aether.gui.item.CompiledItemTemplate;
 import com.aether.gui.item.GuiItemSpec;
 import com.aether.gui.item.GuiItems;
 import net.kyori.adventure.text.Component;
@@ -161,14 +162,14 @@ public final class CompiledMenu {
                 Player viewer = ctx.player();
                 MenuSession session = extractSession(ctx.window);
                 CompiledVariant active = selectVariant(variants, viewer, session);
-                if (active == null || active.display == null) {
+                if (active == null || active.template == null) {
                     return ItemStack.empty();
                 }
                 if (active.staticStack != null) {
                     return active.staticStack;
                 }
                 TagResolver[] merged = mergePlayerResolver(viewer, session.resolvers());
-                return GuiItems.fromSpec(active.display, Material.STONE, null, List.of(), false, viewer, merged);
+                return active.template.render(viewer, merged);
             });
         }
 
@@ -210,11 +211,11 @@ public final class CompiledMenu {
                 ? GuiItems.fromSpec(iconSpec.display(), Material.STONE, null, List.of(), false, null)
                 : null;
 
-        List<MenuAction> allActions = compileActionList(iconSpec.actions().get("all"));
+        List<MenuAction> allActions = compileActionList(iconSpec.actions().get("all"), registry);
         EnumMap<ClickType, List<MenuAction>> byClick = new EnumMap<>(ClickType.class);
         for (Map.Entry<String, List<String>> e : iconSpec.actions().entrySet()) {
             if ("all".equalsIgnoreCase(e.getKey())) continue;
-            List<MenuAction> compiled = compileActionList(e.getValue());
+            List<MenuAction> compiled = compileActionList(e.getValue(), registry);
             if (compiled.isEmpty()) continue;
             for (ClickType ct : mapClickTypes(e.getKey())) {
                 byClick.merge(ct, compiled, (a, b) -> {
@@ -225,16 +226,17 @@ public final class CompiledMenu {
                 });
             }
         }
-        return new CompiledVariant(cond, iconSpec.display(), staticStack, allActions, byClick);
+        CompiledItemTemplate template = iconSpec.display() != null ? CompiledItemTemplate.compile(iconSpec.display(), Material.STONE) : null;
+        return new CompiledVariant(cond, iconSpec.display(), template, staticStack, allActions, byClick);
     }
 
-    private static List<MenuAction> compileActionList(@Nullable List<String> raw) {
+    private static List<MenuAction> compileActionList(@Nullable List<String> raw, MenuRegistry registry) {
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
         List<MenuAction> out = new ArrayList<>(raw.size());
         for (String line : raw) {
-            MenuAction action = MenuAction.compile(line);
+            MenuAction action = MenuAction.compile(line, registry);
             if (action != MenuAction.NOOP) {
                 out.add(action);
             }
@@ -296,13 +298,14 @@ public final class CompiledMenu {
     private record CompiledVariant(
             MenuCondition condition,
             @Nullable GuiItemSpec display,
+            @Nullable CompiledItemTemplate template,
             @Nullable ItemStack staticStack,
             List<MenuAction> allActions,
             EnumMap<ClickType, List<MenuAction>> byClickType
     ) {
         void dispatchClick(ItemClick click, MenuSession session, MenuRegistry registry) {
-            if (display != null && display.clickSound() != null) {
-                GuiItems.playClickSound(click.player(), display.clickSound());
+            if (template != null && template.clickSound() != null) {
+                click.player().playSound(template.clickSound());
             }
             for (int i = 0, n = allActions.size(); i < n; i++) {
                 allActions.get(i).execute(click, session, registry);
