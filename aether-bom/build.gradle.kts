@@ -40,3 +40,13 @@ publishing {
         mavenLocal()
     }
 }
+
+tasks.named("publishToMavenLocal") {
+    doLast {
+        val src = rootProject.file("gradle/aether-dual-packaging.gradle")
+        val dst = file(System.getProperty("user.home"))
+            .resolve(".m2/repository/com/aether/aether-bom/${project.version}/aether-dual-packaging.gradle")
+        dst.parentFile.mkdirs()
+        src.copyTo(dst, overwrite = true)
+    }
+}
