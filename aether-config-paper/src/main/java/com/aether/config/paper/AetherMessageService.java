@@ -11,6 +11,7 @@ import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
@@ -21,6 +22,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.Predicate;
 
 /**
  * Unified Adventure MiniMessage localization renderer backed by {@code aether-config}
@@ -45,6 +47,8 @@ public final class AetherMessageService<C> {
     private volatile @Nullable C snapshot;
     private volatile Map<String, String> messages = Map.of();
     private volatile String prefix = "";
+    private volatile @Nullable MessageBundle bundle;
+    private volatile @Nullable Predicate<String> skipPrefixPredicate;
 
     public AetherMessageService(Map<String, String> defaultMessages, String defaultPrefix) {
         this.handle = null;
@@ -102,6 +106,10 @@ public final class AetherMessageService<C> {
         ReloadResult<C> result = handle.reload();
         if (result.success()) {
             applySnapshot(result.value());
+        }
+        MessageBundle b = this.bundle;
+        if (b != null) {
+            b.reload();
         }
         return result;
     }
@@ -202,26 +210,60 @@ public final class AetherMessageService<C> {
         return deserialize(full, resolvers);
     }
 
+    public AetherMessageService<C> attachBundle(@Nullable MessageBundle bundle) {
+        this.bundle = bundle;
+        return this;
+    }
+
+    public AetherMessageService<C> skipPrefixWhen(@Nullable Predicate<String> predicate) {
+        this.skipPrefixPredicate = predicate;
+        return this;
+    }
+
+    public @Nullable MessageBundle bundle() {
+        return bundle;
+    }
+
+    public Component renderFor(@Nullable CommandSender sender, String key, boolean includePrefix, TagResolver... resolvers) {
+        MessageBundle b = this.bundle;
+        if (b != null && sender instanceof Player player) {
+            Locale loc = player.locale();
+            if (b.hasKey(loc, key)) {
+                MessageTemplate tpl = b.template(loc, key);
+                if (!tpl.isEmpty()) {
+                    String raw = tpl.raw();
+                    String localizedPrefix = b.hasKey(loc, "prefix") ? b.template(loc, "prefix").raw() : this.prefix;
+                    boolean effectivePrefix = includePrefix && !shouldSkipPrefix(key);
+                    String full = (effectivePrefix && !localizedPrefix.isEmpty()
+                            && !raw.contains("<prefix>") && !raw.contains("{prefix}"))
+                            ? localizedPrefix + raw
+                            : raw;
+                    return deserialize(full, resolvers);
+                }
+            }
+        }
+        boolean effectivePrefix = includePrefix && !shouldSkipPrefix(key);
+        return renderWithPrefix(key, effectivePrefix, resolvers);
+    }
+
     public void send(@Nullable CommandSender sender, String key, TagResolver... resolvers) {
         if (sender == null) {
             return;
         }
-        String template = messages.get(key);
-        if (template == null || template.isEmpty()) {
-            return;
+        Component rendered = renderFor(sender, key, true, resolvers);
+        if (!rendered.equals(Component.empty())) {
+            sender.sendMessage(rendered);
         }
-        sender.sendMessage(renderWithPrefix(key, true, resolvers));
     }
 
     public void sendRaw(@Nullable CommandSender sender, String key, TagResolver... resolvers) {
         if (sender == null) {
             return;
         }
-        String template = messages.get(key);
-        if (template == null || template.isEmpty()) {
-            return;
+        Component rendered = renderFor(sender, key, false, resolvers);
+        if (!rendered.equals(Component.empty())) {
+            sender.sendMessage(rendered);
         }
-        sender.sendMessage(renderWithPrefix(key, false, resolvers));
     }
 
     public void sendLines(@Nullable CommandSender sender, List<String> lines, TagResolver... resolvers) {
@@ -243,6 +285,11 @@ public final class AetherMessageService<C> {
 
     public static TagResolver component(String key, Component value) {
         return Placeholder.component(key.toLowerCase(Locale.ROOT), value == null ? Component.empty() : value);
+    }
+
+    private boolean shouldSkipPrefix(String key) {
+        Predicate<String> pred = this.skipPrefixPredicate;
+        return pred != null && key != null && pred.test(key);
     }
 
     private static TagResolver buildResolver(String currentPrefix, @Nullable TagResolver[] extra) {

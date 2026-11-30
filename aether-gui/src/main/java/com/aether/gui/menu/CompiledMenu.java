@@ -42,6 +42,8 @@ public final class CompiledMenu {
     private final Pane.Builder<NormalPane, ?> templatePaneBuilder;
     private final @Nullable NormalPane sharedPane;
     private final @Nullable Component staticTitle;
+    private final List<MenuAction> openActions;
+    private final List<MenuAction> closeActions;
 
     CompiledMenu(MenuSpec spec, MenuRegistry registry) {
         this.spec = Objects.requireNonNull(spec, "spec");
@@ -53,6 +55,8 @@ public final class CompiledMenu {
         this.staticTitle = (!spec.hasAnimatedTitle() && spec.primaryTitle().indexOf('{') < 0)
                 ? GuiItems.mm(spec.primaryTitle())
                 : null;
+        this.openActions = compileActionList(spec.openActions(), registry);
+        this.closeActions = compileActionList(spec.closeActions(), registry);
 
         Pane.Builder<NormalPane, ?> builder = Pane.builder(sharedStructure);
         for (Map.Entry<Character, MenuIconSpec> entry : spec.icons().entrySet()) {
@@ -116,10 +120,17 @@ public final class CompiledMenu {
     private Window.Builder<?, ?> buildWindow(Pane pane, Player player, MenuSession session) {
         MenuSession safeSession = session != null ? session : MenuSession.EMPTY;
         Component title = resolveTitle(player, safeSession);
-        return Window.builder(pane)
+        Window.Builder<?, ?> builder = Window.builder(pane)
                 .setTitle(title)
                 .setBackOnPlayerClose(spec.backOnClose())
                 .setData(safeSession);
+        if (!openActions.isEmpty()) {
+            builder.addOpenHandler(w -> MenuAction.executeChain(openActions, null, player, safeSession, registry));
+        }
+        if (!closeActions.isEmpty()) {
+            builder.addCloseHandler((w, reason) -> MenuAction.executeChain(closeActions, null, player, safeSession, registry));
+        }
+        return builder;
     }
 
     private Component resolveTitle(Player player, MenuSession session) {

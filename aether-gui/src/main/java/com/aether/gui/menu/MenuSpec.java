@@ -8,7 +8,8 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Immutable menu blueprint parsed from YAML ({@code Title}, {@code Layout}, {@code Icons}, and {@code Options}).
+ * Immutable Aether declarative YAML menu blueprint parsed from YAML
+ * ({@code Title}, {@code Title-Update}, {@code Options}, {@code Events}, {@code Layout}, {@code Icons}).
  */
 public record MenuSpec(
         String id,
@@ -17,6 +18,8 @@ public record MenuSpec(
         long minClickDelayMs,
         boolean backOnClose,
         boolean sharedPane,
+        List<String> openActions,
+        List<String> closeActions,
         List<String> layout,
         Map<Character, MenuIconSpec> icons
 ) {
@@ -24,6 +27,8 @@ public record MenuSpec(
         titles = (titles != null && !titles.isEmpty()) ? List.copyOf(titles) : List.of(id);
         titleUpdateTicks = Math.max(0, titleUpdateTicks);
         minClickDelayMs = Math.max(0L, minClickDelayMs);
+        openActions = openActions != null ? List.copyOf(openActions) : List.of();
+        closeActions = closeActions != null ? List.copyOf(closeActions) : List.of();
         layout = layout != null ? List.copyOf(layout) : List.of();
         icons = icons != null ? Collections.unmodifiableMap(new LinkedHashMap<>(icons)) : Map.of();
     }

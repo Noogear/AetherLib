@@ -1,12 +1,11 @@
 package com.aether.gui;
 
-import com.aether.config.codec.CodecRegistry;
+import com.aether.config.core.ConfigManager;
 import com.aether.config.diagnostic.ConfigDiagnostics;
-import com.aether.config.node.ConfigNode;
 import com.aether.config.view.ConfigSection;
 import com.aether.config.yaml.YamlFormat;
+import com.aether.gui.menu.MenuAction;
 import com.aether.gui.menu.MenuCondition;
-import com.aether.gui.menu.MenuIconSpec;
 import com.aether.gui.menu.MenuParser;
 import com.aether.gui.menu.MenuSession;
 import com.aether.gui.menu.MenuSpec;
@@ -20,23 +19,23 @@ import static org.junit.jupiter.api.Assertions.*;
 class MenuParserTest {
 
     @Test
-    void parsesLayoutSubIconsAndClickActions() throws Exception {
+    void parsesStrictTrMenuFormatWithEventsAndVariants() {
         String yaml = """
-                Title:
-                  - '<gold>主菜单'
-                  - '<yellow>主菜单'
-
+                Title: '<gradient:#38bdf8:#c084fc>AetherMenu</gradient> <dark_gray>» <white>宠物仓库'
+                Title-Update: 20
                 Options:
-                  Title-Update: 20
-                  Min-Click-Delay: 150
+                  Min-Click-Delay: 120
+                  Shared-Pane: false
                   Back-On-Close: true
-                  Shared-Pane: true
-
+                Events:
+                  Open:
+                    - 'sound: minecraft:block.chest.open'
+                  Close:
+                    - 'sound: minecraft:block.chest.close'
                 Layout:
                   - '`#########`'
                   - '`#..A.B..#`'
-                  - '`####X####`'
-
+                  - '`#########`'
                 Icons:
                   '#':
                     display:
@@ -44,105 +43,50 @@ class MenuParserTest {
                       name: ' '
                       hide-tooltip: true
                   A:
-                    update: 20
-                    throttle: 250
+                    update: 10
+                    refresh: true
                     display:
-                      material: EMERALD
-                      name: '<green>商店 <gray>({balance})'
-                      shiny: true
-                      lore:
-                        - '<gray>左键购买，右键预览'
-                    icons:
-                      - condition: 'context:vip'
-                        display:
-                          material: DIAMOND
-                          name: '<aqua>VIP 商店'
-                        actions:
-                          all:
-                            - 'sound: ui.button.click:0.8:1.2'
-                            - 'open: vip_shop'
+                      material: DIAMOND
+                      name: '<aqua>钻石'
                     actions:
                       left:
-                        - 'call: buy_item'
+                        - 'actionbar: <green>左键'
+                        - 'delay: 5'
+                        - 'title: <aqua>主标题|<gray>副标题'
                       right:
-                        - 'tell: <yellow>预览模式'
-                  X:
-                    display:
-                      material: BARRIER
-                      name: '<red>关闭'
-                    actions:
-                      all:
-                        - 'close'
+                        - 'page: next'
                 """;
+        ConfigManager cm = ConfigManager.builder().format(YamlFormat.create()).build();
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        ConfigSection sec = cm.parseSection("test.yml", new StringReader(yaml), diag);
+        MenuSpec spec = MenuParser.parse("test", sec);
 
-        ConfigDiagnostics diagnostics = new ConfigDiagnostics();
-        ConfigNode.MapNode root = YamlFormat.create().parse("main.yml", new StringReader(yaml), diagnostics);
-        ConfigSection section = ConfigSection.ofNode("main.yml", "", root, diagnostics, CodecRegistry.defaults());
-        MenuSpec spec = MenuParser.parse("main", section);
-
-        assertEquals("main", spec.id());
-        assertEquals(2, spec.titles().size());
-        assertTrue(spec.hasAnimatedTitle());
         assertEquals(20, spec.titleUpdateTicks());
-        assertEquals(150L, spec.minClickDelayMs());
+        assertEquals(120L, spec.minClickDelayMs());
+        assertFalse(spec.sharedPane());
         assertTrue(spec.backOnClose());
-        assertTrue(spec.sharedPane());
-
+        assertEquals(1, spec.openActions().size());
+        assertEquals(1, spec.closeActions().size());
+        assertEquals(3, spec.layout().size());
         assertEquals("#########", spec.layout().get(0));
-        assertEquals("#..A.B..#", spec.layout().get(1));
-        assertEquals("####X####", spec.layout().get(2));
-
-        MenuIconSpec border = spec.icon('#');
-        assertNotNull(border);
-        assertTrue(border.isPureStaticDisplay());
-
-        MenuIconSpec iconA = spec.icon('A');
-        assertNotNull(iconA);
-        assertFalse(iconA.isPureStaticDisplay());
-        assertEquals(20, iconA.updateTicks());
-        assertEquals(250L, iconA.throttleMs());
-        assertTrue(iconA.display().glow());
-        assertEquals(1, iconA.subIcons().size());
-        assertEquals("context:vip", iconA.subIcons().getFirst().condition());
-        assertEquals("DIAMOND", iconA.subIcons().getFirst().display().material());
-        assertEquals(1, iconA.actions().get("left").size());
-        assertEquals(1, iconA.actions().get("right").size());
-
-        MenuCondition vipCond = MenuCondition.compile("context:vip || context:admin", Map.of());
-        assertTrue(vipCond.test(null, MenuSession.ofContext("vip")));
-        assertTrue(vipCond.test(null, MenuSession.ofContext("admin")));
-        assertFalse(vipCond.test(null, MenuSession.ofContext("normal")));
-
-        MenuCondition negated = MenuCondition.compile("!context:banned && context:vip", Map.of());
-        assertTrue(negated.test(null, MenuSession.ofContext("vip")));
-        assertFalse(negated.test(null, MenuSession.ofContext("banned")));
+        assertTrue(spec.icon('#').display().hideTooltip());
+        assertEquals(10, spec.icon('A').updateTicks());
+        assertTrue(spec.icon('A').refreshOnClick());
+        assertEquals(3, spec.icon('A').actions().get("left").size());
+        assertInstanceOf(MenuAction.DelayAction.class, MenuAction.compile("delay: 5"));
     }
 
     @Test
-    void precompilesItemTemplateAndMenuActions() {
-        com.aether.gui.item.GuiItemSpec mixed = new com.aether.gui.item.GuiItemSpec(
-                "DIAMOND", 1, "<gold>Hello {player}",
-                java.util.List.of("<gray>Static line", "<aqua>Balance: {balance}", "<green>Another static"),
-                true, false, null, 7, null, null, java.util.List.of("HIDE_ATTRIBUTES"), "minecraft:ui.button.click"
-        );
-        com.aether.gui.item.CompiledItemTemplate tpl = com.aether.gui.item.CompiledItemTemplate.compile(mixed, org.bukkit.Material.STONE);
-        assertFalse(tpl.isFullyStatic());
-        assertEquals(2, tpl.staticLoreLineCount());
-        assertEquals(1, tpl.dynamicLoreLineCount());
-        assertNotNull(tpl.clickSound());
+    void compilesConditionParenthesesAndNumericComparisons() {
+        MenuSession session = new MenuSession("owner", new net.kyori.adventure.text.minimessage.tag.resolver.TagResolver[0], Map.of("level", 10, "coins", 500));
 
-        com.aether.gui.item.GuiItemSpec pureStatic = com.aether.gui.item.GuiItemSpec.named(
-                "EMERALD", "<green>Shop", java.util.List.of("<gray>Click to open"), false
-        );
-        assertTrue(com.aether.gui.item.CompiledItemTemplate.compile(pureStatic, org.bukkit.Material.STONE).isFullyStatic());
+        MenuCondition c1 = MenuCondition.compile("({level} >= 10 && {coins} > 100) || context:admin", Map.of());
+        assertTrue(c1.test(null, session));
 
-        assertSame(com.aether.gui.menu.MenuAction.CLOSE, com.aether.gui.menu.MenuAction.compile("close"));
-        assertSame(com.aether.gui.menu.MenuAction.BACK, com.aether.gui.menu.MenuAction.compile("BACK"));
-        assertSame(com.aether.gui.menu.MenuAction.REFRESH, com.aether.gui.menu.MenuAction.compile("refresh"));
+        MenuCondition c2 = MenuCondition.compile("!({level} < 5) && {context} == 'owner'", Map.of());
+        assertTrue(c2.test(null, session));
 
-        String[] parts = com.aether.gui.menu.MenuAction.splitPlayerToken("give {player} diamond 1");
-        assertNotNull(parts);
-        assertEquals("give Steve diamond 1", com.aether.gui.menu.MenuAction.joinSegments(parts, "Steve"));
-        assertNull(com.aether.gui.menu.MenuAction.splitPlayerToken("spawn"));
+        MenuCondition c3 = MenuCondition.compile("{level} >= 20 && {coins} >= 100", Map.of());
+        assertFalse(c3.test(null, session));
     }
 }

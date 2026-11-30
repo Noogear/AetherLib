@@ -4,6 +4,7 @@ import com.aether.config.paper.AetherMessageService;
 import com.aether.gui.item.GuiItems;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.title.Title;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -15,25 +16,31 @@ import java.util.Locale;
 import java.util.function.BiConsumer;
 
 /**
- * Startup-compiled action executed when a menu icon is clicked with zero runtime string parsing:
+ * Startup-compiled Aether declarative menu action executed with zero runtime string parsing:
  * <ul>
- *   <li>{@code close} / {@code back} / {@code refresh} — singleton lambdas</li>
- *   <li>{@code sound:<key>} — pre-parsed {@link Sound} constant</li>
- *   <li>{@code tell:<text>} — pre-compiled static {@link Component} when no placeholders exist</li>
- *   <li>{@code command:<cmd>} / {@code console:<cmd>} — pre-split around {@code {player}}</li>
- *   <li>{@code open:<menu>} — normalized key with generation-aware cached {@link CompiledMenu} reference</li>
- *   <li>{@code call:<id>} — direct {@link BiConsumer} binding when pre-registered in {@link MenuRegistry}</li>
+ *   <li>{@code close} / {@code back} / {@code refresh}</li>
+ *   <li>{@code sound: <key>} — pre-parsed {@link Sound}</li>
+ *   <li>{@code tell: <text>} / {@code actionbar: <text>} / {@code title: <title>|<subtitle>}</li>
+ *   <li>{@code command: <cmd>} / {@code console: <cmd>} — pre-split around {@code {player}}</li>
+ *   <li>{@code open: <menu>} — generation-cached {@link CompiledMenu} reference</li>
+ *   <li>{@code page: next|prev} — delegates to page handler</li>
+ *   <li>{@code delay: <ticks>} — marker pausing subsequent actions in a chain</li>
+ *   <li>{@code call: <id>} — direct {@link BiConsumer} handler binding</li>
  * </ul>
  */
 @FunctionalInterface
 public interface MenuAction {
 
     MenuAction NOOP = (click, session, registry) -> {};
-    MenuAction CLOSE = (click, session, registry) -> click.window().close();
-    MenuAction BACK = (click, session, registry) -> click.window().backOrClose();
-    MenuAction REFRESH = (click, session, registry) -> click.window().notifyUpdate(click.windowSlot());
+    MenuAction CLOSE = (click, session, registry) -> { if (click != null) click.window().close(); };
+    MenuAction BACK = (click, session, registry) -> { if (click != null) click.window().backOrClose(); };
+    MenuAction REFRESH = (click, session, registry) -> { if (click != null) click.window().notifyUpdate(click.windowSlot()); };
 
-    void execute(ItemClick click, MenuSession session, MenuRegistry registry);
+    void execute(@Nullable ItemClick click, MenuSession session, MenuRegistry registry);
+
+    default void executeForPlayer(Player player, MenuSession session, MenuRegistry registry) {
+        execute(null, session, registry);
+    }
 
     static MenuAction compile(String raw) {
         return compile(raw, null);
@@ -46,15 +53,9 @@ public interface MenuAction {
         String trimmed = raw.trim();
         String lower = trimmed.toLowerCase(Locale.ROOT);
 
-        if ("close".equals(lower)) {
-            return CLOSE;
-        }
-        if ("back".equals(lower)) {
-            return BACK;
-        }
-        if ("refresh".equals(lower)) {
-            return REFRESH;
-        }
+        if ("close".equals(lower)) return CLOSE;
+        if ("back".equals(lower)) return BACK;
+        if ("refresh".equals(lower)) return REFRESH;
 
         int colon = trimmed.indexOf(':');
         if (colon <= 0) {
@@ -66,72 +67,158 @@ public interface MenuAction {
 
         return switch (prefix) {
             case "sound" -> compileSoundAction(payload);
-            case "tell", "msg", "message" -> compileTellAction(payload);
-            case "open", "menu" -> compileOpenAction(payload);
-            case "command", "cmd", "player" -> compilePlayerCommandAction(payload);
+            case "tell" -> compileTellAction(payload);
+            case "actionbar" -> compileActionBarAction(payload);
+            case "title" -> compileTitleAction(payload);
+            case "open" -> compileOpenAction(payload);
+            case "page" -> compileHandlerAction("page:" + payload.toLowerCase(Locale.ROOT), registry);
+            case "delay" -> compileDelayAction(payload);
+            case "command" -> compilePlayerCommandAction(payload);
             case "console" -> compileConsoleCommandAction(payload);
-            case "call", "action", "custom" -> compileHandlerAction(payload.toLowerCase(Locale.ROOT), registry);
+            case "call" -> compileHandlerAction(payload.toLowerCase(Locale.ROOT), registry);
             default -> compileHandlerAction(lower, registry);
         };
     }
 
-    private static MenuAction compileSoundAction(String payload) {
-        Sound compiled = GuiItems.parseSound(payload);
-        if (compiled == null) {
+    static void executeChain(List<MenuAction> actions, @Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry registry) {
+        if (actions == null || actions.isEmpty()) {
+            return;
+        }
+        Player target = player != null ? player : (click != null ? click.player() : null);
+        executeChainFrom(actions, 0, click, target, session, registry);
+    }
+
+    private static void executeChainFrom(List<MenuAction> actions, int index, @Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry registry) {
+        for (int i = index, n = actions.size(); i < n; i++) {
+            MenuAction action = actions.get(i);
+            if (action instanceof DelayAction delay) {
+                int nextIdx = i + 1;
+                if (nextIdx < n && player != null && Bukkit.getServer() != null) {
+                    var plugin = Bukkit.getPluginManager().getPlugins().length > 0 ? Bukkit.getPluginManager().getPlugins()[0] : null;
+                    if (plugin != null && plugin.isEnabled()) {
+                        player.getScheduler().runDelayed(plugin, t -> executeChainFrom(actions, nextIdx, click, player, session, registry), null, delay.ticks());
+                        return;
+                    }
+                }
+                continue;
+            }
+            if (click != null) {
+                action.execute(click, session, registry);
+            } else if (player != null) {
+                action.executeForPlayer(player, session, registry);
+            }
+        }
+    }
+
+    private static MenuAction compileDelayAction(String payload) {
+        try {
+            long ticks = Long.parseLong(payload.trim());
+            return ticks > 0L ? new DelayAction(ticks) : NOOP;
+        } catch (NumberFormatException ex) {
             return NOOP;
         }
-        return (click, session, registry) -> click.player().playSound(compiled);
+    }
+
+    private static MenuAction compileSoundAction(String payload) {
+        Sound compiled = GuiItems.parseSound(payload);
+        if (compiled == null) return NOOP;
+        return new PlayerAwareAction() {
+            @Override
+            public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+                player.playSound(compiled);
+            }
+        };
     }
 
     private static MenuAction compileTellAction(String payload) {
-        if (payload.isEmpty()) {
-            return NOOP;
-        }
+        if (payload.isEmpty()) return NOOP;
         if (!hasDynamicTokens(payload)) {
             Component precompiled = GuiItems.mm(payload);
-            return (click, session, registry) -> click.player().sendMessage(precompiled);
+            return new PlayerAwareAction() {
+                @Override
+                public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+                    player.sendMessage(precompiled);
+                }
+            };
         }
         String normalized = AetherMessageService.normalizePlaceholders(payload);
-        return (click, session, registry) -> click.player().sendMessage(GuiItems.mm(normalized, session.resolvers()));
+        return new PlayerAwareAction() {
+            @Override
+            public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+                player.sendMessage(GuiItems.mm(normalized, session.resolvers()));
+            }
+        };
+    }
+
+    private static MenuAction compileActionBarAction(String payload) {
+        if (payload.isEmpty()) return NOOP;
+        if (!hasDynamicTokens(payload)) {
+            Component precompiled = GuiItems.mm(payload);
+            return new PlayerAwareAction() {
+                @Override
+                public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+                    player.sendActionBar(precompiled);
+                }
+            };
+        }
+        String normalized = AetherMessageService.normalizePlaceholders(payload);
+        return new PlayerAwareAction() {
+            @Override
+            public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+                player.sendActionBar(GuiItems.mm(normalized, session.resolvers()));
+            }
+        };
+    }
+
+    private static MenuAction compileTitleAction(String payload) {
+        if (payload.isEmpty()) return NOOP;
+        int sep = payload.indexOf('|');
+        String rawTitle = sep >= 0 ? payload.substring(0, sep).trim() : payload;
+        String rawSub = sep >= 0 ? payload.substring(sep + 1).trim() : "";
+        if (!hasDynamicTokens(rawTitle) && !hasDynamicTokens(rawSub)) {
+            Title precompiled = Title.title(GuiItems.mm(rawTitle), GuiItems.mm(rawSub));
+            return new PlayerAwareAction() {
+                @Override
+                public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+                    player.showTitle(precompiled);
+                }
+            };
+        }
+        String normTitle = AetherMessageService.normalizePlaceholders(rawTitle);
+        String normSub = AetherMessageService.normalizePlaceholders(rawSub);
+        return new PlayerAwareAction() {
+            @Override
+            public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+                player.showTitle(Title.title(GuiItems.mm(normTitle, session.resolvers()), GuiItems.mm(normSub, session.resolvers())));
+            }
+        };
     }
 
     private static MenuAction compileOpenAction(String payload) {
         String normalizedTarget = payload.trim().toLowerCase(Locale.ROOT);
-        if (normalizedTarget.isEmpty()) {
-            return NOOP;
-        }
-        return new CachedOpenAction(normalizedTarget);
+        return normalizedTarget.isEmpty() ? NOOP : new CachedOpenAction(normalizedTarget);
     }
 
     private static MenuAction compilePlayerCommandAction(String payload) {
-        if (payload.isEmpty()) {
-            return NOOP;
-        }
+        if (payload.isEmpty()) return NOOP;
         String[] segments = splitPlayerToken(payload);
-        if (segments == null) {
-            return (click, session, registry) -> click.player().performCommand(payload);
-        }
-        return (click, session, registry) -> {
-            Player p = click.player();
-            p.performCommand(joinSegments(segments, p.getName()));
+        return new PlayerAwareAction() {
+            @Override
+            public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+                player.performCommand(segments == null ? payload : joinSegments(segments, player.getName()));
+            }
         };
     }
 
     private static MenuAction compileConsoleCommandAction(String payload) {
-        if (payload.isEmpty()) {
-            return NOOP;
-        }
+        if (payload.isEmpty()) return NOOP;
         String[] segments = splitPlayerToken(payload);
-        if (segments == null) {
-            return (click, session, registry) -> {
+        return new PlayerAwareAction() {
+            @Override
+            public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
                 if (Bukkit.getServer() != null) {
-                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), payload);
+                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), segments == null ? payload : joinSegments(segments, player.getName()));
                 }
-            };
-        }
-        return (click, session, registry) -> {
-            if (Bukkit.getServer() != null) {
-                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), joinSegments(segments, click.player().getName()));
             }
         };
     }
@@ -140,29 +227,25 @@ public interface MenuAction {
         if (registry != null) {
             BiConsumer<ItemClick, MenuSession> direct = registry.findHandlerNormalized(normalizedId);
             if (direct != null) {
-                return (click, session, reg) -> direct.accept(click, session);
+                return (click, session, reg) -> {
+                    if (click != null) direct.accept(click, session);
+                };
             }
         }
-        return (click, session, reg) -> reg.invokeHandlerNormalized(normalizedId, click, session);
+        return (click, session, reg) -> {
+            if (click != null) reg.invokeHandlerNormalized(normalizedId, click, session);
+        };
     }
 
     private static boolean hasDynamicTokens(String text) {
-        if (text.indexOf('{') >= 0) {
-            return true;
-        }
+        if (text.indexOf('{') >= 0) return true;
         int pct = text.indexOf('%');
         return pct >= 0 && text.indexOf('%', pct + 1) > pct;
     }
 
-    /**
-     * Splits a command template around literal {@code {player}} tokens at compile time.
-     * Returns {@code null} if {@code {player}} does not appear in the template.
-     */
     static @Nullable String[] splitPlayerToken(String template) {
         int first = template.indexOf("{player}");
-        if (first < 0) {
-            return null;
-        }
+        if (first < 0) return null;
         List<String> parts = new ArrayList<>(3);
         int cursor = 0;
         int idx = first;
@@ -184,10 +267,26 @@ public interface MenuAction {
         return sb.toString();
     }
 
-    /**
-     * Caches the resolved {@link CompiledMenu} reference per {@link MenuRegistry} generation so
-     * repeated clicks avoid map lookups while reloads invalidate automatically.
-     */
+    interface PlayerAwareAction extends MenuAction {
+        void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry);
+
+        @Override
+        default void execute(@Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+            if (click != null) run(click.player(), click, session, registry);
+        }
+
+        @Override
+        default void executeForPlayer(Player player, MenuSession session, MenuRegistry registry) {
+            run(player, null, session, registry);
+        }
+    }
+
+    record DelayAction(long ticks) implements MenuAction {
+        @Override
+        public void execute(@Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+        }
+    }
+
     final class CachedOpenAction implements MenuAction {
         private final String normalizedTarget;
         private volatile long cachedGeneration = -1L;
@@ -198,7 +297,8 @@ public interface MenuAction {
         }
 
         @Override
-        public void execute(ItemClick click, MenuSession session, MenuRegistry registry) {
+        public void execute(@Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+            if (click == null) return;
             long gen = registry.generation();
             CompiledMenu target = this.cachedMenu;
             if (this.cachedGeneration != gen) {

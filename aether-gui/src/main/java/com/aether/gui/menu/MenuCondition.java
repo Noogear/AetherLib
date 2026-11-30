@@ -10,13 +10,11 @@ import java.util.Map;
 import java.util.function.BiPredicate;
 
 /**
- * Pre-compiled condition evaluator for declarative {@code condition:} expressions.
- *
- * <p>Built-in syntax (supports {@code &&}, {@code ||}, and {@code !} negation):
+ * Startup-compiled Aether declarative menu condition evaluator supporting:
  * <ul>
- *   <li>{@code perm:<node>} — checks {@link Player#hasPermission(String)}</li>
- *   <li>{@code context:<tag>} — checks {@link MenuSession#contextTag()}</li>
- *   <li>{@code <customName>:<arg>} — delegates to custom evaluators registered in {@link MenuRegistry}</li>
+ *   <li>Logical operators {@code ||}, {@code &&}, {@code !}, and parentheses {@code (...)}</li>
+ *   <li>Numeric &amp; string comparisons: {@code ==}, {@code !=}, {@code >=}, {@code <=}, {@code >}, {@code <}</li>
+ *   <li>Built-in predicates: {@code perm:<node>}, {@code context:<tag>}, and custom {@code <name>:<arg>}</li>
  * </ul>
  */
 @FunctionalInterface
@@ -33,13 +31,15 @@ public interface MenuCondition {
         if (expression == null || expression.isBlank()) {
             return ALWAYS_TRUE;
         }
-        String trimmed = expression.trim();
+        return parseOr(expression.trim(), customEvaluators);
+    }
 
-        if (trimmed.contains("||")) {
-            String[] parts = trimmed.split("\\|\\|");
-            List<MenuCondition> clauses = new ArrayList<>(parts.length);
-            for (String part : parts) {
-                clauses.add(compile(part, customEvaluators));
+    private static MenuCondition parseOr(String expr, Map<String, BiPredicate<Player, String>> custom) {
+        List<String> parts = splitTopLevel(expr, "||");
+        if (parts.size() > 1) {
+            List<MenuCondition> clauses = new ArrayList<>(parts.size());
+            for (String p : parts) {
+                clauses.add(parseAnd(p, custom));
             }
             return (player, session) -> {
                 for (int i = 0, n = clauses.size(); i < n; i++) {
@@ -48,12 +48,15 @@ public interface MenuCondition {
                 return false;
             };
         }
+        return parseAnd(expr, custom);
+    }
 
-        if (trimmed.contains("&&")) {
-            String[] parts = trimmed.split("&&");
-            List<MenuCondition> clauses = new ArrayList<>(parts.length);
-            for (String part : parts) {
-                clauses.add(compile(part, customEvaluators));
+    private static MenuCondition parseAnd(String expr, Map<String, BiPredicate<Player, String>> custom) {
+        List<String> parts = splitTopLevel(expr, "&&");
+        if (parts.size() > 1) {
+            List<MenuCondition> clauses = new ArrayList<>(parts.size());
+            for (String p : parts) {
+                clauses.add(parseUnary(p, custom));
             }
             return (player, session) -> {
                 for (int i = 0, n = clauses.size(); i < n; i++) {
@@ -62,17 +65,30 @@ public interface MenuCondition {
                 return true;
             };
         }
-
-        boolean negate = trimmed.startsWith("!");
-        String atom = negate ? trimmed.substring(1).trim() : trimmed;
-        MenuCondition base = compileAtom(atom, customEvaluators);
-        return negate ? (player, session) -> !base.test(player, session) : base;
+        return parseUnary(expr, custom);
     }
 
-    private static MenuCondition compileAtom(
-            String atom,
-            Map<String, BiPredicate<Player, String>> customEvaluators
-    ) {
+    private static MenuCondition parseUnary(String expr, Map<String, BiPredicate<Player, String>> custom) {
+        String s = expr.trim();
+        if (s.startsWith("!") && !s.startsWith("!=")) {
+            MenuCondition inner = parseUnary(s.substring(1), custom);
+            return (player, session) -> !inner.test(player, session);
+        }
+        if (s.startsWith("(") && s.endsWith(")") && isMatchingOuterParens(s)) {
+            return parseOr(s.substring(1, s.length() - 1), custom);
+        }
+        return parseAtom(s, custom);
+    }
+
+    private static MenuCondition parseAtom(String atom, Map<String, BiPredicate<Player, String>> custom) {
+        for (String op : new String[]{">=", "<=", "==", "!=", ">", "<"}) {
+            int idx = findTopLevelOp(atom, op);
+            if (idx > 0) {
+                String left = atom.substring(0, idx).trim();
+                String right = atom.substring(idx + op.length()).trim();
+                return compileComparison(left, op, right);
+            }
+        }
         int colon = atom.indexOf(':');
         if (colon <= 0) {
             return (player, session) -> player != null && player.hasPermission(atom);
@@ -81,18 +97,122 @@ public interface MenuCondition {
         String arg = atom.substring(colon + 1).trim();
 
         return switch (type) {
-            case "perm", "permission" -> (player, session) -> player != null && player.hasPermission(arg);
-            case "context", "ctx" -> {
+            case "perm" -> (player, session) -> player != null && player.hasPermission(arg);
+            case "context" -> {
                 String expected = arg.toLowerCase(Locale.ROOT);
                 yield (player, session) -> expected.equalsIgnoreCase(session.contextTag());
             }
             default -> {
-                BiPredicate<Player, String> custom = customEvaluators != null ? customEvaluators.get(type) : null;
-                if (custom != null) {
-                    yield (player, session) -> player != null && custom.test(player, arg);
+                BiPredicate<Player, String> evaluator = custom != null ? custom.get(type) : null;
+                if (evaluator != null) {
+                    yield (player, session) -> player != null && evaluator.test(player, arg);
                 }
                 yield ALWAYS_TRUE;
             }
         };
+    }
+
+    private static MenuCondition compileComparison(String leftExpr, String op, String rightExpr) {
+        String leftKey = extractBraceKey(leftExpr);
+        String rightKey = extractBraceKey(rightExpr);
+        String leftLit = stripQuotes(leftExpr);
+        String rightLit = stripQuotes(rightExpr);
+        Double leftNum = leftKey == null ? tryParseDouble(leftLit) : null;
+        Double rightNum = rightKey == null ? tryParseDouble(rightLit) : null;
+
+        return (player, session) -> {
+            String lVal = leftKey != null ? resolveSessionValue(session, leftKey) : leftLit;
+            String rVal = rightKey != null ? resolveSessionValue(session, rightKey) : rightLit;
+            if (op.equals("==")) return lVal.equalsIgnoreCase(rVal);
+            if (op.equals("!=")) return !lVal.equalsIgnoreCase(rVal);
+            Double ln = leftKey != null ? tryParseDouble(lVal) : leftNum;
+            Double rn = rightKey != null ? tryParseDouble(rVal) : rightNum;
+            if (ln == null || rn == null) return false;
+            return switch (op) {
+                case ">=" -> ln >= rn;
+                case "<=" -> ln <= rn;
+                case ">" -> ln > rn;
+                case "<" -> ln < rn;
+                default -> false;
+            };
+        };
+    }
+
+    private static String resolveSessionValue(MenuSession session, String key) {
+        if ("context".equalsIgnoreCase(key)) {
+            return session.contextTag() != null ? session.contextTag() : "";
+        }
+        Object attr = session.attributes().get(key);
+        return attr != null ? String.valueOf(attr) : "";
+    }
+
+    private static @Nullable String extractBraceKey(String expr) {
+        if (expr.length() > 2 && expr.startsWith("{") && expr.endsWith("}")) {
+            return expr.substring(1, expr.length() - 1).trim();
+        }
+        return null;
+    }
+
+    private static String stripQuotes(String s) {
+        if (s.length() >= 2 && ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith("\"") && s.endsWith("\"")))) {
+            return s.substring(1, s.length() - 1);
+        }
+        return s;
+    }
+
+    private static @Nullable Double tryParseDouble(String s) {
+        try {
+            return Double.parseDouble(s);
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static boolean isMatchingOuterParens(String s) {
+        int depth = 0;
+        for (int i = 0, n = s.length(); i < n; i++) {
+            char c = s.charAt(i);
+            if (c == '(') depth++;
+            else if (c == ')') {
+                depth--;
+                if (depth == 0 && i < n - 1) return false;
+            }
+        }
+        return depth == 0;
+    }
+
+    private static List<String> splitTopLevel(String s, String sep) {
+        List<String> parts = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        int sepLen = sep.length();
+        for (int i = 0, n = s.length(); i <= n - sepLen; i++) {
+            char c = s.charAt(i);
+            if (c == '(') depth++;
+            else if (c == ')') depth = Math.max(0, depth - 1);
+            else if (depth == 0 && s.startsWith(sep, i)) {
+                parts.add(s.substring(start, i).trim());
+                i += sepLen - 1;
+                start = i + 1;
+            }
+        }
+        parts.add(s.substring(start).trim());
+        return parts;
+    }
+
+    private static int findTopLevelOp(String s, String op) {
+        int depth = 0;
+        int opLen = op.length();
+        for (int i = 0, n = s.length(); i <= n - opLen; i++) {
+            char c = s.charAt(i);
+            if (c == '(') depth++;
+            else if (c == ')') depth = Math.max(0, depth - 1);
+            else if (depth == 0 && s.startsWith(op, i)) {
+                // Avoid matching '>' inside '>=' or '<' inside '<='
+                if (opLen == 1 && i + 1 < n && s.charAt(i + 1) == '=') continue;
+                return i;
+            }
+        }
+        return -1;
     }
 }

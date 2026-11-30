@@ -12,8 +12,8 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Parses declarative YAML menu files ({@code Title}, {@code Layout}, {@code Icons}, {@code Options})
- * from an {@code aether-config} {@link ConfigSection}.
+ * Strict Aether declarative YAML menu parser ({@code Title}, {@code Title-Update}, {@code Options},
+ * {@code Events}, {@code Layout}, {@code Icons}) with zero legacy alias bloat.
  */
 public final class MenuParser {
 
@@ -22,20 +22,27 @@ public final class MenuParser {
 
     public static MenuSpec parse(String id, ConfigSection root) {
         List<String> titles = parseTitles(root);
+        int titleUpdateTicks = root.has("Title-Update") ? root.getInt("Title-Update", 0) : 0;
 
-        int titleUpdateTicks = 0;
         long minClickDelayMs = 100L;
         boolean backOnClose = false;
         boolean sharedPane = true;
-        ConfigSection opts = firstSection(root, "Options", "options");
-        if (opts != null) {
-            titleUpdateTicks = firstInt(opts, 0, "Title-Update", "title-update", "titleUpdate");
-            minClickDelayMs = firstLong(opts, 100L, "Min-Click-Delay", "min-click-delay", "minClickDelay");
-            backOnClose = firstBoolean(opts, false, "Back-On-Close", "back-on-close", "backOnClose");
-            sharedPane = firstBoolean(opts, true, "Shared-Pane", "shared-pane", "sharedPane");
+        if (root.has("Options")) {
+            ConfigSection opts = root.section("Options");
+            minClickDelayMs = opts.getLong("Min-Click-Delay", 100L);
+            backOnClose = opts.getBoolean("Back-On-Close", false);
+            sharedPane = opts.getBoolean("Shared-Pane", true);
         }
 
-        List<String> rawLayout = firstStringList(root, "Layout", "layout", "rows");
+        List<String> openActions = List.of();
+        List<String> closeActions = List.of();
+        if (root.has("Events")) {
+            ConfigSection events = root.section("Events");
+            openActions = events.has("Open") ? events.getStringList("Open") : List.of();
+            closeActions = events.has("Close") ? events.getStringList("Close") : List.of();
+        }
+
+        List<String> rawLayout = root.has("Layout") ? root.getStringList("Layout") : List.of();
         List<String> layout = new ArrayList<>(rawLayout.size());
         for (String row : rawLayout) {
             if (row != null) {
@@ -44,8 +51,8 @@ public final class MenuParser {
         }
 
         Map<Character, MenuIconSpec> icons = new LinkedHashMap<>();
-        ConfigSection iconsSec = firstSection(root, "Icons", "icons");
-        if (iconsSec != null) {
+        if (root.has("Icons")) {
+            ConfigSection iconsSec = root.section("Icons");
             for (String key : iconsSec.keys()) {
                 if (key.isEmpty()) continue;
                 char symbol = key.charAt(0);
@@ -53,24 +60,22 @@ public final class MenuParser {
             }
         }
 
-        return new MenuSpec(id, titles, titleUpdateTicks, minClickDelayMs, backOnClose, sharedPane, layout, icons);
+        return new MenuSpec(
+                id, titles, titleUpdateTicks, minClickDelayMs, backOnClose, sharedPane,
+                openActions, closeActions, layout, icons
+        );
     }
 
     private static MenuIconSpec parseIcon(char symbol, ConfigSection sec) {
-        String condition = blankToNull(firstString(sec, null, "condition", "Condition", "requirement"));
-        int updateTicks = firstInt(sec, 0, "update", "update-ticks", "updateTicks");
-        boolean refreshOnClick = firstBoolean(sec, false, "refresh-on-click", "update-on-click", "refreshOnClick");
-        long throttleMs = hasAny(sec, "throttle", "click-throttle-ms", "throttle-ms")
-                ? firstLong(sec, -1L, "throttle", "click-throttle-ms", "throttle-ms")
-                : -1L;
+        String condition = blankToNull(sec.getString("condition", null));
+        int updateTicks = sec.getInt("update", 0);
+        boolean refreshOnClick = sec.getBoolean("refresh", false);
+        long throttleMs = sec.has("throttle") ? sec.getLong("throttle", -1L) : -1L;
 
-        ConfigSection displaySec = firstSection(sec, "display", "Display", "item");
-        GuiItemSpec display = displaySec != null
-                ? parseDisplay(displaySec)
-                : (hasAny(sec, "material", "mat") ? parseDisplay(sec) : null);
+        GuiItemSpec display = sec.has("display") ? parseDisplay(sec.section("display")) : null;
 
         List<MenuIconSpec> subIcons = new ArrayList<>();
-        ConfigNode rawSub = firstNode(sec, "icons", "Icons", "variants");
+        ConfigNode rawSub = nodeOf(sec, "icons");
         if (rawSub instanceof ConfigNode.ListNode listNode) {
             for (ConfigNode elem : listNode.elements()) {
                 if (elem instanceof ConfigNode.MapNode mapNode) {
@@ -87,29 +92,24 @@ public final class MenuParser {
     }
 
     private static GuiItemSpec parseDisplay(ConfigSection sec) {
-        String material = blankToNull(firstString(sec, null, "material", "mat"));
-        int amount = firstInt(sec, 1, "amount", "count");
-        String name = hasAny(sec, "name", "display-name")
-                ? firstString(sec, null, "name", "display-name")
-                : null;
-        List<String> lore = firstStringList(sec, "lore");
-        boolean glow = firstBoolean(sec, false, "glow", "shiny");
-        boolean hideTooltip = firstBoolean(sec, false, "hide-tooltip", "hideTooltip");
-        String itemModel = blankToNull(firstString(sec, null, "item-model", "itemModel"));
-        Integer cmd = null;
-        if (hasAny(sec, "custom-model-data", "customModelData", "model-data")) {
-            cmd = firstInt(sec, 0, "custom-model-data", "customModelData", "model-data");
-        }
-        String head = blankToNull(firstString(sec, null, "head", "skull", "texture"));
-        String color = blankToNull(firstString(sec, null, "color", "dye"));
-        List<String> flags = firstStringList(sec, "flags", "item-flags", "itemFlags");
-        String clickSound = blankToNull(firstString(sec, null, "click-sound", "sound"));
+        String material = blankToNull(sec.getString("material", null));
+        int amount = sec.getInt("amount", 1);
+        String name = sec.has("name") ? sec.getString("name", null) : null;
+        List<String> lore = sec.has("lore") ? sec.getStringList("lore") : List.of();
+        boolean glow = sec.getBoolean("glow", false);
+        boolean hideTooltip = sec.getBoolean("hide-tooltip", false);
+        String itemModel = blankToNull(sec.getString("item-model", null));
+        Integer cmd = sec.has("custom-model-data") ? sec.getInt("custom-model-data", 0) : null;
+        String head = blankToNull(sec.getString("head", null));
+        String color = blankToNull(sec.getString("color", null));
+        List<String> flags = sec.has("flags") ? sec.getStringList("flags") : List.of();
+        String clickSound = blankToNull(sec.getString("click-sound", null));
 
         return new GuiItemSpec(material, amount, name, lore, glow, hideTooltip, itemModel, cmd, head, color, flags, clickSound);
     }
 
     private static Map<String, List<String>> parseActions(ConfigSection sec) {
-        ConfigNode raw = firstNode(sec, "actions", "Actions");
+        ConfigNode raw = nodeOf(sec, "actions");
         if (raw == null) {
             return Map.of();
         }
@@ -149,7 +149,7 @@ public final class MenuParser {
     }
 
     private static List<String> parseTitles(ConfigSection root) {
-        ConfigNode node = firstNode(root, "Title", "title");
+        ConfigNode node = nodeOf(root, "Title");
         if (node instanceof ConfigNode.ListNode listNode) {
             List<String> titles = extractStrings(listNode);
             if (!titles.isEmpty()) return titles;
@@ -182,65 +182,10 @@ public final class MenuParser {
         return row;
     }
 
-    private static @Nullable ConfigNode firstNode(ConfigSection sec, String... keys) {
-        for (String key : keys) {
-            if (sec.has(key)) {
-                var entry = sec.node().entries().get(key);
-                return entry != null ? entry.value() : null;
-            }
-        }
-        return null;
-    }
-
-    private static @Nullable ConfigSection firstSection(ConfigSection sec, String... keys) {
-        for (String key : keys) {
-            if (sec.has(key)) {
-                return sec.section(key);
-            }
-        }
-        return null;
-    }
-
-    private static boolean hasAny(ConfigSection sec, String... keys) {
-        for (String key : keys) {
-            if (sec.has(key)) return true;
-        }
-        return false;
-    }
-
-    private static @Nullable String firstString(ConfigSection sec, @Nullable String def, String... keys) {
-        for (String key : keys) {
-            if (sec.has(key)) return sec.getString(key, def);
-        }
-        return def;
-    }
-
-    private static int firstInt(ConfigSection sec, int def, String... keys) {
-        for (String key : keys) {
-            if (sec.has(key)) return sec.getInt(key, def);
-        }
-        return def;
-    }
-
-    private static long firstLong(ConfigSection sec, long def, String... keys) {
-        for (String key : keys) {
-            if (sec.has(key)) return sec.getLong(key, def);
-        }
-        return def;
-    }
-
-    private static boolean firstBoolean(ConfigSection sec, boolean def, String... keys) {
-        for (String key : keys) {
-            if (sec.has(key)) return sec.getBoolean(key, def);
-        }
-        return def;
-    }
-
-    private static List<String> firstStringList(ConfigSection sec, String... keys) {
-        for (String key : keys) {
-            if (sec.has(key)) return sec.getStringList(key);
-        }
-        return List.of();
+    private static @Nullable ConfigNode nodeOf(ConfigSection sec, String key) {
+        if (!sec.has(key)) return null;
+        var entry = sec.node().entries().get(key);
+        return entry != null ? entry.value() : null;
     }
 
     private static @Nullable String blankToNull(@Nullable String s) {

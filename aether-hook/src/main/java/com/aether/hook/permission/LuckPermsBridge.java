@@ -8,6 +8,7 @@ import org.jetbrains.annotations.Nullable;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.logging.Logger;
@@ -117,6 +118,25 @@ public final class LuckPermsBridge implements AutoCloseable {
 
     public boolean isAvailable() {
         return available && api != null;
+    }
+
+    public Optional<Boolean> checkPermission(UUID uuid, String permission) {
+        if (!isAvailable() || uuid == null || permission == null || permission.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            Object userMgr = getUserManagerHandle.invoke(api);
+            Object user = getUserHandle.invoke(userMgr, uuid);
+            if (user == null) {
+                return Optional.empty();
+            }
+            Object cached = getCachedDataHandle.invoke(user);
+            Object permData = getPermissionDataHandle.invoke(cached);
+            Object tristate = checkPermissionHandle.invoke(permData, permission);
+            return Optional.of((boolean) tristateAsBooleanHandle.invoke(tristate));
+        } catch (Throwable ignored) {
+            return Optional.empty();
+        }
     }
 
     public boolean hasPermission(Player player, String permission) {
