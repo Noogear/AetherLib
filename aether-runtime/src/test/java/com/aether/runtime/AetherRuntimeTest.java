@@ -45,7 +45,9 @@ class AetherRuntimeTest {
             group.startAll();
             ShardedEventLoop s1 = group.assignLeastLoaded();
             ShardedEventLoop s2 = group.assignLeastLoaded();
-            assertNotSame(s1, s2);
+            if (group.shardCount() > 1) {
+                assertNotSame(s1, s2);
+            }
 
             CountDownLatch latch = new CountDownLatch(2);
             UUID id = UUID.randomUUID();
@@ -81,5 +83,16 @@ class AetherRuntimeTest {
             Integer result = io.supplyAsync(() -> 42).get(2, TimeUnit.SECONDS);
             assertEquals(42, result);
         }
+    }
+
+    @org.junit.jupiter.api.Test
+    void resolveWorkerCountLeavesAtLeastOneCoreFree() {
+        org.junit.jupiter.api.Assertions.assertEquals(1, com.aether.runtime.loop.ShardedEventLoopGroup.resolveWorkerCount(8, 1));
+        org.junit.jupiter.api.Assertions.assertEquals(1, com.aether.runtime.loop.ShardedEventLoopGroup.resolveWorkerCount(8, 2));
+        org.junit.jupiter.api.Assertions.assertEquals(3, com.aether.runtime.loop.ShardedEventLoopGroup.resolveWorkerCount(8, 4));
+        org.junit.jupiter.api.Assertions.assertEquals(7, com.aether.runtime.loop.ShardedEventLoopGroup.resolveWorkerCount(8, 8));
+        org.junit.jupiter.api.Assertions.assertEquals(8, com.aether.runtime.loop.ShardedEventLoopGroup.resolveWorkerCount(16, 16));
+        org.junit.jupiter.api.Assertions.assertEquals(2, com.aether.runtime.loop.ShardedEventLoopGroup.resolveWorkerCount(0, 4));
+        org.junit.jupiter.api.Assertions.assertEquals(4, com.aether.runtime.loop.ShardedEventLoopGroup.resolveWorkerCount(0, 16));
     }
 }

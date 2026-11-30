@@ -31,11 +31,17 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
     }
 
     public static int resolveWorkerCount(int configured) {
+        return resolveWorkerCount(configured, Runtime.getRuntime().availableProcessors());
+    }
+
+    public static int resolveWorkerCount(int configured, int availableProcessors) {
+        int cpus = Math.max(1, availableProcessors);
+        int maxManual = Math.max(1, Math.min(8, cpus - 1));
         if (configured <= 0) {
-            int auto = Runtime.getRuntime().availableProcessors() / 2;
-            return Math.max(1, Math.min(4, auto));
+            int auto = cpus / 2;
+            return Math.max(1, Math.min(4, Math.min(maxManual, auto)));
         }
-        return Math.max(1, Math.min(8, configured));
+        return Math.max(1, Math.min(maxManual, configured));
     }
 
     public void startAll() {
