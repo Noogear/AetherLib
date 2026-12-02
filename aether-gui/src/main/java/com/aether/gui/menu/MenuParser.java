@@ -9,7 +9,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Strict Aether declarative YAML menu parser ({@code title}, {@code title-update}, {@code options},
@@ -60,9 +62,11 @@ public final class MenuParser {
             }
         }
 
+        Map<String, Object> extra = parseExtra(root);
+
         return new MenuSpec(
                 id, titles, titleUpdateTicks, minClickDelayMs, backOnClose, sharedPane,
-                openActions, closeActions, layout, icons
+                openActions, closeActions, layout, icons, extra
         );
     }
 
@@ -88,10 +92,17 @@ public final class MenuParser {
         }
 
         Map<String, List<String>> actions = parseActions(sec);
-        return new MenuIconSpec(symbol, condition, display, updateTicks, refreshOnClick, throttleMs, subIcons, actions);
+        String permission = blankToNull(sec.getString("permission", null));
+        Set<String> visibleJobs = new LinkedHashSet<>();
+        for (String job : sec.getStringList("visible-jobs")) {
+            if (job != null && !job.isBlank()) {
+                visibleJobs.add(job.trim().toLowerCase(Locale.ROOT));
+            }
+        }
+        return new MenuIconSpec(symbol, condition, display, updateTicks, refreshOnClick, throttleMs, subIcons, actions, permission, visibleJobs);
     }
 
-    private static GuiItemSpec parseDisplay(ConfigSection sec) {
+    public static GuiItemSpec parseDisplay(ConfigSection sec) {
         String material = blankToNull(sec.getString("material", null));
         int amount = sec.getInt("amount", 1);
         String name = sec.has("name") ? sec.getString("name", null) : null;
@@ -108,8 +119,20 @@ public final class MenuParser {
         String color = blankToNull(sec.getString("color", null));
         List<String> flags = sec.has("flags") ? sec.getStringList("flags") : List.of();
         String clickSound = blankToNull(sec.getString("click-sound", null));
+        Map<String, Integer> enchantments = new LinkedHashMap<>();
+        if (sec.has("enchantments")) {
+            ConfigSection enchSec = sec.section("enchantments");
+            for (String key : enchSec.keys()) {
+                if (key != null && !key.isBlank()) {
+                    enchantments.put(key.trim().toLowerCase(Locale.ROOT), Math.max(1, enchSec.getInt(key, 1)));
+                }
+            }
+        }
 
-        return new GuiItemSpec(material, amount, name, lore, glow, hideTooltip, itemModel, cmd, head, color, flags, clickSound);
+        String trimMaterial = blankToNull(sec.getString("trim-material", null));
+        String trimPattern = blankToNull(sec.getString("trim-pattern", null));
+
+        return new GuiItemSpec(material, amount, name, lore, glow, hideTooltip, itemModel, cmd, head, color, flags, clickSound, enchantments, trimMaterial, trimPattern);
     }
 
     private static Map<String, List<String>> parseActions(ConfigSection sec) {
@@ -190,6 +213,48 @@ public final class MenuParser {
         if (!sec.has(key)) return null;
         var entry = sec.node().entries().get(key);
         return entry != null ? entry.value() : null;
+    }
+
+    private static Map<String, Object> parseExtra(ConfigSection root) {
+        ConfigNode raw = nodeOf(root, "extra");
+        if (!(raw instanceof ConfigNode.MapNode mapNode)) {
+            return Map.of();
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        for (ConfigNode.MapEntry entry : mapNode.entries().values()) {
+            Object converted = convertExtraNode(entry.value());
+            if (converted != null) {
+                out.put(entry.key(), converted);
+            }
+        }
+        return out;
+    }
+
+    private static @Nullable Object convertExtraNode(@Nullable ConfigNode node) {
+        if (node instanceof ConfigNode.ScalarNode scalar) {
+            return scalar.value();
+        }
+        if (node instanceof ConfigNode.ListNode listNode) {
+            List<Object> items = new ArrayList<>(listNode.elements().size());
+            for (ConfigNode elem : listNode.elements()) {
+                Object val = convertExtraNode(elem);
+                if (val != null) {
+                    items.add(val);
+                }
+            }
+            return List.copyOf(items);
+        }
+        if (node instanceof ConfigNode.MapNode mapNode) {
+            Map<String, Object> map = new LinkedHashMap<>();
+            for (ConfigNode.MapEntry entry : mapNode.entries().values()) {
+                Object val = convertExtraNode(entry.value());
+                if (val != null) {
+                    map.put(entry.key(), val);
+                }
+            }
+            return java.util.Collections.unmodifiableMap(map);
+        }
+        return null;
     }
 
     private static @Nullable String blankToNull(@Nullable String s) {

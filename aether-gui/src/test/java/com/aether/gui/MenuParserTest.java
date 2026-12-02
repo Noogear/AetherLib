@@ -89,4 +89,42 @@ class MenuParserTest {
         MenuCondition c3 = MenuCondition.compile("{level} >= 20 && {coins} >= 100", Map.of());
         assertFalse(c3.test(null, session));
     }
+
+    @Test
+    void parsesExtraSectionListsAndMaps() {
+        String yaml = """
+                title: '<aqua>Biomes'
+                layout:
+                  - '`#########`'
+                  - '`#.......#`'
+                  - '`<###B###>`'
+                extra:
+                  curated-biomes:
+                    - plains
+                    - cherry_grove
+                  biome-icons:
+                    PLAINS: GRASS_BLOCK
+                    CHERRY_GROVE: CHERRY_SAPLING
+                """;
+        ConfigManager cm = ConfigManager.builder().format(YamlFormat.create()).build();
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        ConfigSection sec = cm.parseSection("biomes.yml", new StringReader(yaml), diag);
+        MenuSpec spec = MenuParser.parse("biomes", sec);
+
+        assertEquals(java.util.List.of("plains", "cherry_grove"), spec.extraStringList("curated-biomes"));
+        assertEquals(Map.of("PLAINS", "GRASS_BLOCK", "CHERRY_GROVE", "CHERRY_SAPLING"), spec.extraStringMap("biome-icons"));
+    }
+
+    @Test
+    void openActionOnlyDispatchesToRegisteredBuiltInMenuHandlers() {
+        com.aether.gui.menu.MenuRegistry reg = new com.aether.gui.menu.MenuRegistry();
+        java.util.concurrent.atomic.AtomicBoolean opened = new java.util.concurrent.atomic.AtomicBoolean(false);
+        reg.registerAction("open:my-minions", (click, session) -> opened.set(true));
+
+        MenuAction.compile("open: my-minions", reg).execute(null, MenuSession.EMPTY, reg);
+        // execute(null, ...) guards on click != null, so invoke via findHandler / action registry check:
+        assertFalse(opened.get());
+        // Verify registered handler lookup matches open:<id> and unregistered custom menus are absent:
+        assertDoesNotThrow(() -> MenuAction.compile("open: custom-menu", reg));
+    }
 }

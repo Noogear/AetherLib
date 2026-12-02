@@ -1,14 +1,27 @@
 package com.aether.gui.menu;
 
 import com.aether.config.paper.MessageBundle;
+import com.aether.gui.item.GuiItemSpec;
 import com.aether.gui.item.GuiItems;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.title.Title;
 import net.momirealms.sparrow.ui.item.Item;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
+import net.momirealms.sparrow.ui.item.Item;
+import net.momirealms.sparrow.ui.item.ItemBuilder;
+import net.momirealms.sparrow.ui.item.guard.ItemGuards;
+import net.momirealms.sparrow.ui.pane.NormalPane;
 import net.momirealms.sparrow.ui.pane.Pane;
+import net.momirealms.sparrow.ui.pane.Structure;
+import net.momirealms.sparrow.ui.pane.page.Page;
+import org.bukkit.inventory.ItemStack;
+import com.aether.config.paper.MessageBundle;
+import net.momirealms.sparrow.ui.pane.Pane;
+import net.momirealms.sparrow.ui.window.NormalWindow;
 import net.momirealms.sparrow.ui.window.Window;
+import net.momirealms.sparrow.ui.window.WindowSession;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.ClickType;
@@ -16,6 +29,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 import com.aether.gui.item.GuiItems;
 import org.bukkit.Material;
 import java.util.Map;
@@ -78,7 +92,7 @@ public interface MenuAction {
             case "tell" -> compileTellAction(payload);
             case "actionbar" -> compileActionBarAction(payload);
             case "title" -> compileTitleAction(payload);
-            case "open" -> compileOpenAction(payload);
+            case "open" -> compileHandlerAction("open:" + payload.toLowerCase(Locale.ROOT), registry);
             case "page" -> compileHandlerAction("page:" + payload.toLowerCase(Locale.ROOT), registry);
             case "delay" -> compileDelayAction(payload);
             case "command" -> compilePlayerCommandAction(payload);
@@ -88,6 +102,103 @@ public interface MenuAction {
         };
     }
 
+
+    public static Pane.Builder<NormalPane, ?> createPaneBuilder(
+            MenuSpec menu,
+            GuiSharedCache sharedCache,
+            Material defaultFiller,
+            List<String> fallbackRows
+    ) {
+        Structure struct = sharedCache.structure(menu.sanitizedLayout(fallbackRows));
+        Pane.Builder<NormalPane, ?> pane = Pane.builder(struct);
+        MenuIconSpec hashIcon = menu.icon('#');
+        if (struct.contains("#") && (hashIcon == null || !hashIcon.hasActions())) {
+            pane.addIngredient('#', resolveFillerItem(menu, defaultFiller));
+        }
+        return pane;
+    }
+
+    public static Item resolveFillerItem(MenuSpec menu, Material defaultFiller) {
+        GuiItemSpec fillerSpec = menu.iconDisplay('#');
+        if (fillerSpec == null) {
+            return Item.simple(GuiItems.filler(defaultFiller));
+        }
+        if (MenuIconSpec.isDisplayStatic(fillerSpec)) {
+            return Item.simple(GuiItems.fromSpec(fillerSpec, defaultFiller, Component.text(" "), List.of(), false, null));
+        }
+        return Item.builder()
+                .setItemProvider(ctx -> GuiItems.fromSpec(fillerSpec, defaultFiller, Component.text(" "), List.of(), false, ctx.player()))
+                .build();
+    }
+
+    public static void bindStandardNavigation(
+            Pane.Builder<NormalPane, ?> pane,
+            MenuSpec menu,
+            Player viewer,
+            @Nullable Page<?> page,
+            MenuRegistry registry,
+            MenuSession session,
+            Set<Character> skipSymbols,
+            long defaultThrottleMs,
+            TagResolver... titleResolvers
+    ) {
+        long throttleMs = menu.clickThrottleMs(defaultThrottleMs);
+        for (Map.Entry<Character, MenuIconSpec> entry : menu.icons().entrySet()) {
+            char sym = entry.getKey();
+            if (skipSymbols.contains(sym)) continue;
+            MenuIconSpec rawIcon = entry.getValue();
+            if (rawIcon.display() == null || rawIcon.actions().isEmpty()) {
+                continue;
+            }
+            if (page != null && (sym == '<' || sym == '>')) {
+                pane.addIngredient(sym, Item.builder()
+                        .dependsOn(page.page(), page.count())
+                        .addClickGuard(ItemGuards.throttle(throttleMs))
+                        .setItemProvider(ctx -> GuiItems.fromSpec(
+                                rawIcon.display(),
+                                Material.ARROW,
+                                null,
+                                List.of(),
+                                false,
+                                viewer,
+                                MessageBundle.unparsed("page", String.valueOf(page.page().get() + 1)),
+                                MessageBundle.unparsed("total_pages", String.valueOf(Math.max(1, page.count().get())))
+                        ))
+                        .addClickHandler(click -> executeIconActions(rawIcon, click, session, registry)));
+                continue;
+            }
+            ItemStack icon = GuiItems.fromSpec(rawIcon.display(), Material.STONE, null, List.of(), false, viewer, titleResolvers);
+            pane.addIngredient(sym, Item.builder()
+                    .setItemProviderConstant(icon)
+                    .addClickGuard(ItemGuards.throttle(throttleMs))
+                    .addClickHandler(click -> executeIconActions(rawIcon, click, session, registry)));
+        }
+    }
+
+    public static void openOrNavigate(
+            @Nullable Window parentWindow,
+            Player viewer,
+            Component title,
+            Pane pane,
+            @Nullable MenuSpec menuSpec,
+            MenuSession session,
+            MenuRegistry registry,
+            @Nullable Consumer<NormalWindow.Builder> customizer
+    ) {
+        NormalWindow.Builder builder = NormalWindow.builder()
+                .setTitle(title)
+                .setUpperPane(pane)
+                .setSessionKind(WindowSession.Kind.TREE);
+        applyWindowEvents(builder, menuSpec, viewer, session, registry);
+        if (customizer != null) {
+            customizer.accept(builder);
+        }
+        if (parentWindow != null) {
+            parentWindow.navigate(builder);
+        } else {
+            builder.open(viewer);
+        }
+    }
 
     static void applyWindowEvents(
             Window.Builder<?, ?> builder,
@@ -297,11 +408,6 @@ public interface MenuAction {
         };
     }
 
-    private static MenuAction compileOpenAction(String payload) {
-        String normalizedTarget = payload.trim().toLowerCase(Locale.ROOT);
-        return normalizedTarget.isEmpty() ? NOOP : new CachedOpenAction(normalizedTarget);
-    }
-
     private static MenuAction compilePlayerCommandAction(String payload) {
         if (payload.isEmpty()) return NOOP;
         String[] segments = splitPlayerToken(payload);
@@ -390,28 +496,4 @@ public interface MenuAction {
         }
     }
 
-    final class CachedOpenAction implements MenuAction {
-        private final String normalizedTarget;
-        private volatile long cachedGeneration = -1L;
-        private volatile @Nullable CompiledMenu cachedMenu;
-
-        CachedOpenAction(String normalizedTarget) {
-            this.normalizedTarget = normalizedTarget;
-        }
-
-        @Override
-        public void execute(@Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
-            if (click == null) return;
-            long gen = registry.generation();
-            CompiledMenu target = this.cachedMenu;
-            if (this.cachedGeneration != gen) {
-                target = registry.menuNormalized(normalizedTarget);
-                this.cachedMenu = target;
-                this.cachedGeneration = gen;
-            }
-            if (target != null) {
-                target.navigateFrom(click.window(), click.player(), session);
-            }
-        }
-    }
 }

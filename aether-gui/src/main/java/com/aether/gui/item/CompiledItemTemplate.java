@@ -119,7 +119,7 @@ public final class CompiledItemTemplate {
 
         String head = (spec.head() != null && !spec.head().isBlank()) ? spec.head().trim() : null;
         boolean isDynHead = head != null && !MenuIconSpec.isDisplayStatic(
-                new GuiItemSpec(null, 1, null, List.of(), false, false, null, null, head, null, List.of(), null)
+                new GuiItemSpec(null, 1, null, List.of(), false, false, null, null, head, null, List.of(), null, java.util.Map.of(), null, null)
         );
 
         Sound sound = (spec.clickSound() != null && !spec.clickSound().isBlank())

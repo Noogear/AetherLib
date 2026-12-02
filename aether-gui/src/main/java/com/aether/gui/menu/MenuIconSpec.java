@@ -7,7 +7,9 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import org.bukkit.entity.Player;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Declarative icon definition supporting conditional priority sub-icons ({@code icons:}),
@@ -22,12 +24,15 @@ public record MenuIconSpec(
         boolean refreshOnClick,
         long throttleMs,
         List<MenuIconSpec> subIcons,
-        Map<String, List<String>> actions
+        Map<String, List<String>> actions,
+        @Nullable String permission,
+        Set<String> visibleJobs
 ) {
     public MenuIconSpec {
         updateTicks = Math.max(0, updateTicks);
         throttleMs = Math.max(-1L, throttleMs);
         subIcons = subIcons != null ? List.copyOf(subIcons) : List.of();
+        visibleJobs = visibleJobs != null ? Set.copyOf(visibleJobs) : Set.of();
         if (actions != null && !actions.isEmpty()) {
             Map<String, List<String>> copy = new LinkedHashMap<>();
             actions.forEach((k, v) -> copy.put(k, v != null ? List.copyOf(v) : List.of()));
@@ -35,6 +40,18 @@ public record MenuIconSpec(
         } else {
             actions = Map.of();
         }
+    }
+
+    public boolean isVisibleFor(Player viewer, @Nullable String jobId, @Nullable String strategyId) {
+        if (permission != null && !permission.isBlank() && !viewer.hasPermission(permission)) {
+            return false;
+        }
+        if (!visibleJobs.isEmpty()) {
+            String j = jobId != null ? jobId.toLowerCase(Locale.ROOT) : "";
+            String s = strategyId != null ? strategyId.toLowerCase(Locale.ROOT) : "";
+            return visibleJobs.contains(j) || visibleJobs.contains(s);
+        }
+        return true;
     }
 
     public boolean hasActions() {

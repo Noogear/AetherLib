@@ -17,20 +17,42 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.Executor;
 import java.util.function.IntFunction;
 import java.util.function.IntSupplier;
 
 /**
  * Reusable YAML-driven paginated menu builder supporting static lists, reactive {@link Signal}
- * lists, and non-blocking {@link Page#async} IO pagination with automatic next-page prefetch.
+ * lists, and non-blocking {@link Page#async} IO pagination with automatic next-page prefetch,
+ * window open/close events, and extra declarative icons.
  */
 public final class PaginatedMenuBuilder {
 
     private static final int DEFAULT_PAGE_SIZE = 28;
     private static final long NAV_THROTTLE_MS = 120L;
+    private static final Material DEFAULT_FILLER = Material.GRAY_STAINED_GLASS_PANE;
+    private static final Set<Character> BUILTIN_SYMBOLS = Set.of('#', '.', '<', '>', 'B', 'L', 'R', '=');
 
     private PaginatedMenuBuilder() {
+    }
+
+    public static void openMenu(
+            Player player,
+            String menuId,
+            Component title,
+            List<Item> entries,
+            @Nullable Item topExtraLeft,
+            @Nullable Item topExtraRight,
+            @Nullable Runnable onBack,
+            MenuRegistry registry,
+            @Nullable MenuSession session,
+            Component backLabel,
+            Component closeLabel
+    ) {
+        MenuSpec spec = registry != null ? registry.menuSpec(menuId) : null;
+        open(player, title, entries, topExtraLeft, topExtraRight, onBack, spec,
+                session != null ? session : MenuSession.EMPTY, registry, backLabel, closeLabel);
     }
 
     public static void open(
@@ -41,14 +63,15 @@ public final class PaginatedMenuBuilder {
             @Nullable Item topExtraRight,
             @Nullable Runnable onBack,
             @Nullable MenuSpec menuSpec,
-            Material fillerMaterial,
+            @Nullable MenuSession session,
+            @Nullable MenuRegistry registry,
             Component backLabel,
             Component closeLabel
     ) {
         List<String> layoutRows = resolveRows(menuSpec, topExtraRight != null);
         int pageSize = resolvePageSize(menuSpec, layoutRows);
         Page<Item> page = Page.of(entries, pageSize);
-        openWithPage(player, title, page, false, topExtraLeft, topExtraRight, onBack, menuSpec, layoutRows, fillerMaterial, backLabel, closeLabel);
+        openWithPage(player, title, page, false, topExtraLeft, topExtraRight, onBack, menuSpec, session, registry, layoutRows, backLabel, closeLabel);
     }
 
     public static void openReactive(
@@ -59,14 +82,15 @@ public final class PaginatedMenuBuilder {
             @Nullable Item topExtraRight,
             @Nullable Runnable onBack,
             @Nullable MenuSpec menuSpec,
-            Material fillerMaterial,
+            @Nullable MenuSession session,
+            @Nullable MenuRegistry registry,
             Component backLabel,
             Component closeLabel
     ) {
         List<String> layoutRows = resolveRows(menuSpec, topExtraRight != null);
         int pageSize = resolvePageSize(menuSpec, layoutRows);
         Page<Item> page = Page.of(entriesSignal, pageSize);
-        openWithPage(player, title, page, false, topExtraLeft, topExtraRight, onBack, menuSpec, layoutRows, fillerMaterial, backLabel, closeLabel);
+        openWithPage(player, title, page, false, topExtraLeft, topExtraRight, onBack, menuSpec, session, registry, layoutRows, backLabel, closeLabel);
     }
 
     public static void openAsync(
@@ -79,13 +103,14 @@ public final class PaginatedMenuBuilder {
             @Nullable Item topExtraRight,
             @Nullable Runnable onBack,
             @Nullable MenuSpec menuSpec,
-            Material fillerMaterial,
+            @Nullable MenuSession session,
+            @Nullable MenuRegistry registry,
             Component backLabel,
             Component closeLabel
     ) {
         List<String> layoutRows = resolveRows(menuSpec, topExtraRight != null);
         Page<Item> page = Page.async(ioExecutor, pageFetcher, totalPagesSupplier);
-        openWithPage(player, title, page, true, topExtraLeft, topExtraRight, onBack, menuSpec, layoutRows, fillerMaterial, backLabel, closeLabel);
+        openWithPage(player, title, page, true, topExtraLeft, topExtraRight, onBack, menuSpec, session, registry, layoutRows, backLabel, closeLabel);
     }
 
     private static void openWithPage(
@@ -97,15 +122,15 @@ public final class PaginatedMenuBuilder {
             @Nullable Item topExtraRight,
             @Nullable Runnable onBack,
             @Nullable MenuSpec menuSpec,
+            @Nullable MenuSession session,
+            @Nullable MenuRegistry registry,
             List<String> layoutRows,
-            Material fillerMaterial,
             Component backLabel,
             Component closeLabel
     ) {
         GuiItemSpec primaryFillerCfg = displayOf(menuSpec, '#');
-        Material resolvedFiller = fillerMaterial != null ? fillerMaterial : Material.GRAY_STAINED_GLASS_PANE;
         Item border = Item.simple(GuiItems.fromSpec(
-                primaryFillerCfg, resolvedFiller, Component.text(" "), List.of(), false, null
+                primaryFillerCfg, DEFAULT_FILLER, Component.text(" "), List.of(), false, null
         ));
 
         GuiItemSpec prevCfg = displayOf(menuSpec, '<');
@@ -200,16 +225,27 @@ public final class PaginatedMenuBuilder {
         }
         if (containsSymbol(layoutRows, '=')) {
             GuiItemSpec secCfg = displayOf(menuSpec, '=');
-            pane.addIngredient('=', Item.simple(GuiItems.fromSpec(secCfg, resolvedFiller, Component.text(" "), List.of(), false, null)));
+            pane.addIngredient('=', Item.simple(GuiItems.fromSpec(secCfg, DEFAULT_FILLER, Component.text(" "), List.of(), false, null)));
+        }
+
+        if (menuSpec != null) {
+            MenuAction.populateExtraIcons(pane, menuSpec, BUILTIN_SYMBOLS, session, registry);
         }
 
         if (prefetchNext && page.count().get() > 1) {
             page.prefetch(1);
         }
 
-        Window.builder(pane.build())
-                .setTitle(title)
-                .open(player);
+        Window.Builder<?, ?> windowBuilder = Window.builder(pane.build())
+                .setTitle(title);
+        if (session != null) {
+            windowBuilder.setData(session);
+        }
+        if (menuSpec != null) {
+            windowBuilder.setBackOnPlayerClose(menuSpec.backOnClose());
+            MenuAction.applyWindowEvents(windowBuilder, menuSpec, player, session, registry);
+        }
+        windowBuilder.open(player);
     }
 
     private static @Nullable GuiItemSpec displayOf(@Nullable MenuSpec spec, char symbol) {

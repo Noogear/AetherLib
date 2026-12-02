@@ -15,6 +15,10 @@ import org.bukkit.Color;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
+import net.momirealms.sparrow.ui.item.Item;
+import net.momirealms.sparrow.ui.item.ItemBuilder;
+import net.momirealms.sparrow.ui.item.click.ItemClick;
+import net.momirealms.sparrow.ui.state.Signal;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
@@ -22,7 +26,9 @@ import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.LeatherArmorMeta;
 import org.bukkit.inventory.meta.MapMeta;
 import org.bukkit.inventory.meta.PotionMeta;
+import org.bukkit.inventory.meta.ArmorMeta;
 import org.bukkit.inventory.meta.SkullMeta;
+import org.bukkit.inventory.meta.trim.ArmorTrim;
 import org.bukkit.inventory.meta.components.CustomModelDataComponent;
 import org.jetbrains.annotations.Nullable;
 
@@ -30,8 +36,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
+import org.bukkit.enchantments.Enchantment;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
+import java.util.function.Function;
 
 /**
  * Adventure-friendly {@link ItemStack} builder utilities for YAML-driven Paper 1.21.4+ GUIs,
@@ -96,14 +108,43 @@ public final class GuiItems {
         }
         if (spec.startsWith("head:") || spec.startsWith("base64:") || spec.startsWith("player:")) {
             GuiItemSpec itemSpec = new GuiItemSpec(
-                    "PLAYER_HEAD", 1, null, List.of(), glowing, false, null, null, spec, null, List.of(), null
+                    "PLAYER_HEAD", 1, null, List.of(), glowing, false, null, null, spec, null, List.of(), null, Map.of(), null, null
             );
             return fromSpec(itemSpec, Material.PLAYER_HEAD, name, lore, glowing, null);
         }
         GuiItemSpec itemSpec = new GuiItemSpec(
-                spec, 1, null, List.of(), glowing, false, null, null, null, null, List.of(), null
+                spec, 1, null, List.of(), glowing, false, null, null, null, null, List.of(), null, Map.of(), null, null
         );
         return fromSpec(itemSpec, fallback, name, lore, glowing, null);
+    }
+
+    public static ItemStack fromSpecWithFallbackIcon(
+            @Nullable GuiItemSpec spec,
+            @Nullable String iconSpecOverride,
+            Material fallbackMaterial,
+            @Nullable Component fallbackName,
+            List<Component> fallbackLore,
+            boolean fallbackGlow,
+            @Nullable OfflinePlayer skullOwner,
+            TagResolver... resolvers
+    ) {
+        boolean hasMaterialOverride = spec != null && spec.material() != null && !spec.material().isBlank();
+        boolean hasHeadOverride = spec != null && spec.head() != null && !spec.head().isBlank();
+        if (!hasMaterialOverride && !hasHeadOverride && iconSpecOverride != null && !iconSpecOverride.isBlank()) {
+            String trimmed = iconSpecOverride.trim();
+            boolean isHead = trimmed.startsWith("head:") || trimmed.startsWith("base64:") || trimmed.startsWith("player:");
+            GuiItemSpec effective = spec == null
+                    ? new GuiItemSpec(
+                            isHead ? "PLAYER_HEAD" : trimmed, 1, null, List.of(), fallbackGlow, false,
+                            null, null, isHead ? trimmed : null, null, List.of(), null, Map.of(), null, null)
+                    : new GuiItemSpec(
+                            isHead ? "PLAYER_HEAD" : trimmed, spec.amount(), spec.name(), spec.lore(),
+                            spec.glow() || fallbackGlow, spec.hideTooltip(), spec.itemModel(),
+                            spec.customModelData(), isHead ? trimmed : null, spec.color(), spec.itemFlags(), spec.clickSound(), spec.enchantments(), spec.trimMaterial(), spec.trimPattern());
+            return fromSpec(effective, isHead ? Material.PLAYER_HEAD : fallbackMaterial,
+                    fallbackName, fallbackLore, fallbackGlow, skullOwner, resolvers);
+        }
+        return fromSpec(spec, fallbackMaterial, fallbackName, fallbackLore, fallbackGlow, skullOwner, resolvers);
     }
 
     public static ItemStack fromSpec(
@@ -172,6 +213,28 @@ public final class GuiItems {
         if (meta instanceof SkullMeta skull) {
             applySkull(skull, spec != null ? spec.head() : null, skullOwner);
         }
+        if (spec != null && !spec.enchantments().isEmpty() && Bukkit.getServer() != null) {
+            var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.ENCHANTMENT);
+            for (Map.Entry<String, Integer> entry : spec.enchantments().entrySet()) {
+                NamespacedKey ns = NamespacedKey.fromString(entry.getKey().trim().toLowerCase(Locale.ROOT));
+                Enchantment ench = (ns != null && registry != null) ? registry.get(ns) : null;
+                if (ench != null) {
+                    meta.addEnchant(ench, entry.getValue(), true);
+                }
+            }
+        }
+        if (spec != null && spec.trimMaterial() != null && spec.trimPattern() != null
+                && meta instanceof ArmorMeta armorMeta && Bukkit.getServer() != null) {
+            NamespacedKey matKey = NamespacedKey.fromString(spec.trimMaterial().trim().toLowerCase(Locale.ROOT));
+            NamespacedKey patKey = NamespacedKey.fromString(spec.trimPattern().trim().toLowerCase(Locale.ROOT));
+            var matReg = RegistryAccess.registryAccess().getRegistry(RegistryKey.TRIM_MATERIAL);
+            var patReg = RegistryAccess.registryAccess().getRegistry(RegistryKey.TRIM_PATTERN);
+            var trimMat = (matKey != null && matReg != null) ? matReg.get(matKey) : null;
+            var trimPat = (patKey != null && patReg != null) ? patReg.get(patKey) : null;
+            if (trimMat != null && trimPat != null) {
+                armorMeta.setTrim(new ArmorTrim(trimMat, trimPat));
+            }
+        }
         if (spec != null && !spec.itemFlags().isEmpty()) {
             for (String flagName : spec.itemFlags()) {
                 try {
@@ -183,6 +246,31 @@ public final class GuiItems {
 
         stack.setItemMeta(meta);
         return stack;
+    }
+
+    public static <T> ItemBuilder reactiveButton(
+            Player viewer,
+            @Nullable GuiItemSpec spec,
+            Material fallbackMaterial,
+            Signal<T> signal,
+            Function<T, TagResolver[]> resolverFn,
+            @Nullable Consumer<ItemClick> onClick
+    ) {
+        ItemBuilder builder = Item.builder()
+                .dependsOn(signal)
+                .setItemProvider(ctx -> fromSpec(
+                        spec,
+                        fallbackMaterial,
+                        null,
+                        List.of(),
+                        false,
+                        viewer,
+                        resolverFn.apply(signal.get())
+                ));
+        if (onClick != null) {
+            builder.addClickHandler(onClick);
+        }
+        return builder;
     }
 
     public static void playClickSound(@Nullable Player player, @Nullable GuiItemSpec spec) {
@@ -286,6 +374,18 @@ public final class GuiItems {
 
     public static @Nullable Color parseHexColor(String hex) {
         String cleaned = hex.trim();
+        if (cleaned.contains(",")) {
+            String[] parts = cleaned.split(",");
+            if (parts.length == 3) {
+                try {
+                    int r = Math.max(0, Math.min(255, Integer.parseInt(parts[0].trim())));
+                    int g = Math.max(0, Math.min(255, Integer.parseInt(parts[1].trim())));
+                    int b = Math.max(0, Math.min(255, Integer.parseInt(parts[2].trim())));
+                    return Color.fromRGB(r, g, b);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
         if (cleaned.startsWith("#")) {
             cleaned = cleaned.substring(1);
         }
@@ -315,26 +415,6 @@ public final class GuiItems {
             sb.append(parts[i]);
         }
         return sb.toString();
-    }
-
-    public static ItemStack fromConfig(
-            @Nullable GuiItemSpec spec,
-            Material fallbackMaterial,
-            @Nullable Component fallbackName,
-            @Nullable List<Component> fallbackLore,
-            boolean fallbackGlow,
-            @Nullable java.util.UUID headOwner,
-            TagResolver... resolvers
-    ) {
-        return fromSpec(
-                spec,
-                fallbackMaterial,
-                fallbackName,
-                fallbackLore,
-                fallbackGlow,
-                headOwner != null ? org.bukkit.Bukkit.getOfflinePlayer(headOwner) : null,
-                resolvers
-        );
     }
 
 }

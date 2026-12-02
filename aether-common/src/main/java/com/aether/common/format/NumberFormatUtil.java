@@ -122,6 +122,19 @@ public final class NumberFormatUtil {
         }
     }
 
+    public static String formatPattern(double value, String pattern) {
+        if (!Double.isFinite(value)) {
+            return "0.00";
+        }
+        if (pattern != null && !pattern.isBlank()) {
+            try {
+                return cachedFormat(pattern).format(value);
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        return String.format(Locale.ROOT, "%.2f", value);
+    }
+
     private static DecimalFormat cachedFormat(String pattern) {
         Map<String, DecimalFormat> map = FORMAT_CACHE.get();
         DecimalFormat fmt = map.get(pattern);

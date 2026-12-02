@@ -256,7 +256,7 @@ public final class CompiledMenu {
     }
 
     private static List<ClickType> mapClickTypes(String key) {
-        return switch (key.toLowerCase(Locale.ROOT).replace('-', '_')) {
+        return switch (key.toLowerCase(Locale.ROOT).replace('_', '-')) {
             case "left" -> List.of(ClickType.LEFT);
             case "right" -> List.of(ClickType.RIGHT);
             case "shift-left" -> List.of(ClickType.SHIFT_LEFT);
