@@ -457,13 +457,9 @@ public final class ProtectionService {
         }
     }
 
-    /** Uses Paper's zero-snapshot getState(false) to avoid copying TileEntity NBT/inventories. */
+    /** Uses Paper 1.21.4+ zero-snapshot getState(false) to avoid copying TileEntity NBT/inventories. */
     private static BlockState safeBlockState(Block target) {
-        try {
-            return target.getState(false);
-        } catch (NoSuchMethodError | UnsupportedOperationException ignored) {
-            return target.getState();
-        }
+        return target.getState(false);
     }
 
     private static Block resolveAgainstBlock(Block target) {

@@ -41,34 +41,42 @@ public final class MathNodeEmitter {
     }
 
     public static void emit(MathNode node, MethodVisitor mv, VariableEmitter varEmitter) {
+        emit(node, mv, varEmitter, false);
+    }
+
+    public static void emit(MathNode node, MethodVisitor mv, VariableEmitter varEmitter, boolean safeMath) {
         switch (node) {
             case MathNode.LiteralNode lit -> MathASMUtils.emitDoubleConst(mv, lit.value());
 
             case MathNode.VariableNode v -> varEmitter.emit(v, mv);
 
             case MathNode.UnaryNode u -> {
-                emit(u.operand(), mv, varEmitter);
+                emit(u.operand(), mv, varEmitter, safeMath);
                 if (u.isNegation()) mv.visitInsn(Opcodes.DNEG);
             }
 
-            case MathNode.BinaryNode b -> emitBinary(b, mv, varEmitter);
+            case MathNode.BinaryNode b -> emitBinary(b, mv, varEmitter, safeMath);
 
             case MathNode.FunctionNode f -> {
-                for (MathNode arg : f.arguments()) emit(arg, mv, varEmitter);
-                f.function().emit(mv, f.arguments().size());
+                for (MathNode arg : f.arguments()) emit(arg, mv, varEmitter, safeMath);
+                if (safeMath && f.function() == MathFunction.SQRT) {
+                    mv.visitMethodInsn(Opcodes.INVOKESTATIC, MathFunction.INTERNAL_NAME, "safeSqrt", "(D)D", false);
+                } else {
+                    f.function().emit(mv, f.arguments().size());
+                }
             }
 
             case MathNode.TernaryNode t -> {
                 Label falseLabel = new Label();
                 Label endLabel = new Label();
-                emit(t.condition(), mv, varEmitter);
+                emit(t.condition(), mv, varEmitter, safeMath);
                 mv.visitInsn(Opcodes.DCONST_0);
                 mv.visitInsn(Opcodes.DCMPL);
                 mv.visitJumpInsn(Opcodes.IFEQ, falseLabel);
-                emit(t.trueExpr(), mv, varEmitter);
+                emit(t.trueExpr(), mv, varEmitter, safeMath);
                 mv.visitJumpInsn(Opcodes.GOTO, endLabel);
                 mv.visitLabel(falseLabel);
-                emit(t.falseExpr(), mv, varEmitter);
+                emit(t.falseExpr(), mv, varEmitter, safeMath);
                 mv.visitLabel(endLabel);
             }
 
@@ -76,14 +84,14 @@ public final class MathNodeEmitter {
                 mv.visitLdcInsn(cf.name());
                 int argCount = cf.arguments().size();
                 if (argCount <= 3) {
-                    for (MathNode arg : cf.arguments()) emit(arg, mv, varEmitter);
+                    for (MathNode arg : cf.arguments()) emit(arg, mv, varEmitter, safeMath);
                 } else {
                     MathASMUtils.emitIntConst(mv, argCount);
                     mv.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_DOUBLE);
                     for (int i = 0; i < argCount; i++) {
                         mv.visitInsn(Opcodes.DUP);
                         MathASMUtils.emitIntConst(mv, i);
-                        emit(cf.arguments().get(i), mv, varEmitter);
+                        emit(cf.arguments().get(i), mv, varEmitter, safeMath);
                         mv.visitInsn(Opcodes.DASTORE);
                     }
                 }
@@ -92,22 +100,22 @@ public final class MathNodeEmitter {
         }
     }
 
-    private static void emitBinary(MathNode.BinaryNode b, MethodVisitor mv, VariableEmitter varEmitter) {
+    private static void emitBinary(MathNode.BinaryNode b, MethodVisitor mv, VariableEmitter varEmitter, boolean safeMath) {
         if (b.op() == Operator.POWER && b.right() instanceof MathNode.LiteralNode(double value)) {
             if (value == 2.0) {
-                emit(b.left(), mv, varEmitter);
+                emit(b.left(), mv, varEmitter, safeMath);
                 mv.visitInsn(Opcodes.DUP2);
                 mv.visitInsn(Opcodes.DMUL);
                 return;
             } else if (value == 3.0) {
-                emit(b.left(), mv, varEmitter);
+                emit(b.left(), mv, varEmitter, safeMath);
                 mv.visitInsn(Opcodes.DUP2);
                 mv.visitInsn(Opcodes.DUP2);
                 mv.visitInsn(Opcodes.DMUL);
                 mv.visitInsn(Opcodes.DMUL);
                 return;
             } else if (value == 4.0) {
-                emit(b.left(), mv, varEmitter);
+                emit(b.left(), mv, varEmitter, safeMath);
                 mv.visitInsn(Opcodes.DUP2);
                 mv.visitInsn(Opcodes.DMUL);
                 mv.visitInsn(Opcodes.DUP2);
@@ -119,11 +127,11 @@ public final class MathNodeEmitter {
         if (b.op() == Operator.AND) {
             Label falseLabel = new Label();
             Label endLabel = new Label();
-            emit(b.left(), mv, varEmitter);
+            emit(b.left(), mv, varEmitter, safeMath);
             mv.visitInsn(Opcodes.DCONST_0);
             mv.visitInsn(Opcodes.DCMPL);
             mv.visitJumpInsn(Opcodes.IFEQ, falseLabel);
-            emit(b.right(), mv, varEmitter);
+            emit(b.right(), mv, varEmitter, safeMath);
             mv.visitInsn(Opcodes.DCONST_0);
             mv.visitInsn(Opcodes.DCMPL);
             mv.visitJumpInsn(Opcodes.IFEQ, falseLabel);
@@ -138,11 +146,11 @@ public final class MathNodeEmitter {
         if (b.op() == Operator.OR) {
             Label trueLabel = new Label();
             Label endLabel = new Label();
-            emit(b.left(), mv, varEmitter);
+            emit(b.left(), mv, varEmitter, safeMath);
             mv.visitInsn(Opcodes.DCONST_0);
             mv.visitInsn(Opcodes.DCMPL);
             mv.visitJumpInsn(Opcodes.IFNE, trueLabel);
-            emit(b.right(), mv, varEmitter);
+            emit(b.right(), mv, varEmitter, safeMath);
             mv.visitInsn(Opcodes.DCONST_0);
             mv.visitInsn(Opcodes.DCMPL);
             mv.visitJumpInsn(Opcodes.IFNE, trueLabel);
@@ -154,9 +162,15 @@ public final class MathNodeEmitter {
             return;
         }
 
-        emit(b.left(), mv, varEmitter);
-        emit(b.right(), mv, varEmitter);
-        b.op().emit(mv);
+        emit(b.left(), mv, varEmitter, safeMath);
+        emit(b.right(), mv, varEmitter, safeMath);
+        if (safeMath && b.op() == Operator.DIVIDE) {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, MathFunction.INTERNAL_NAME, "safeDiv", "(DD)D", false);
+        } else if (safeMath && b.op() == Operator.MODULO) {
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, MathFunction.INTERNAL_NAME, "safeMod", "(DD)D", false);
+        } else {
+            b.op().emit(mv);
+        }
     }
 
     static void emitCompare(MethodVisitor mv, int cmpOpcode, int trueJumpOpcode) {

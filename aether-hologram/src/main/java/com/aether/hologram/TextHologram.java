@@ -31,11 +31,11 @@ import java.util.function.Function;
  */
 public final class TextHologram extends AetherHologram {
 
-    private static final int IDX_TEXT_CONTENT = 23;
-    private static final int IDX_TEXT_LINE_WIDTH = 24;
-    private static final int IDX_TEXT_BACKGROUND = 25;
-    private static final int IDX_TEXT_OPACITY = 26;
-    private static final int IDX_TEXT_STYLE_FLAGS = 27;
+    private static final int IDX_TEXT_CONTENT = com.aether.packet.MetadataSchemaRegistry.TEXT_DISPLAY_TEXT;
+    private static final int IDX_TEXT_LINE_WIDTH = com.aether.packet.MetadataSchemaRegistry.TEXT_DISPLAY_LINE_WIDTH;
+    private static final int IDX_TEXT_BACKGROUND = com.aether.packet.MetadataSchemaRegistry.TEXT_DISPLAY_BACKGROUND_COLOR;
+    private static final int IDX_TEXT_OPACITY = com.aether.packet.MetadataSchemaRegistry.TEXT_DISPLAY_OPACITY;
+    private static final int IDX_TEXT_STYLE_FLAGS = com.aether.packet.MetadataSchemaRegistry.TEXT_DISPLAY_FLAGS;
 
     private volatile Component staticText = Component.empty();
     private volatile @Nullable Function<Player, Component> textProvider;
@@ -67,6 +67,10 @@ public final class TextHologram extends AetherHologram {
         this.textProvider = provider;
         this.lastSentPerViewer.clear();
         return this;
+    }
+
+    public void invalidateViewerCache() {
+        this.lastSentPerViewer.clear();
     }
 
     /**

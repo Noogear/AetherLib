@@ -32,6 +32,41 @@ public record DatabaseConfig(
         connectionTimeoutMs = connectionTimeoutMs > 0L ? connectionTimeoutMs : 10_000L;
     }
 
+    public static DatabaseConfig from(
+            @Nullable String rawType,
+            @Nullable String file,
+            @Nullable String host,
+            int port,
+            @Nullable String database,
+            @Nullable String username,
+            @Nullable String password,
+            @Nullable String tablePrefix,
+            boolean useSsl,
+            boolean allowPublicKeyRetrieval,
+            int maxPoolSize,
+            String defaultPrefix
+    ) {
+        String norm = rawType == null ? "SQLITE" : rawType.trim().toUpperCase(java.util.Locale.ROOT);
+        DatabaseType resolvedType = switch (norm) {
+            case "MYSQL" -> DatabaseType.MYSQL;
+            case "MARIADB" -> DatabaseType.MARIADB;
+            case "POSTGRESQL", "POSTGRES" -> DatabaseType.POSTGRESQL;
+            default -> DatabaseType.SQLITE;
+        };
+        String effectivePrefix = (tablePrefix == null || tablePrefix.isBlank()) ? defaultPrefix : tablePrefix;
+        String extraParams = switch (resolvedType) {
+            case SQLITE -> null;
+            case POSTGRESQL -> useSsl ? "ssl=true&reWriteBatchedInserts=true" : "reWriteBatchedInserts=true";
+            case MYSQL, MARIADB -> "useSSL=" + useSsl
+                    + "&allowPublicKeyRetrieval=" + allowPublicKeyRetrieval
+                    + "&rewriteBatchedStatements=true&characterEncoding=utf8";
+        };
+        return new DatabaseConfig(
+                resolvedType, file, host, port, database, username, password,
+                effectivePrefix, maxPoolSize, 10_000L, extraParams
+        );
+    }
+
     public static DatabaseConfig sqlite(String file, String tablePrefix) {
         return new DatabaseConfig(
                 DatabaseType.SQLITE, file, "127.0.0.1", 0, "sqlite", "", "", tablePrefix, 1, 10_000L, null

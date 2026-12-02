@@ -11,6 +11,7 @@ include(
     "aether-runtime",
     "aether-database",
     "aether-command",
+    "aether-item",
     "aether-gui",
     "aether-hook",
     "aether-packet",

@@ -73,4 +73,17 @@ class PaperCodecsTest {
         assertTrue(written.contains("model-key: aether:barrel"));
         assertTrue(written.contains("accent-color: '#ffffff'") || written.contains("accent-color: '#FFFFFF'"));
     }
+
+    @Test
+    void decodesArgbColorsAndLenientEnums() {
+        assertEquals(0, PaperCodecs.decodeArgbColor("transparent", 1));
+        assertEquals(0, PaperCodecs.decodeArgbColor("none", 1));
+        assertEquals(PaperCodecs.DEFAULT_BACKGROUND_COLOR, PaperCodecs.decodeArgbColor("default", 1));
+        assertEquals(0x80112233, PaperCodecs.decodeArgbColor("#80112233", 1));
+        assertEquals(0xFF112233, PaperCodecs.decodeArgbColor("#112233", 1));
+        assertEquals(0x40000000, PaperCodecs.decodeArgbColor("1073741824", 1));
+        assertEquals(0xFF0A141E, PaperCodecs.decodeArgbColor("10,20,30", 1));
+        assertEquals(0x800A141E, PaperCodecs.decodeArgbColor("128,10,20,30", 1));
+        assertEquals(99, PaperCodecs.decodeArgbColor("invalid", 99));
+    }
 }

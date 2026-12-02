@@ -164,6 +164,43 @@ public final class HologramManager {
         }
     }
 
+    public int refreshAllDynamic() {
+        int updated = 0;
+        for (AetherHologram holo : byId.values()) {
+            if (holo instanceof TextHologram text && text.isPerViewerDynamic()) {
+                updated += text.refreshDynamic(dispatcher);
+            }
+        }
+        return updated;
+    }
+
+    public void move(AetherHologram hologram, String newWorld, double x, double y, double z) {
+        ChunkKey oldKey = hologram.chunkKey();
+        hologram.teleport(newWorld, x, y, z, dispatcher);
+        ChunkKey newKey = hologram.chunkKey();
+        if (!oldKey.equals(newKey)) {
+            CopyOnWriteArrayList<AetherHologram> oldBucket = byChunk.get(oldKey);
+            if (oldBucket != null) {
+                oldBucket.remove(hologram);
+                if (oldBucket.isEmpty()) {
+                    byChunk.remove(oldKey, oldBucket);
+                }
+            }
+            byChunk.computeIfAbsent(newKey, ignored -> new CopyOnWriteArrayList<>()).add(hologram);
+        }
+    }
+
+    public void unregisterByPrefix(String prefix) {
+        if (prefix == null || prefix.isEmpty()) {
+            return;
+        }
+        for (String id : new java.util.ArrayList<>(byId.keySet())) {
+            if (id.startsWith(prefix)) {
+                unregister(id);
+            }
+        }
+    }
+
     public void clear() {
         for (AetherHologram holo : byId.values()) {
             holo.destroy(dispatcher);

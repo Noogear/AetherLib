@@ -19,7 +19,8 @@ import java.util.function.Consumer;
 
 /**
  * Paper 1.21.8+ native {@link Dialog} implementation of {@link DialogAdapter}.
- * Loaded reflectively via {@link GuiPrompts#loadPaperDialogAdapter()} only when {@code Dialog} exists at runtime.
+ * Compiled in the isolated {@code dialog1218} source set against Paper 1.21.8 so the rest of
+ * {@code aether-gui} remains strictly compile-checked against Paper 1.21.4.
  */
 public final class PaperDialogBackend implements DialogAdapter {
 

@@ -32,6 +32,14 @@ public final class AetherScheduler implements AutoCloseable {
         entity.getScheduler().run(plugin, ignored -> task.run(), retired);
     }
 
+    public void runHereOrForEntity(Entity entity, Runnable task, @Nullable Runnable retired) {
+        if (Bukkit.isOwnedByCurrentRegion(entity)) {
+            task.run();
+        } else {
+            runForEntity(entity, task, retired);
+        }
+    }
+
     public @Nullable ScheduledTask runForEntityLater(
             Entity entity,
             Runnable task,
@@ -66,12 +74,47 @@ public final class AetherScheduler implements AutoCloseable {
         Bukkit.getRegionScheduler().execute(plugin, location, task);
     }
 
+    public void runHereOrAtLocation(Location location, Runnable task) {
+        if (Bukkit.isOwnedByCurrentRegion(location)) {
+            task.run();
+        } else {
+            runAtLocation(location, task);
+        }
+    }
+
     public void runAtChunk(World world, int chunkX, int chunkZ, Runnable task) {
         Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ, task);
     }
 
+    public void runHereOrAtChunk(World world, int chunkX, int chunkZ, Runnable task) {
+        if (Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ)) {
+            task.run();
+        } else {
+            runAtChunk(world, chunkX, chunkZ, task);
+        }
+    }
+
     public ScheduledTask runAtLocationLater(Location location, Runnable task, long delayTicks) {
         return Bukkit.getRegionScheduler().runDelayed(plugin, location, ignored -> task.run(), Math.max(1L, delayTicks));
+    }
+
+    public ScheduledTask runAtChunkLater(World world, int chunkX, int chunkZ, Runnable task, long delayTicks) {
+        return Bukkit.getRegionScheduler().runDelayed(plugin, world, chunkX, chunkZ, ignored -> task.run(), Math.max(1L, delayTicks));
+    }
+
+    public ScheduledTask runAtLocationTimer(
+            Location location,
+            Consumer<ScheduledTask> task,
+            long delayTicks,
+            long periodTicks
+    ) {
+        return Bukkit.getRegionScheduler().runAtFixedRate(
+                plugin,
+                location,
+                task,
+                Math.max(1L, delayTicks),
+                Math.max(1L, periodTicks)
+        );
     }
 
     public ScheduledTask runGlobal(Runnable task) {

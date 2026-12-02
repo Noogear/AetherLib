@@ -1,7 +1,7 @@
 package com.aether.hologram;
 
 /**
- * Immutable display styling and client-side interpolation parameters for 1.19.4+ Display holograms.
+ * Immutable display styling and client-side interpolation parameters for MC 1.21.4+ Display holograms.
  *
  * <p>Billboard ordinals: {@code 0 = FIXED, 1 = VERTICAL, 2 = HORIZONTAL, 3 = CENTER}.
  * Text alignment ordinals: {@code 0 = CENTER, 1 = LEFT, 2 = RIGHT}.

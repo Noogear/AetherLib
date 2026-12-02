@@ -81,6 +81,12 @@ public interface MenuCondition {
     }
 
     private static MenuCondition parseAtom(String atom, Map<String, BiPredicate<Player, String>> custom) {
+        int inIdx = findTopLevelOp(atom, " in ");
+        if (inIdx > 0) {
+            String left = atom.substring(0, inIdx).trim();
+            String right = atom.substring(inIdx + 4).trim();
+            return compileIn(left, right);
+        }
         for (String op : new String[]{">=", "<=", "==", "!=", ">", "<"}) {
             int idx = findTopLevelOp(atom, op);
             if (idx > 0) {
@@ -112,6 +118,28 @@ public interface MenuCondition {
         };
     }
 
+    private static MenuCondition compileIn(String leftExpr, String rightExpr) {
+        String leftKey = extractBraceKey(leftExpr);
+        String leftLit = stripQuotes(leftExpr);
+        String[] rawTokens = rightExpr.split(",");
+        List<String> allowed = new ArrayList<>(rawTokens.length);
+        for (String token : rawTokens) {
+            String cleaned = stripQuotes(token.trim()).toLowerCase(Locale.ROOT);
+            if (!cleaned.isEmpty()) {
+                allowed.add(cleaned);
+            }
+        }
+        return (player, session) -> {
+            String lVal = (leftKey != null ? resolveSessionValue(session, player, leftKey) : leftLit).toLowerCase(Locale.ROOT);
+            for (int i = 0, n = allowed.size(); i < n; i++) {
+                if (allowed.get(i).equals(lVal)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+    }
+
     private static MenuCondition compileComparison(String leftExpr, String op, String rightExpr) {
         String leftKey = extractBraceKey(leftExpr);
         String rightKey = extractBraceKey(rightExpr);
@@ -121,8 +149,8 @@ public interface MenuCondition {
         Double rightNum = rightKey == null ? tryParseDouble(rightLit) : null;
 
         return (player, session) -> {
-            String lVal = leftKey != null ? resolveSessionValue(session, leftKey) : leftLit;
-            String rVal = rightKey != null ? resolveSessionValue(session, rightKey) : rightLit;
+            String lVal = leftKey != null ? resolveSessionValue(session, player, leftKey) : leftLit;
+            String rVal = rightKey != null ? resolveSessionValue(session, player, rightKey) : rightLit;
             if (op.equals("==")) return lVal.equalsIgnoreCase(rVal);
             if (op.equals("!=")) return !lVal.equalsIgnoreCase(rVal);
             Double ln = leftKey != null ? tryParseDouble(lVal) : leftNum;
@@ -138,12 +166,8 @@ public interface MenuCondition {
         };
     }
 
-    private static String resolveSessionValue(MenuSession session, String key) {
-        if ("context".equalsIgnoreCase(key)) {
-            return session.contextTag() != null ? session.contextTag() : "";
-        }
-        Object attr = session.attributes().get(key);
-        return attr != null ? String.valueOf(attr) : "";
+    private static String resolveSessionValue(MenuSession session, @Nullable Player player, String key) {
+        return session.resolveConditionValue(key, player);
     }
 
     private static @Nullable String extractBraceKey(String expr) {

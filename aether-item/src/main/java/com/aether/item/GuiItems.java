@@ -1,8 +1,9 @@
-package com.aether.gui.item;
+package com.aether.item;
 
-import com.aether.config.paper.MessageBundle;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
@@ -10,58 +11,91 @@ import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
+import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
-import net.momirealms.sparrow.ui.item.Item;
-import net.momirealms.sparrow.ui.item.ItemBuilder;
-import net.momirealms.sparrow.ui.item.click.ItemClick;
-import net.momirealms.sparrow.ui.state.Signal;
+import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ArmorMeta;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.LeatherArmorMeta;
 import org.bukkit.inventory.meta.MapMeta;
 import org.bukkit.inventory.meta.PotionMeta;
-import org.bukkit.inventory.meta.ArmorMeta;
 import org.bukkit.inventory.meta.SkullMeta;
-import org.bukkit.inventory.meta.trim.ArmorTrim;
 import org.bukkit.inventory.meta.components.CustomModelDataComponent;
+import org.bukkit.inventory.meta.trim.ArmorTrim;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import io.papermc.paper.registry.RegistryAccess;
-import io.papermc.paper.registry.RegistryKey;
-import org.bukkit.enchantments.Enchantment;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Consumer;
-import java.util.function.Function;
 
 /**
- * Adventure-friendly {@link ItemStack} builder utilities for YAML-driven Paper 1.21.4+ GUIs,
- * with parsed {@link Sound} caching to avoid per-click string parsing.
+ * Sparrow-free Adventure-friendly {@link ItemStack} builder utilities for YAML-driven Paper 1.21.4+
+ * items and GUIs, with parsed {@link Sound} caching and placeholder normalization.
  */
 public final class GuiItems {
 
     private static final MiniMessage MM = MiniMessage.miniMessage();
+    private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
     private static final ConcurrentHashMap<String, Sound> SOUND_CACHE = new ConcurrentHashMap<>();
 
     private GuiItems() {
     }
 
-    public static Component mm(String miniMessage, TagResolver... resolvers) {
+    public static String normalizeTagKey(String key) {
+        return key.trim().toLowerCase(Locale.ROOT).replace('.', '_');
+    }
+
+    public static String normalizePlaceholders(String input) {
+        if (input == null || input.indexOf('{') < 0) {
+            return input;
+        }
+        int len = input.length();
+        StringBuilder sb = new StringBuilder(len);
+        int i = 0;
+        while (i < len) {
+            if (input.charAt(i) == '{') {
+                int start = i + 1;
+                int end = start;
+                while (end < len && isPlaceholderChar(input.charAt(end))) {
+                    end++;
+                }
+                if (end > start && end < len && input.charAt(end) == '}') {
+                    sb.append('<').append(normalizeTagKey(input.substring(start, end))).append('>');
+                    i = end + 1;
+                    continue;
+                }
+            }
+            sb.append(input.charAt(i));
+            i++;
+        }
+        return sb.toString();
+    }
+
+    private static boolean isPlaceholderChar(char c) {
+        return (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9')
+                || c == '_'
+                || c == '-'
+                || c == '.';
+    }
+
+    public static Component mm(@Nullable String miniMessage, TagResolver... resolvers) {
         if (miniMessage == null || miniMessage.isEmpty()) {
             return Component.empty();
         }
-        String normalized = MessageBundle.normalizePlaceholders(miniMessage);
+        String normalized = normalizePlaceholders(miniMessage);
         Component parsed = (resolvers == null || resolvers.length == 0)
                 ? MM.deserialize(normalized)
                 : MM.deserialize(normalized, TagResolver.resolver(resolvers));
@@ -70,6 +104,117 @@ public final class GuiItems {
 
     public static Component plain(String text, NamedTextColor color) {
         return Component.text(text, color).decoration(TextDecoration.ITALIC, false);
+    }
+
+    /**
+     * Resolves an Adventure display name for an arbitrary {@link ItemStack}: prefers its custom
+     * display name and falls back to its translatable vanilla key.
+     */
+    public static Component resolveItemName(@Nullable ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return Component.empty();
+        }
+        ItemMeta meta = stack.getItemMeta();
+        if (meta != null && meta.hasDisplayName()) {
+            Component custom = meta.displayName();
+            if (custom != null) {
+                return custom;
+            }
+        }
+        return Component.translatable(stack.translationKey());
+    }
+
+    /**
+     * Overlays MiniMessage display name and lore onto a clone of an existing {@link ItemStack}
+     * while preserving all of its NBT/data components, model, enchantments, and trims.
+     */
+    public static ItemStack applyDisplayOverlay(
+            ItemStack base,
+            @Nullable String nameTemplate,
+            @Nullable List<String> loreTemplates,
+            TagResolver... resolvers
+    ) {
+        return applyDisplayOverlay(base, nameTemplate, loreTemplates, false, false, false, resolvers);
+    }
+
+    public static ItemStack applyDisplayOverlay(
+            ItemStack base,
+            @Nullable String nameTemplate,
+            @Nullable List<String> loreTemplates,
+            boolean appendLore,
+            boolean glow,
+            boolean hideTooltip,
+            TagResolver... resolvers
+    ) {
+        ItemStack copy = base.clone();
+        copy.editMeta(meta -> {
+            if (nameTemplate != null) {
+                meta.displayName(mm(nameTemplate, resolvers));
+            }
+            if (loreTemplates != null && !loreTemplates.isEmpty()) {
+                List<Component> rendered = new ArrayList<>();
+                if (appendLore && meta.hasLore() && meta.lore() != null) {
+                    rendered.addAll(meta.lore());
+                }
+                for (String line : loreTemplates) {
+                    if (line != null) {
+                        rendered.add(mm(line, resolvers));
+                    }
+                }
+                meta.lore(rendered);
+            }
+            if (glow) {
+                meta.setEnchantmentGlintOverride(true);
+            }
+            if (hideTooltip) {
+                meta.setHideTooltip(true);
+            }
+        });
+        return copy;
+    }
+
+    public static boolean isDisplayStatic(@Nullable GuiItemSpec spec) {
+        if (spec == null) {
+            return true;
+        }
+        if (containsDynamicToken(spec.material())) {
+            return false;
+        }
+        if (isDynamicHead(spec.head())) {
+            return false;
+        }
+        if (containsDynamicToken(spec.name())) {
+            return false;
+        }
+        for (String line : spec.lore()) {
+            if (containsDynamicToken(line)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static boolean isDynamicHead(@Nullable String head) {
+        if (head == null || head.isBlank()) {
+            return false;
+        }
+        String lower = head.trim().toLowerCase(Locale.ROOT);
+        return lower.equals("mirror") || lower.equals("owner") || lower.equals("viewer")
+                || lower.contains("{") || lower.contains("<") || lower.contains("%");
+    }
+
+    public static boolean containsDynamicToken(@Nullable String text) {
+        if (text == null || text.isEmpty()) {
+            return false;
+        }
+        if (text.indexOf('{') >= 0) {
+            return true;
+        }
+        if (text.contains("<lang:") || text.contains("<LANG:")) {
+            return true;
+        }
+        int pct = text.indexOf('%');
+        return pct >= 0 && text.indexOf('%', pct + 1) > pct;
     }
 
     public static ItemStack filler(Material material) {
@@ -211,29 +356,14 @@ public final class GuiItems {
             }
         }
         if (meta instanceof SkullMeta skull) {
-            applySkull(skull, spec != null ? spec.head() : null, skullOwner);
+            applySkull(skull, spec != null ? spec.head() : null, skullOwner, resolvers);
         }
         if (spec != null && !spec.enchantments().isEmpty() && Bukkit.getServer() != null) {
-            var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.ENCHANTMENT);
-            for (Map.Entry<String, Integer> entry : spec.enchantments().entrySet()) {
-                NamespacedKey ns = NamespacedKey.fromString(entry.getKey().trim().toLowerCase(Locale.ROOT));
-                Enchantment ench = (ns != null && registry != null) ? registry.get(ns) : null;
-                if (ench != null) {
-                    meta.addEnchant(ench, entry.getValue(), true);
-                }
-            }
+            applyEnchantments(meta, spec.enchantments());
         }
         if (spec != null && spec.trimMaterial() != null && spec.trimPattern() != null
                 && meta instanceof ArmorMeta armorMeta && Bukkit.getServer() != null) {
-            NamespacedKey matKey = NamespacedKey.fromString(spec.trimMaterial().trim().toLowerCase(Locale.ROOT));
-            NamespacedKey patKey = NamespacedKey.fromString(spec.trimPattern().trim().toLowerCase(Locale.ROOT));
-            var matReg = RegistryAccess.registryAccess().getRegistry(RegistryKey.TRIM_MATERIAL);
-            var patReg = RegistryAccess.registryAccess().getRegistry(RegistryKey.TRIM_PATTERN);
-            var trimMat = (matKey != null && matReg != null) ? matReg.get(matKey) : null;
-            var trimPat = (patKey != null && patReg != null) ? patReg.get(patKey) : null;
-            if (trimMat != null && trimPat != null) {
-                armorMeta.setTrim(new ArmorTrim(trimMat, trimPat));
-            }
+            applyArmorTrim(armorMeta, spec.trimMaterial(), spec.trimPattern());
         }
         if (spec != null && !spec.itemFlags().isEmpty()) {
             for (String flagName : spec.itemFlags()) {
@@ -248,29 +378,36 @@ public final class GuiItems {
         return stack;
     }
 
-    public static <T> ItemBuilder reactiveButton(
-            Player viewer,
-            @Nullable GuiItemSpec spec,
-            Material fallbackMaterial,
-            Signal<T> signal,
-            Function<T, TagResolver[]> resolverFn,
-            @Nullable Consumer<ItemClick> onClick
-    ) {
-        ItemBuilder builder = Item.builder()
-                .dependsOn(signal)
-                .setItemProvider(ctx -> fromSpec(
-                        spec,
-                        fallbackMaterial,
-                        null,
-                        List.of(),
-                        false,
-                        viewer,
-                        resolverFn.apply(signal.get())
-                ));
-        if (onClick != null) {
-            builder.addClickHandler(onClick);
+    static void applyEnchantments(ItemMeta meta, Map<String, Integer> enchantments) {
+        if (enchantments == null || enchantments.isEmpty() || Bukkit.getServer() == null) {
+            return;
         }
-        return builder;
+        var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.ENCHANTMENT);
+        if (registry == null) {
+            return;
+        }
+        for (Map.Entry<String, Integer> entry : enchantments.entrySet()) {
+            NamespacedKey ns = NamespacedKey.fromString(entry.getKey().trim().toLowerCase(Locale.ROOT));
+            Enchantment ench = ns != null ? registry.get(ns) : null;
+            if (ench != null) {
+                meta.addEnchant(ench, entry.getValue(), true);
+            }
+        }
+    }
+
+    static void applyArmorTrim(ArmorMeta armorMeta, @Nullable String trimMaterial, @Nullable String trimPattern) {
+        if (trimMaterial == null || trimPattern == null || Bukkit.getServer() == null) {
+            return;
+        }
+        NamespacedKey matKey = NamespacedKey.fromString(trimMaterial.trim().toLowerCase(Locale.ROOT));
+        NamespacedKey patKey = NamespacedKey.fromString(trimPattern.trim().toLowerCase(Locale.ROOT));
+        var matReg = RegistryAccess.registryAccess().getRegistry(RegistryKey.TRIM_MATERIAL);
+        var patReg = RegistryAccess.registryAccess().getRegistry(RegistryKey.TRIM_PATTERN);
+        var trimMat = (matKey != null && matReg != null) ? matReg.get(matKey) : null;
+        var trimPat = (patKey != null && patReg != null) ? patReg.get(patKey) : null;
+        if (trimMat != null && trimPat != null) {
+            armorMeta.setTrim(new ArmorTrim(trimMat, trimPat));
+        }
     }
 
     public static void playClickSound(@Nullable Player player, @Nullable GuiItemSpec spec) {
@@ -292,23 +429,40 @@ public final class GuiItems {
 
     public static @Nullable Sound parseSound(String trimmed) {
         try {
-            String[] parts = trimmed.split(":");
             String keyStr;
             float volume = 0.8f;
             float pitch = 1.0f;
-            if (parts.length >= 2 && isFloat(parts[parts.length - 1])) {
-                if (parts.length >= 3 && isFloat(parts[parts.length - 2])) {
-                    pitch = Float.parseFloat(parts[parts.length - 1]);
-                    volume = Float.parseFloat(parts[parts.length - 2]);
-                    keyStr = joinUntil(parts, parts.length - 2);
-                } else {
-                    volume = Float.parseFloat(parts[parts.length - 1]);
-                    keyStr = joinUntil(parts, parts.length - 1);
+            if (trimmed.indexOf(';') >= 0) {
+                String[] parts = trimmed.split(";");
+                keyStr = parts[0].trim();
+                if (parts.length >= 2 && isFloat(parts[1].trim())) {
+                    volume = Float.parseFloat(parts[1].trim());
+                }
+                if (parts.length >= 3 && isFloat(parts[2].trim())) {
+                    pitch = Float.parseFloat(parts[2].trim());
                 }
             } else {
-                keyStr = trimmed;
+                String[] parts = trimmed.split(":");
+                if (parts.length >= 2 && isFloat(parts[parts.length - 1])) {
+                    if (parts.length >= 3 && isFloat(parts[parts.length - 2])) {
+                        pitch = Float.parseFloat(parts[parts.length - 1]);
+                        volume = Float.parseFloat(parts[parts.length - 2]);
+                        keyStr = joinUntil(parts, parts.length - 2);
+                    } else {
+                        volume = Float.parseFloat(parts[parts.length - 1]);
+                        keyStr = joinUntil(parts, parts.length - 1);
+                    }
+                } else {
+                    keyStr = trimmed;
+                }
             }
-            String normalized = keyStr.toLowerCase(Locale.ROOT).replace('_', '.');
+            if (keyStr.isEmpty()) {
+                return null;
+            }
+            String normalized = keyStr.trim().toLowerCase(Locale.ROOT);
+            if (!normalized.contains(":") && !normalized.contains(".")) {
+                normalized = normalized.replace('_', '.');
+            }
             Key key = normalized.contains(":") ? Key.key(normalized) : Key.key("minecraft", normalized);
             return Sound.sound(key, Sound.Source.MASTER, volume, pitch);
         } catch (Throwable ignored) {
@@ -325,8 +479,7 @@ public final class GuiItems {
             return Material.PLAYER_HEAD;
         }
         if ((candidate.indexOf('{') >= 0 || candidate.indexOf('<') >= 0) && resolvers != null && resolvers.length > 0) {
-            String resolved = net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText()
-                    .serialize(mm(candidate, resolvers)).trim();
+            String resolved = PLAIN.serialize(mm(candidate, resolvers)).trim();
             if (resolved.isEmpty() || resolved.indexOf('{') >= 0 || resolved.indexOf('<') >= 0) {
                 return fallback;
             }
@@ -338,28 +491,51 @@ public final class GuiItems {
         return matched != null ? matched : fallback;
     }
 
-    private static void applySkull(SkullMeta skull, @Nullable String headSpec, @Nullable OfflinePlayer fallbackOwner) {
+    static void applySkull(SkullMeta skull, @Nullable String headSpec, @Nullable OfflinePlayer fallbackOwner, TagResolver... resolvers) {
         if (headSpec != null && !headSpec.isBlank()) {
             String trimmed = headSpec.trim();
-            if (trimmed.startsWith("base64:")) {
-                applyBase64Texture(skull, trimmed.substring("base64:".length()).trim());
-                return;
+            if ((trimmed.indexOf('{') >= 0 || trimmed.indexOf('<') >= 0) && resolvers != null && resolvers.length > 0) {
+                String resolved = PLAIN.serialize(mm(trimmed, resolvers)).trim();
+                if (!resolved.isEmpty() && resolved.indexOf('{') < 0 && resolved.indexOf('<') < 0) {
+                    trimmed = resolved;
+                } else {
+                    trimmed = "";
+                }
             }
-            if (trimmed.startsWith("player:")) {
-                String playerName = trimmed.substring("player:".length()).trim();
-                if (!playerName.isEmpty() && Bukkit.getServer() != null) {
-                    skull.setPlayerProfile(Bukkit.createProfile(playerName));
+            if (!trimmed.isEmpty()) {
+                if (trimmed.startsWith("head:")) {
+                    trimmed = trimmed.substring("head:".length()).trim();
+                }
+                if (trimmed.startsWith("base64:")) {
+                    applyBase64Texture(skull, trimmed.substring("base64:".length()).trim());
+                    return;
+                }
+                if (trimmed.startsWith("player:")) {
+                    String playerName = trimmed.substring("player:".length()).trim();
+                    if (!playerName.isEmpty() && Bukkit.getServer() != null) {
+                        skull.setPlayerProfile(Bukkit.createProfile(playerName));
+                        return;
+                    }
+                }
+                if (trimmed.length() > 32 && !trimmed.contains(" ")) {
+                    applyBase64Texture(skull, trimmed);
+                    return;
+                }
+                if (!trimmed.equalsIgnoreCase("mirror") && !trimmed.equalsIgnoreCase("owner")
+                        && !trimmed.equalsIgnoreCase("viewer") && trimmed.length() <= 16
+                        && Bukkit.getServer() != null) {
+                    skull.setPlayerProfile(Bukkit.createProfile(trimmed));
                     return;
                 }
             }
-            if (trimmed.length() > 32) {
-                applyBase64Texture(skull, trimmed);
-                return;
-            }
         }
         if (fallbackOwner != null) {
-            skull.setOwningPlayer(fallbackOwner);
+            applyOwnerProfile(skull, fallbackOwner);
         }
+    }
+
+    static void applyOwnerProfile(SkullMeta skull, OfflinePlayer owner) {
+        skull.setPlayerProfile(owner.getPlayerProfile());
     }
 
     private static void applyBase64Texture(SkullMeta skull, String base64) {
@@ -416,5 +592,4 @@ public final class GuiItems {
         }
         return sb.toString();
     }
-
 }

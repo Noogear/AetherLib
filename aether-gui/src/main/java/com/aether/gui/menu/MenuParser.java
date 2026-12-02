@@ -2,7 +2,8 @@ package com.aether.gui.menu;
 
 import com.aether.config.node.ConfigNode;
 import com.aether.config.view.ConfigSection;
-import com.aether.gui.item.GuiItemSpec;
+import com.aether.item.GuiItemSpec;
+import com.aether.item.ItemCodecs;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -93,46 +94,21 @@ public final class MenuParser {
 
         Map<String, List<String>> actions = parseActions(sec);
         String permission = blankToNull(sec.getString("permission", null));
-        Set<String> visibleJobs = new LinkedHashSet<>();
-        for (String job : sec.getStringList("visible-jobs")) {
-            if (job != null && !job.isBlank()) {
-                visibleJobs.add(job.trim().toLowerCase(Locale.ROOT));
-            }
-        }
-        return new MenuIconSpec(symbol, condition, display, updateTicks, refreshOnClick, throttleMs, subIcons, actions, permission, visibleJobs);
+        String source = blankToNull(sec.getString("source", null));
+        String emptyIconRaw = blankToNull(sec.getString("empty-icon", null));
+        Character emptyIcon = (emptyIconRaw != null && !emptyIconRaw.isEmpty()) ? emptyIconRaw.charAt(0) : null;
+        String loreMode = blankToNull(sec.getString("lore-mode", null));
+        boolean appendLore = "append".equalsIgnoreCase(loreMode);
+        String slotType = blankToNull(sec.getString("slot-type", null));
+        String inventoryId = blankToNull(sec.getString("inventory", null));
+        return new MenuIconSpec(
+                symbol, condition, display, updateTicks, refreshOnClick, throttleMs,
+                subIcons, actions, permission, source, emptyIcon, appendLore, slotType, inventoryId
+        );
     }
 
     public static GuiItemSpec parseDisplay(ConfigSection sec) {
-        String material = blankToNull(sec.getString("material", null));
-        int amount = sec.getInt("amount", 1);
-        String name = sec.has("name") ? sec.getString("name", null) : null;
-        List<String> lore = sec.has("lore") ? sec.getStringList("lore") : List.of();
-        boolean glow = sec.getBoolean("glow", false);
-        boolean hideTooltip = sec.getBoolean("hide-tooltip", false);
-        String itemModel = blankToNull(sec.getString("item-model", null));
-        Integer cmd = sec.has("custom-model-data") ? sec.getInt("custom-model-data", 0) : null;
-        String head = null;
-        if (material != null && material.toLowerCase(Locale.ROOT).startsWith("head:")) {
-            head = blankToNull(material.substring("head:".length()));
-            material = "PLAYER_HEAD";
-        }
-        String color = blankToNull(sec.getString("color", null));
-        List<String> flags = sec.has("flags") ? sec.getStringList("flags") : List.of();
-        String clickSound = blankToNull(sec.getString("click-sound", null));
-        Map<String, Integer> enchantments = new LinkedHashMap<>();
-        if (sec.has("enchantments")) {
-            ConfigSection enchSec = sec.section("enchantments");
-            for (String key : enchSec.keys()) {
-                if (key != null && !key.isBlank()) {
-                    enchantments.put(key.trim().toLowerCase(Locale.ROOT), Math.max(1, enchSec.getInt(key, 1)));
-                }
-            }
-        }
-
-        String trimMaterial = blankToNull(sec.getString("trim-material", null));
-        String trimPattern = blankToNull(sec.getString("trim-pattern", null));
-
-        return new GuiItemSpec(material, amount, name, lore, glow, hideTooltip, itemModel, cmd, head, color, flags, clickSound, enchantments, trimMaterial, trimPattern);
+        return ItemCodecs.parseGuiItemSpec(sec);
     }
 
     private static Map<String, List<String>> parseActions(ConfigSection sec) {

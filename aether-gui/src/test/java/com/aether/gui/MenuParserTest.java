@@ -2,16 +2,26 @@ package com.aether.gui;
 
 import com.aether.config.core.ConfigManager;
 import com.aether.config.diagnostic.ConfigDiagnostics;
+import com.aether.config.paper.MessageBundle;
 import com.aether.config.view.ConfigSection;
 import com.aether.config.yaml.YamlFormat;
+import com.aether.gui.menu.ActionResult;
+import com.aether.gui.menu.ContextKey;
 import com.aether.gui.menu.MenuAction;
 import com.aether.gui.menu.MenuCondition;
+import com.aether.gui.menu.MenuDataSource;
+import com.aether.gui.menu.MenuLocalization;
 import com.aether.gui.menu.MenuParser;
+import com.aether.gui.menu.MenuRegistry;
 import com.aether.gui.menu.MenuSession;
 import com.aether.gui.menu.MenuSpec;
+import com.aether.item.GuiItems;
 import org.junit.jupiter.api.Test;
 
 import java.io.StringReader;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -88,6 +98,41 @@ class MenuParserTest {
 
         MenuCondition c3 = MenuCondition.compile("{level} >= 20 && {coins} >= 100", Map.of());
         assertFalse(c3.test(null, session));
+
+        MenuSession jobSession = new MenuSession("minion", new net.kyori.adventure.text.minimessage.tag.resolver.TagResolver[0], Map.of("job", "miner", "strategy", "custom"));
+        MenuCondition c4 = MenuCondition.compile("{job} in miner,farmer,slayer || {strategy} in fisher", Map.of());
+        assertTrue(c4.test(null, jobSession));
+        MenuCondition c5 = MenuCondition.compile("{job} in fisher,slayer", Map.of());
+        assertFalse(c5.test(null, jobSession));
+    }
+
+    @Test
+    void parsesStandaloneHeadItemFlagsAndNestedTrim() {
+        String yaml = """
+                title: '<aqua>Items'
+                layout:
+                  - '`####A####`'
+                icons:
+                  A:
+                    display:
+                      material: DIAMOND_CHESTPLATE
+                      head: 'player:{player}'
+                      item-flags:
+                        - HIDE_ATTRIBUTES
+                      trim:
+                        material: gold
+                        pattern: coast
+                """;
+        ConfigManager cm = ConfigManager.builder().format(YamlFormat.create()).build();
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        ConfigSection sec = cm.parseSection("items.yml", new StringReader(yaml), diag);
+        MenuSpec spec = MenuParser.parse("items", sec);
+        var disp = spec.iconDisplay('A');
+        assertNotNull(disp);
+        assertEquals("player:{player}", disp.head());
+        assertEquals(java.util.List.of("HIDE_ATTRIBUTES"), disp.itemFlags());
+        assertEquals("gold", disp.trimMaterial());
+        assertEquals("coast", disp.trimPattern());
     }
 
     @Test
@@ -126,5 +171,109 @@ class MenuParserTest {
         assertFalse(opened.get());
         // Verify registered handler lookup matches open:<id> and unregistered custom menus are absent:
         assertDoesNotThrow(() -> MenuAction.compile("open: custom-menu", reg));
+    }
+
+    @Test
+    void parsesDataSourceEmptyIconLoreModeAndVirtualInventory() {
+        String yaml = """
+                title: '<lang:ui.test.title>'
+                layout:
+                  - '`#########`'
+                  - '`#.......#`'
+                  - '`#VVVVVVV#`'
+                icons:
+                  '.':
+                    source: 'pets:unlocked'
+                    empty-icon: 'X'
+                    lore-mode: append
+                    display:
+                      name: '<lang:ui.pets.name>'
+                  X:
+                    display:
+                      material: BARRIER
+                      name: '<lang:ui.pets.empty>'
+                  V:
+                    slot-type: virtual-inventory
+                    inventory: feed-tray
+                """;
+        ConfigManager cm = ConfigManager.builder().format(YamlFormat.create()).build();
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        ConfigSection sec = cm.parseSection("declarative.yml", new StringReader(yaml), diag);
+        MenuSpec spec = MenuParser.parse("declarative", sec);
+
+        assertEquals("pets:unlocked", spec.icon('.').source());
+        assertEquals('X', spec.icon('.').emptyIcon());
+        assertTrue(spec.icon('.').appendLore());
+        assertTrue(spec.icon('.').isDataSource());
+        assertTrue(spec.icon('V').isVirtualInventory());
+        assertEquals("feed-tray", spec.icon('V').inventoryId());
+        assertTrue(GuiItems.containsDynamicToken(spec.primaryTitle()));
+        assertEquals("<pet_name>", GuiItems.normalizePlaceholders("{pet.name}"));
+    }
+
+    @Test
+    void expandsLangTokensAndEvaluatesParentChildContextAndContracts() {
+        MessageBundle bundle = MessageBundle.inMemory(Map.of(
+                "ui.title", "<gold>Hello {pet.name}",
+                "ui.nested", "<lang:ui.title>!"
+        ));
+        assertEquals("<gold>Hello {pet.name}!", MenuLocalization.expand("<lang:ui.nested>", Locale.US, bundle));
+
+        ContextKey<String> PET_ID = ContextKey.of("pet_id", String.class);
+        ContextKey<Integer> SLOT = ContextKey.of("slot", Integer.class);
+
+        MenuSession parent = MenuSession.builder()
+                .contextTag("pets")
+                .var("pet.enabled", true)
+                .attr(SLOT, 2)
+                .build();
+        MenuSession child = parent.child()
+                .attr(PET_ID, "dragon")
+                .var("pet.selected", true)
+                .build();
+
+        assertEquals("dragon", child.require(PET_ID));
+        assertEquals(2, child.require(SLOT));
+        assertTrue(MenuCondition.compile("{pet.enabled} == true && {pet.selected} == true", Map.of()).test(null, child));
+        assertFalse(MenuCondition.compile("{pet.selected} == true", Map.of()).test(null, parent));
+
+        MenuRegistry reg = new MenuRegistry();
+        List<String> captured = new ArrayList<>();
+        reg.registerAction("storage:take", ctx -> {
+            captured.add(ctx.require(PET_ID) + ":" + ctx.arg(0, "1"));
+            return ActionResult.OK;
+        }, PET_ID);
+
+        // Missing ContextKey safely returns SKIPPED without throwing
+        MenuAction takeOne = MenuAction.compile("call: storage:take 1", reg);
+        assertEquals(ActionResult.SKIPPED, takeOne.executeWithResult(null, null, parent, reg));
+        assertTrue(captured.isEmpty());
+
+        // Static validation detects unknown actions, sources, empty-icons, and open targets
+        reg.registerDataSource("pets:unlocked", MenuDataSource.ofList((p, s) -> List.of(), (p, s, i) -> null));
+        String badYaml = """
+                title: 'Bad'
+                layout:
+                  - '`#.#A#B###`'
+                icons:
+                  '.':
+                    source: 'missing:source'
+                    empty-icon: 'Z'
+                    actions:
+                      all:
+                        - 'call: unknown:action 1'
+                  A:
+                    actions:
+                      all:
+                        - 'open: nonexistent'
+                """;
+        ConfigManager cm = ConfigManager.builder().format(YamlFormat.create()).build();
+        ConfigSection badSec = cm.parseSection("bad.yml", new StringReader(badYaml), new ConfigDiagnostics());
+        MenuSpec badSpec = MenuParser.parse("bad", badSec);
+        List<String> warnings = reg.validateMenuSpec(badSpec, java.util.Set.of("bad"));
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("missing:source")));
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("empty-icon 'Z'")));
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("unknown:action")));
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("nonexistent")));
     }
 }

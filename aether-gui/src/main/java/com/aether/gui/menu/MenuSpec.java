@@ -1,6 +1,6 @@
 package com.aether.gui.menu;
 
-import com.aether.gui.item.GuiItemSpec;
+import com.aether.item.GuiItemSpec;
 import org.bukkit.Material;
 import org.jetbrains.annotations.Nullable;
 
@@ -137,7 +137,7 @@ public record MenuSpec(
     ) {
         MenuIconSpec fillerIcon = new MenuIconSpec(
                 '#', null, GuiItemSpec.filler(defaultFiller.name()),
-                0, false, -1L, List.of(), Map.of(), null, java.util.Set.of()
+                0, false, -1L, List.of(), Map.of(), null
         );
         return new MenuSpec(
                 id,

@@ -20,8 +20,8 @@ import java.util.Objects;
  */
 public final class ItemHologram extends AetherHologram {
 
-    private static final int IDX_ITEM_STACK = 23;
-    private static final int IDX_ITEM_TRANSFORM = 24;
+    private static final int IDX_ITEM_STACK = com.aether.packet.MetadataSchemaRegistry.ITEM_DISPLAY_ITEM;
+    private static final int IDX_ITEM_TRANSFORM = com.aether.packet.MetadataSchemaRegistry.ITEM_DISPLAY_TRANSFORM;
 
     private volatile @Nullable ItemStack item;
     private volatile byte transformOrdinal;
@@ -58,6 +58,35 @@ public final class ItemHologram extends AetherHologram {
                 WrapperPlayServerEntityMetadata packet = new WrapperPlayServerEntityMetadata(
                         entityId,
                         List.of(new EntityData<>(IDX_ITEM_STACK, EntityDataTypes.ITEMSTACK, next != null ? next : ItemStack.EMPTY))
+                );
+                dispatcher.broadcastSharedPacket(users, packet);
+            }
+        }
+        return true;
+    }
+
+    public boolean setBukkitItem(@Nullable org.bukkit.inventory.ItemStack bukkitItem, @Nullable PacketDispatcher dispatcher) {
+        ItemStack converted = (bukkitItem == null || bukkitItem.getType().isAir())
+                ? null
+                : io.github.retrooper.packetevents.util.SpigotConversionUtil.fromBukkitItemStack(bukkitItem);
+        return setItem(converted, dispatcher);
+    }
+
+    public byte displayTransform() {
+        return transformOrdinal;
+    }
+
+    public boolean setDisplayTransform(byte newTransformOrdinal, @Nullable PacketDispatcher dispatcher) {
+        if (this.transformOrdinal == newTransformOrdinal) {
+            return false;
+        }
+        this.transformOrdinal = newTransformOrdinal;
+        if (dispatcher != null && !destroyed) {
+            Collection<User> users = resolveActiveViewerUsers();
+            if (!users.isEmpty()) {
+                WrapperPlayServerEntityMetadata packet = new WrapperPlayServerEntityMetadata(
+                        entityId,
+                        List.of(new EntityData<>(IDX_ITEM_TRANSFORM, EntityDataTypes.BYTE, newTransformOrdinal))
                 );
                 dispatcher.broadcastSharedPacket(users, packet);
             }

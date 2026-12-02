@@ -21,6 +21,7 @@ public final class MathParser {
 
     private static final Map<String, Double> NAMED_CONSTANTS = Map.ofEntries(
             entry("pi", Math.PI),
+            entry("tau", Math.PI * 2.0),
             entry("e", Math.E),
             entry("true", 1.0),
             entry("false", 0.0)
@@ -28,24 +29,30 @@ public final class MathParser {
 
     private final String input;
     private final ParseMode mode;
+    private final boolean safeMath;
     private int pos = 0;
     private Token prevToken = null;
 
-    private MathParser(String input, ParseMode mode) {
+    private MathParser(String input, ParseMode mode, boolean safeMath) {
         this.input = input != null ? input : "";
         this.mode = mode;
+        this.safeMath = safeMath;
     }
 
     public static MathNode parse(String expression) {
-        return new MathParser(expression, ParseMode.FULL).parseExpression();
+        return new MathParser(expression, ParseMode.FULL, false).parseExpression();
     }
 
     public static MathNode parse(String expression, ParseMode mode) {
-        return new MathParser(expression, mode).parseExpression();
+        return new MathParser(expression, mode, false).parseExpression();
     }
 
     public static MathNode parseWithIndex(String expression, Map<String, Integer> varIndex) {
-        MathNode root = new MathParser(expression, ParseMode.FULL).parseExpression();
+        return parseWithIndex(expression, varIndex, false);
+    }
+
+    public static MathNode parseWithIndex(String expression, Map<String, Integer> varIndex, boolean safeMath) {
+        MathNode root = new MathParser(expression, ParseMode.FULL, safeMath).parseExpression();
         return bindIndex(root, varIndex, expression);
     }
 
@@ -125,13 +132,13 @@ public final class MathParser {
         return false;
     }
 
-    private static MathNode foldNode(MathNode node) {
+    private static MathNode foldNode(MathNode node, boolean safeMath) {
         return switch (node) {
             case MathNode.LiteralNode lit -> lit;
             case MathNode.VariableNode v -> v;
 
             case MathNode.UnaryNode u -> {
-                MathNode operand = foldNode(u.operand());
+                MathNode operand = foldNode(u.operand(), safeMath);
                 if (!u.isNegation()) yield operand;
                 if (operand instanceof MathNode.LiteralNode(double value))
                     yield new MathNode.LiteralNode(-value);
@@ -145,7 +152,7 @@ public final class MathParser {
                 boolean allLit = true;
                 boolean changed = false;
                 for (int i = 0; i < f.arguments().size(); i++) {
-                    MathNode folded = foldNode(f.arguments().get(i));
+                    MathNode folded = foldNode(f.arguments().get(i), safeMath);
                     newArgs.add(folded);
                     if (!(folded instanceof MathNode.LiteralNode)) allLit = false;
                     if (folded != f.arguments().get(i)) changed = true;
@@ -155,27 +162,38 @@ public final class MathParser {
                     for (int i = 0; i < newArgs.size(); i++) {
                         vals[i] = ((MathNode.LiteralNode) newArgs.get(i)).value();
                     }
-                    yield new MathNode.LiteralNode(f.function().apply(vals));
+                    double foldedVal = (safeMath && f.function() == MathFunction.SQRT)
+                            ? MathFunction.safeSqrt(vals[0])
+                            : f.function().apply(vals);
+                    yield new MathNode.LiteralNode(foldedVal);
                 }
                 yield changed ? new MathNode.FunctionNode(f.function(), newArgs) : f;
             }
 
             case MathNode.BinaryNode b -> {
-                MathNode left = foldNode(b.left());
-                MathNode right = foldNode(b.right());
+                MathNode left = foldNode(b.left(), safeMath);
+                MathNode right = foldNode(b.right(), safeMath);
                 if (left instanceof MathNode.LiteralNode(double lVal)
                         && right instanceof MathNode.LiteralNode(double rVal)) {
-                    yield new MathNode.LiteralNode(b.op().apply(lVal, rVal));
+                    double foldedVal;
+                    if (safeMath && b.op() == Operator.DIVIDE) {
+                        foldedVal = MathFunction.safeDiv(lVal, rVal);
+                    } else if (safeMath && b.op() == Operator.MODULO) {
+                        foldedVal = MathFunction.safeMod(lVal, rVal);
+                    } else {
+                        foldedVal = b.op().apply(lVal, rVal);
+                    }
+                    yield new MathNode.LiteralNode(foldedVal);
                 }
                 MathNode folded = tryFoldIdentity(left, right, b.op());
-                if (folded != null) yield foldNode(folded);
+                if (folded != null) yield foldNode(folded, safeMath);
                 yield (left == b.left() && right == b.right()) ? b : new MathNode.BinaryNode(left, right, b.op());
             }
 
             case MathNode.TernaryNode t -> {
-                MathNode cond = foldNode(t.condition());
-                MathNode trueE = foldNode(t.trueExpr());
-                MathNode falseE = foldNode(t.falseExpr());
+                MathNode cond = foldNode(t.condition(), safeMath);
+                MathNode trueE = foldNode(t.trueExpr(), safeMath);
+                MathNode falseE = foldNode(t.falseExpr(), safeMath);
                 if (cond instanceof MathNode.LiteralNode(double value)) {
                     yield value != 0.0 ? trueE : falseE;
                 }
@@ -188,7 +206,7 @@ public final class MathParser {
                 boolean allLit = true;
                 boolean changed = false;
                 for (int i = 0; i < cf.arguments().size(); i++) {
-                    MathNode folded = foldNode(cf.arguments().get(i));
+                    MathNode folded = foldNode(cf.arguments().get(i), safeMath);
                     newArgs.add(folded);
                     if (!(folded instanceof MathNode.LiteralNode)) allLit = false;
                     if (folded != cf.arguments().get(i)) changed = true;
@@ -251,9 +269,11 @@ public final class MathParser {
     }
 
     private MathNode parseExpression() {
+        prevToken = null;
         MathNode result = parseShuntingYard();
         if (pos < input.length() && input.charAt(pos) == '?') {
             pos++;
+            prevToken = null;
             MathNode trueExpr = parseShuntingYard();
             if (pos >= input.length() || input.charAt(pos) != ':') {
                 throw parseError("Expected ':' in ternary expression");
@@ -262,7 +282,7 @@ public final class MathParser {
             MathNode falseExpr = parseExpression();
             result = new MathNode.TernaryNode(result, trueExpr, falseExpr);
         }
-        return foldNode(result);
+        return foldNode(result, safeMath);
     }
 
     private MathNode parseShuntingYard() {
@@ -374,7 +394,7 @@ public final class MathParser {
                     }
                     String identifier = input.substring(start, pos);
 
-                    Double namedConst = NAMED_CONSTANTS.get(identifier);
+                    Double namedConst = NAMED_CONSTANTS.get(identifier.toLowerCase(Locale.ROOT));
                     if (namedConst != null) {
                         nodes.push(new MathNode.LiteralNode(namedConst));
                         prevToken = new Token(TokenType.NUMBER, namedConst);
@@ -431,7 +451,9 @@ public final class MathParser {
             }
             pos++;
         }
-        if (args.size() != func.getArgCount()) {
+        boolean validArgCount = args.size() == func.getArgCount()
+                || (func == MathFunction.SMOOTHSTEP && args.size() == 1);
+        if (!validArgCount) {
             throw parseError("Function " + func + " expects " + func.getArgCount() + " args, got " + args.size(), funcPos);
         }
         return new MathNode.FunctionNode(func, args);

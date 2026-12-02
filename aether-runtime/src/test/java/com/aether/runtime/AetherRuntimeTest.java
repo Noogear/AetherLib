@@ -95,4 +95,58 @@ class AetherRuntimeTest {
         org.junit.jupiter.api.Assertions.assertEquals(2, com.aether.runtime.loop.ShardedEventLoopGroup.resolveWorkerCount(0, 4));
         org.junit.jupiter.api.Assertions.assertEquals(4, com.aether.runtime.loop.ShardedEventLoopGroup.resolveWorkerCount(0, 16));
     }
+
+    @Test
+    void shardedEventLoopStickyAffinityDelayedMillisAndUnregisterCallback() throws Exception {
+        try (ShardedEventLoopGroup group = new ShardedEventLoopGroup("Sticky", 2, null, Throwable::printStackTrace)) {
+            group.startAll();
+            UUID owner = UUID.randomUUID();
+            ShardedEventLoop shard = group.assignShard(owner);
+            assertSame(shard, group.shardFor(owner));
+            assertSame(shard, group.assignShard(owner));
+            assertEquals(1, shard.assignedLoad());
+
+            CountDownLatch timerLatch = new CountDownLatch(1);
+            CountDownLatch cancelledLatch = new CountDownLatch(1);
+            TickWheel.TimerHandle cancelled = shard.scheduleDelayedMillis(cancelledLatch::countDown, 100L);
+            cancelled.cancel();
+            shard.scheduleDelayedMillis(timerLatch::countDown, 50L);
+            assertTrue(timerLatch.await(2, TimeUnit.SECONDS));
+            assertEquals(1, cancelledLatch.getCount());
+
+            CountDownLatch unregLatch = new CountDownLatch(1);
+            UUID tickId = UUID.randomUUID();
+            shard.registerTickable(tickId, () -> {});
+            shard.unregisterTickable(tickId, unregLatch::countDown);
+            assertTrue(unregLatch.await(2, TimeUnit.SECONDS));
+
+            assertEquals(group.shardCount(), group.shardStats().size());
+            group.releaseShard(owner);
+            assertEquals(0, shard.assignedLoad());
+        }
+    }
+
+    @Test
+    void onlineOwnerRegistryAndMinecraftVersionComparison() {
+        OnlineOwnerRegistry registry = new OnlineOwnerRegistry();
+        UUID id = UUID.randomUUID();
+        assertFalse(registry.isOnline(id));
+        registry.markOnline(id);
+        assertTrue(registry.isOnline(id));
+        assertEquals(1, registry.onlineCount());
+        registry.markOffline(id);
+        assertFalse(registry.isOnline(id));
+
+        var v1214 = PaperRuntime.MinecraftVersion.parse("1.21.4");
+        var v1218 = PaperRuntime.MinecraftVersion.parse("1.21.8-R0.1-SNAPSHOT");
+        var v12111 = PaperRuntime.MinecraftVersion.parse("1.21.11");
+        var v261 = PaperRuntime.MinecraftVersion.parse("26.1");
+        var v263 = PaperRuntime.MinecraftVersion.parse("26.3.0");
+        assertTrue(v1218.compareTo(v1214) > 0);
+        assertTrue(v12111.compareTo(v1218) > 0);
+        assertTrue(v261.compareTo(v12111) > 0);
+        assertTrue(v263.isAtLeast(26, 1, 0));
+        assertTrue(v261.isAtLeast(1, 21, 9));
+        assertFalse(v1214.isAtLeast(1, 21, 8));
+    }
 }

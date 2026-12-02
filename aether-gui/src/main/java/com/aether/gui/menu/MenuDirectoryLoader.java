@@ -4,6 +4,7 @@ import com.aether.config.core.ConfigManager;
 import com.aether.config.core.ResourceProvider;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.view.ConfigSection;
+import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -17,6 +18,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.stream.Stream;
 
@@ -74,6 +76,7 @@ public final class MenuDirectoryLoader {
             return new LoadReport(0, loaded, errors);
         }
 
+        Map<String, CompiledMenu> previousMenus = registry.menusSnapshot();
         registry.clearMenus();
         List<Path> files;
         try (Stream<Path> stream = Files.list(menusDir)) {
@@ -86,8 +89,20 @@ public final class MenuDirectoryLoader {
                     .sorted(Comparator.comparing(p -> p.getFileName().toString()))
                     .toList();
         } catch (IOException ex) {
+            previousMenus.forEach(registry::restoreMenu);
             errors.add("Failed to list menus directory " + menusDir + ": " + ex.getMessage());
-            return new LoadReport(0, loaded, errors);
+            return new LoadReport(previousMenus.size(), List.copyOf(previousMenus.keySet()), errors);
+        }
+
+        Map<String, String> defaultByMenuId = new java.util.LinkedHashMap<>();
+        for (String resourcePath : defaultMenuResources) {
+            if (resourcePath == null || resourcePath.isBlank()) continue;
+            String fileName = resourcePath.contains("/")
+                    ? resourcePath.substring(resourcePath.lastIndexOf('/') + 1)
+                    : resourcePath;
+            int dot = fileName.lastIndexOf('.');
+            String id = (dot > 0 ? fileName.substring(0, dot) : fileName).toLowerCase(Locale.ROOT);
+            defaultByMenuId.put(id, resourcePath);
         }
 
         for (Path file : files) {
@@ -100,15 +115,48 @@ public final class MenuDirectoryLoader {
                 ConfigSection section = configManager.parseSection(fileName, new StringReader(raw), diag);
                 if (diag.hasErrors()) {
                     errors.add(fileName + ": " + diag.formatAll());
+                    if (restoreOrFallback(menuId, previousMenus, defaultByMenuId.get(menuId))) {
+                        loaded.add(menuId);
+                    }
                     continue;
                 }
                 registry.loadAndCompile(menuId, section);
                 loaded.add(menuId);
             } catch (Exception ex) {
                 errors.add(fileName + ": " + ex.getMessage());
+                if (restoreOrFallback(menuId, previousMenus, defaultByMenuId.get(menuId))) {
+                    loaded.add(menuId);
+                }
             }
         }
         return new LoadReport(loaded.size(), loaded, errors);
+    }
+
+    private boolean restoreOrFallback(
+            String menuId,
+            Map<String, CompiledMenu> previousMenus,
+            @Nullable String bundledResourcePath
+    ) {
+        CompiledMenu prev = previousMenus.get(menuId);
+        if (prev != null) {
+            registry.restoreMenu(menuId, prev);
+            return true;
+        }
+        if (bundledResourcePath != null) {
+            try (InputStream in = resourceProvider.open(bundledResourcePath)) {
+                if (in != null) {
+                    String raw = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    ConfigDiagnostics diag = new ConfigDiagnostics();
+                    ConfigSection section = configManager.parseSection(bundledResourcePath, new StringReader(raw), diag);
+                    if (!diag.hasErrors()) {
+                        registry.loadAndCompile(menuId, section);
+                        return true;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return false;
     }
 
     private void extractMissingDefaults(List<String> errors) {

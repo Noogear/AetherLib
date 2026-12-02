@@ -3,10 +3,13 @@ package com.aether.config.paper;
 import com.aether.config.codec.CodecRegistry;
 import com.aether.config.codec.ConfigCodec;
 import com.aether.config.diagnostic.ConfigDecodeException;
+import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.node.ConfigNode;
+import com.aether.config.view.ConfigSection;
 import com.aether.config.view.ConfigValue;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
+import org.jetbrains.annotations.Nullable;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextColor;
@@ -34,6 +37,8 @@ import java.util.function.Supplier;
  * Paper / Bukkit / Adventure {@link ConfigCodec} suite decoupled from {@code aether-config-core}.
  */
 public final class PaperCodecs {
+
+    public static final int DEFAULT_BACKGROUND_COLOR = 0x40000000;
 
     private static final MiniMessage MINI_MESSAGE = MiniMessage.miniMessage();
 
@@ -117,6 +122,122 @@ public final class PaperCodecs {
             (color, ctx) -> ConfigNode.ScalarNode.of(String.format("#%08X", color.asARGB()))
     );
 
+    public static final ConfigCodec<Integer> ARGB_COLOR = ConfigCodec.of(
+            PaperCodecs::decodeArgbColorValue,
+            (argb, ctx) -> ConfigNode.ScalarNode.of(String.format("#%08X", argb))
+    );
+
+    /**
+     * Parses a TextDisplay ARGB background color string ({@code #AARRGGBB}, {@code #RRGGBB},
+     * {@code 0x...}, {@code r,g,b}, {@code a,r,g,b}, {@code transparent}/{@code none},
+     * {@code default} = {@code 0x40000000}, or signed decimal integer).
+     */
+    public static int decodeArgbColor(@Nullable String raw, int fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        String trimmed = raw.trim();
+        if (trimmed.equalsIgnoreCase("transparent") || trimmed.equalsIgnoreCase("none")) {
+            return 0;
+        }
+        if (trimmed.equalsIgnoreCase("default")) {
+            return DEFAULT_BACKGROUND_COLOR;
+        }
+        if (trimmed.contains(",")) {
+            String[] parts = trimmed.split(",");
+            try {
+                if (parts.length == 3) {
+                    return Color.fromRGB(
+                            Integer.parseInt(parts[0].trim()),
+                            Integer.parseInt(parts[1].trim()),
+                            Integer.parseInt(parts[2].trim())
+                    ).asARGB();
+                }
+                if (parts.length == 4) {
+                    return Color.fromARGB(
+                            Integer.parseInt(parts[0].trim()),
+                            Integer.parseInt(parts[1].trim()),
+                            Integer.parseInt(parts[2].trim()),
+                            Integer.parseInt(parts[3].trim())
+                    ).asARGB();
+                }
+            } catch (IllegalArgumentException ignored) {
+                return fallback;
+            }
+            return fallback;
+        }
+        if (!trimmed.startsWith("#") && !trimmed.startsWith("0x") && !trimmed.startsWith("0X")) {
+            try {
+                return Integer.parseInt(trimmed);
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        String hex = trimmed.startsWith("#") ? trimmed.substring(1) : trimmed.substring(2);
+        try {
+            if (hex.length() == 6) {
+                return (0xFF << 24) | Integer.parseUnsignedInt(hex, 16);
+            }
+            if (hex.length() == 8) {
+                return Integer.parseUnsignedInt(hex, 16);
+            }
+        } catch (NumberFormatException ignored) {
+        }
+        return fallback;
+    }
+
+    /**
+     * Reads an ARGB color field from {@code section} with structured diagnostic warning on invalid syntax.
+     */
+    public static int parseArgbColor(ConfigSection section, String key, int defaultValue) {
+        if (!section.has(key)) {
+            return defaultValue;
+        }
+        ConfigValue value = section.valueExact(key);
+        String raw = value.asString(null);
+        if (raw == null || raw.isBlank()) {
+            return defaultValue;
+        }
+        try {
+            return decodeArgbColorValue(value);
+        } catch (ConfigDecodeException ex) {
+            value.diagnostics().warn(
+                    DiagnosticCategory.TYPE,
+                    value.span(),
+                    value.path(),
+                    ex.getMessage() + "; using default."
+            );
+            return defaultValue;
+        }
+    }
+
+    /**
+     * Lenient enum codec normalizing {@code -} to {@code _} and logging a warning + falling back
+     * on unknown values instead of aborting config load.
+     */
+    public static <E extends Enum<E>> ConfigCodec<E> lenientEnumCodec(Class<E> enumType, E fallback, String label) {
+        return ConfigCodec.of(
+                val -> {
+                    String raw = val.asNonBlankString();
+                    if (raw == null) {
+                        return fallback;
+                    }
+                    try {
+                        return Enum.valueOf(enumType, raw.trim().toUpperCase(Locale.ROOT).replace('-', '_'));
+                    } catch (IllegalArgumentException ex) {
+                        val.diagnostics().warn(
+                                DiagnosticCategory.TYPE,
+                                val.span(),
+                                val.path(),
+                                "Unknown " + label + " '" + raw + "'; falling back to " + fallback.name() + "."
+                        );
+                        return fallback;
+                    }
+                },
+                (e, ctx) -> ConfigNode.ScalarNode.of(e.name())
+        );
+    }
+
     public static final ConfigCodec<MessageTemplate> MESSAGE_TEMPLATE = ConfigCodec.of(
             val -> {
                 if (val.isNull()) {
@@ -156,11 +277,11 @@ public final class PaperCodecs {
             (v, ctx) -> ConfigNode.ScalarNode.of(v.getBlockX() + "," + v.getBlockY() + "," + v.getBlockZ())
     );
 
-    public static final ConfigCodec<Sound> SOUND = registryCodec(() -> Registry.SOUNDS, "sound");
+    public static final ConfigCodec<Sound> SOUND = registryCodec(RegistryKey.SOUND_EVENT, "sound");
 
-    public static final ConfigCodec<PotionEffectType> POTION_EFFECT_TYPE = registryCodec(() -> Registry.MOB_EFFECT, "potion effect");
+    public static final ConfigCodec<PotionEffectType> POTION_EFFECT_TYPE = registryCodec(RegistryKey.MOB_EFFECT, "potion effect");
 
-    public static final ConfigCodec<Attribute> ATTRIBUTE = registryCodec(() -> Registry.ATTRIBUTE, "attribute");
+    public static final ConfigCodec<Attribute> ATTRIBUTE = registryCodec(RegistryKey.ATTRIBUTE, "attribute");
 
     public static final ConfigCodec<Biome> BIOME = registryCodec(RegistryKey.BIOME, "biome");
 
@@ -174,7 +295,8 @@ public final class PaperCodecs {
                 }
                 if (Bukkit.getServer() != null) {
                     NamespacedKey exact = NamespacedKey.fromString(raw.toLowerCase(Locale.ROOT));
-                    EntityType matched = exact != null ? Registry.ENTITY_TYPE.get(exact) : null;
+                    Registry<EntityType> registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.ENTITY_TYPE);
+                    EntityType matched = (exact != null && registry != null) ? registry.get(exact) : null;
                     if (matched != null) {
                         return matched;
                     }
@@ -263,6 +385,27 @@ public final class PaperCodecs {
         } catch (NumberFormatException ex) {
             throw new ConfigDecodeException("invalid numeric vector '" + raw + "'", ex);
         }
+    }
+
+    private static int decodeArgbColorValue(ConfigValue val) {
+        String raw = val.asNonBlankString();
+        if (raw == null) {
+            throw new ConfigDecodeException("missing ARGB color");
+        }
+        String trimmed = raw.trim();
+        if (trimmed.equalsIgnoreCase("default")) {
+            return DEFAULT_BACKGROUND_COLOR;
+        }
+        if (!trimmed.contains(",") && !trimmed.startsWith("#")
+                && !trimmed.startsWith("0x") && !trimmed.startsWith("0X")
+                && !trimmed.equalsIgnoreCase("transparent") && !trimmed.equalsIgnoreCase("none")) {
+            try {
+                return Integer.parseInt(trimmed);
+            } catch (NumberFormatException ignored) {
+                throw new ConfigDecodeException("invalid ARGB color '" + raw + "' (expected #AARRGGBB, #RRGGBB, r,g,b, 'transparent', 'default', or integer)");
+            }
+        }
+        return decodeBukkitColor(val).asARGB();
     }
 
     private static Color decodeBukkitColor(ConfigValue val) {

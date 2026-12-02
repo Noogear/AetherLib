@@ -58,12 +58,25 @@ public final class MathEngine {
     }
 
     public static CompiledMathExpression compile(String expression, String... varNames) {
-        String cacheKey = expression + '\0' + Arrays.toString(varNames);
+        return compileInternal(expression, false, varNames);
+    }
+
+    /**
+     * Compiles an expression in NaN-safe mode suitable for animation and entity-coordinate
+     * formulas: division/modulo by near-zero ({@code |b| < 1e-12}) yields {@code 0.0}, and
+     * {@code sqrt(x)} for {@code x <= 0} yields {@code 0.0}.
+     */
+    public static CompiledMathExpression compileSafe(String expression, String... varNames) {
+        return compileInternal(expression, true, varNames);
+    }
+
+    private static CompiledMathExpression compileInternal(String expression, boolean safeMath, String... varNames) {
+        String cacheKey = (safeMath ? "safe\0" : "") + expression + '\0' + Arrays.toString(varNames);
         CompiledMathExpression existing = COMPILE_CACHE.get(cacheKey);
         if (existing != null) {
             return existing;
         }
-        CompiledMathExpression compiled = doCompile(expression, varNames);
+        CompiledMathExpression compiled = doCompile(expression, varNames, safeMath);
         CompiledMathExpression raced = COMPILE_CACHE.putIfAbsent(cacheKey, compiled);
         if (raced != null) {
             return raced;
@@ -96,9 +109,9 @@ public final class MathEngine {
         }
     }
 
-    private static CompiledMathExpression doCompile(String expression, String[] varNames) {
+    private static CompiledMathExpression doCompile(String expression, String[] varNames, boolean safeMath) {
         Map<String, Integer> indexMap = buildIndexMap(varNames);
-        MathNode root = MathParser.parseWithIndex(expression, indexMap);
+        MathNode root = MathParser.parseWithIndex(expression, indexMap, safeMath);
         int varCount = varNames.length;
 
         if (root instanceof MathNode.LiteralNode(double value)) {
@@ -115,12 +128,12 @@ public final class MathEngine {
         }
 
         if (varCount <= 3) {
-            return compileSpecialized(root, varCount);
+            return compileSpecialized(root, varCount, safeMath);
         }
-        return compileArray(root, varCount);
+        return compileArray(root, varCount, safeMath);
     }
 
-    private static CompiledMathExpression compileSpecialized(MathNode root, int varCount) {
+    private static CompiledMathExpression compileSpecialized(MathNode root, int varCount, boolean safeMath) {
         Class<?> specInterface = switch (varCount) {
             case 0 -> Expr0.class;
             case 1 -> Expr1.class;
@@ -149,7 +162,7 @@ public final class MathEngine {
 
         MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "eval", specDesc, null, null);
         mv.visitCode();
-        MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots, 1));
+        MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots, 1), safeMath);
         mv.visitInsn(Opcodes.DRETURN);
         mv.visitMaxs(0, 0);
         mv.visitEnd();
@@ -158,7 +171,7 @@ public final class MathEngine {
         return defineHiddenInstance(cw.toByteArray());
     }
 
-    private static CompiledMathExpression compileArray(MathNode root, int varCount) {
+    private static CompiledMathExpression compileArray(MathNode root, int varCount, boolean safeMath) {
         int[] varSlots = allocateCachedSlots(root, varCount, 2);
 
         int id = CLASS_COUNTER.incrementAndGet();
@@ -175,7 +188,7 @@ public final class MathEngine {
         MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "evaluate", EVAL_DESC, null, null);
         mv.visitCode();
         emitSlotPreloads(mv, varSlots, 1);
-        MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots, 1));
+        MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots, 1), safeMath);
         mv.visitInsn(Opcodes.DRETURN);
         mv.visitMaxs(0, 0);
         mv.visitEnd();

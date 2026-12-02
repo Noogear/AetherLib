@@ -10,6 +10,7 @@ val sparrowUiVersion: String by project
 val packetEventsVersion: String by project
 val fastutilVersion: String by project
 val sqliteJdbcVersion: String by project
+val asmVersion: String by project
 val jetbrainsAnnotationsVersion: String by project
 
 dependencies {
@@ -26,6 +27,7 @@ dependencies {
         api("com.github.retrooper:packetevents-spigot:$packetEventsVersion")
         api("it.unimi.dsi:fastutil:$fastutilVersion")
         api("org.xerial:sqlite-jdbc:$sqliteJdbcVersion")
+        api("org.ow2.asm:asm:$asmVersion")
         api("org.jetbrains:annotations:$jetbrainsAnnotationsVersion")
     }
 }

@@ -10,8 +10,9 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.StampedLock;
 
 /**
- * Lock-free optimistic-read index of currently loaded chunks maintained via Bukkit chunk lifecycle
- * events, allowing async worker shards to check chunk residency without calling Bukkit world APIs.
+ * Thread-safe read/write-locked index of currently loaded chunks maintained via Bukkit chunk
+ * lifecycle events, allowing async worker shards to check chunk residency without calling Bukkit
+ * world APIs.
  */
 public final class LoadedChunkRegistry {
 
@@ -79,17 +80,12 @@ public final class LoadedChunkRegistry {
             return false;
         }
         long key = BlockPos.packChunkKey(chunkX, chunkZ);
-        long stamp = holder.lock.tryOptimisticRead();
-        boolean result = holder.chunkKeys.contains(key);
-        if (!holder.lock.validate(stamp)) {
-            stamp = holder.lock.readLock();
-            try {
-                result = holder.chunkKeys.contains(key);
-            } finally {
-                holder.lock.unlockRead(stamp);
-            }
+        long stamp = holder.lock.readLock();
+        try {
+            return holder.chunkKeys.contains(key);
+        } finally {
+            holder.lock.unlockRead(stamp);
         }
-        return result;
     }
 
     public void clear() {

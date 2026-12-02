@@ -1,4 +1,4 @@
-package com.aether.gui.item;
+package com.aether.item;
 
 import com.aether.config.annotation.Default;
 import org.jetbrains.annotations.Nullable;
@@ -9,10 +9,10 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Declarative YAML-bindable GUI item specification supporting material, amount, MiniMessage name
- * &amp; lore, enchantment glow, tooltip hiding, 1.21+ {@code item-model}, {@code custom-model-data},
+ * Declarative YAML-bindable item specification supporting material, amount, MiniMessage name
+ * &amp; lore, enchantment glow, tooltip hiding, 1.21.4+ {@code item-model}, {@code custom-model-data},
  * skull texture ({@code base64:...}, {@code player:...}, or raw base64), leather/potion/map hex
- * color, item flags, and click sound.
+ * color, enchantments, armor trim, item flags, and click sound.
  */
 public record GuiItemSpec(
         @Nullable String material,

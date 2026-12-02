@@ -15,8 +15,8 @@ import java.util.function.Consumer;
 
 /**
  * Dedicated single-writer asynchronous shard event loop running a phased 50ms simulation tick,
- * draining lock-free MPSC commands, advancing an embedded O(1) {@link TickWheel}, parking cleanly
- * when idle, and invoking an optional {@link FrameFlusher} at the end of every active frame.
+ * draining lock-free MPSC commands, advancing an embedded O(1) {@link TickWheel} with idle
+ * lookahead parking, and invoking an optional {@link FrameFlusher} at the end of every active frame.
  */
 public final class ShardedEventLoop {
 
@@ -37,6 +37,7 @@ public final class ShardedEventLoop {
     private final TickWheel tickWheel = new TickWheel();
 
     private final AtomicBoolean running = new AtomicBoolean(false);
+    private final AtomicBoolean stopped = new AtomicBoolean(false);
     private final AtomicBoolean parked = new AtomicBoolean(false);
     private final AtomicInteger pendingCommands = new AtomicInteger(0);
     private final AtomicInteger assignedLoad = new AtomicInteger(0);
@@ -63,7 +64,7 @@ public final class ShardedEventLoop {
     }
 
     public void start() {
-        if (!running.compareAndSet(false, true)) {
+        if (stopped.get() || !running.compareAndSet(false, true)) {
             return;
         }
         Thread thread = new Thread(this::runLoop, name);
@@ -73,16 +74,20 @@ public final class ShardedEventLoop {
     }
 
     public void shutdown(long joinTimeoutMillis) {
+        stopped.set(true);
         if (!running.compareAndSet(true, false)) {
             return;
         }
         Thread thread = this.workerThread;
         if (thread != null) {
+            parked.set(false);
             LockSupport.unpark(thread);
-            try {
-                thread.join(Math.max(1L, joinTimeoutMillis));
-            } catch (InterruptedException ex) {
-                Thread.currentThread().interrupt();
+            if (Thread.currentThread() != thread && joinTimeoutMillis > 0L) {
+                try {
+                    thread.join(joinTimeoutMillis);
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
             }
         }
     }
@@ -97,6 +102,10 @@ public final class ShardedEventLoop {
 
     public int shardIndex() {
         return shardIndex;
+    }
+
+    public long phaseOffsetNanos() {
+        return phaseOffsetNanos;
     }
 
     public String name() {
@@ -119,6 +128,14 @@ public final class ShardedEventLoop {
         return activeCount;
     }
 
+    public int pendingCommands() {
+        return Math.max(0, pendingCommands.get());
+    }
+
+    public int scheduledTimerCount() {
+        return tickWheel.size();
+    }
+
     public long lastTickDurationNanos() {
         return lastTickDurationNanos;
     }
@@ -128,7 +145,7 @@ public final class ShardedEventLoop {
     }
 
     public void execute(Runnable command) {
-        if (command == null) {
+        if (command == null || stopped.get()) {
             return;
         }
         if (inEventLoop()) {
@@ -148,15 +165,45 @@ public final class ShardedEventLoop {
     }
 
     public void unregisterTickable(UUID id) {
+        unregisterTickable(id, null);
+    }
+
+    public void unregisterTickable(UUID id, @Nullable Runnable onUnregistered) {
+        if (stopped.get() || !running.get()) {
+            if (onUnregistered != null) {
+                safeRun(onUnregistered);
+            }
+            return;
+        }
         execute(() -> {
-            if (tickables.remove(id) != null) {
-                activeCount = tickables.size();
+            tickables.remove(id);
+            activeCount = tickables.size();
+            if (onUnregistered != null) {
+                safeRun(onUnregistered);
             }
         });
     }
 
-    public void scheduleDelayed(Runnable task, long delayTicks) {
-        execute(() -> tickWheel.schedule(task, delayTicks));
+    public TickWheel.TimerHandle scheduleDelayed(Runnable task, long delayTicks) {
+        if (task == null || stopped.get()) {
+            return TickWheel.TimerHandle.NOOP;
+        }
+        long clamped = Math.max(1L, delayTicks);
+        if (inEventLoop()) {
+            return tickWheel.schedule(task, clamped);
+        }
+        DeferredTimerHandle handle = new DeferredTimerHandle();
+        execute(() -> {
+            if (!handle.isCancelled()) {
+                handle.bind(tickWheel.schedule(task, clamped));
+            }
+        });
+        return handle;
+    }
+
+    public TickWheel.TimerHandle scheduleDelayedMillis(Runnable task, long delayMillis) {
+        long delayTicks = Math.max(1L, (Math.max(1L, delayMillis) + TICK_MILLIS - 1L) / TICK_MILLIS);
+        return scheduleDelayed(task, delayTicks);
     }
 
     public TickWheel tickWheel() {
@@ -167,7 +214,7 @@ public final class ShardedEventLoop {
     }
 
     private void wakeIfParked() {
-        if (parked.get()) {
+        if (parked.compareAndSet(true, false)) {
             Thread thread = this.workerThread;
             if (thread != null) {
                 LockSupport.unpark(thread);
@@ -176,75 +223,107 @@ public final class ShardedEventLoop {
     }
 
     private void runLoop() {
-        if (phaseOffsetNanos > 0L) {
-            LockSupport.parkNanos(phaseOffsetNanos);
-        }
-        long nextTickNanos = System.nanoTime();
+        long nextTickNanos = System.nanoTime() + TICK_NANOS + phaseOffsetNanos;
         while (running.get()) {
-            drainCommands();
+            boolean didTick = false;
+            frameFlusher.beginFrame(frameBuffer);
+            try {
+                drainCommands();
 
-            if (tickables.isEmpty() && tickWheel.isEmpty() && pendingCommands.get() == 0) {
+                long now = System.nanoTime();
+                if (now >= nextTickNanos) {
+                    didTick = true;
+                    long tickStart = now;
+                    tickWheel.advanceOneTick(errorHandler);
+                    if (!tickables.isEmpty()) {
+                        tickBuffer.clear();
+                        tickBuffer.addAll(tickables.values());
+                        for (int i = 0, size = tickBuffer.size(); i < size; i++) {
+                            safeRun(tickBuffer.get(i));
+                        }
+                        tickBuffer.clear();
+                    }
+                    drainCommands();
+                    lastTickDurationNanos = System.nanoTime() - tickStart;
+                    nextTickNanos += TICK_NANOS;
+                    if (nextTickNanos < now - TICK_NANOS) {
+                        nextTickNanos = now + TICK_NANOS;
+                    }
+                }
+            } finally {
+                int flushed = frameFlusher.endFrame();
+                if (didTick || flushed > 0) {
+                    lastFlushedCount = flushed;
+                }
+            }
+
+            if (!commandQueue.isEmpty()) {
+                continue;
+            }
+
+            if (tickables.isEmpty()) {
+                long dueTicks = tickWheel.ticksUntilNextDue();
+                if (dueTicks == Long.MAX_VALUE) {
+                    parked.set(true);
+                    try {
+                        if (commandQueue.isEmpty() && running.get()) {
+                            LockSupport.park();
+                        }
+                    } finally {
+                        parked.set(false);
+                    }
+                    nextTickNanos = System.nanoTime() + TICK_NANOS + phaseOffsetNanos;
+                    continue;
+                }
+
+                long parkStart = System.nanoTime();
+                long waitNanos = dueTicks * TICK_NANOS;
                 parked.set(true);
                 try {
-                    if (running.get() && pendingCommands.get() == 0) {
-                        LockSupport.park();
+                    if (commandQueue.isEmpty() && running.get()) {
+                        LockSupport.parkNanos(waitNanos);
                     }
                 } finally {
                     parked.set(false);
                 }
-                nextTickNanos = System.nanoTime();
+                long elapsedTicks = Math.max(0L, (System.nanoTime() - parkStart) / TICK_NANOS);
+                if (elapsedTicks > 0L) {
+                    frameFlusher.beginFrame(frameBuffer);
+                    try {
+                        tickWheel.advanceBy(elapsedTicks, errorHandler);
+                    } finally {
+                        int flushed = frameFlusher.endFrame();
+                        if (flushed > 0) {
+                            lastFlushedCount = flushed;
+                        }
+                    }
+                }
+                nextTickNanos = System.nanoTime() + TICK_NANOS + phaseOffsetNanos;
                 continue;
             }
 
-            long now = System.nanoTime();
-            long remaining = nextTickNanos - now;
-            if (remaining > MIN_PARK_NANOS) {
+            long waitNanos = nextTickNanos - System.nanoTime();
+            if (waitNanos > MIN_PARK_NANOS) {
                 parked.set(true);
                 try {
-                    if (running.get() && pendingCommands.get() == 0) {
-                        LockSupport.parkNanos(remaining);
+                    if (commandQueue.isEmpty() && running.get()) {
+                        LockSupport.parkNanos(waitNanos);
                     }
                 } finally {
                     parked.set(false);
                 }
-                continue;
-            }
-
-            long tickStart = System.nanoTime();
-            runFrame();
-            lastTickDurationNanos = System.nanoTime() - tickStart;
-
-            nextTickNanos += TICK_NANOS;
-            long after = System.nanoTime();
-            if (after - nextTickNanos > TICK_NANOS * 4L) {
-                nextTickNanos = after;
             }
         }
 
-        // Final drain on shutdown
-        drainCommands();
-        tickables.clear();
-        tickWheel.clear();
-        activeCount = 0;
-    }
-
-    private void runFrame() {
         frameFlusher.beginFrame(frameBuffer);
         try {
             drainCommands();
-            tickWheel.advanceOneTick(errorHandler);
-            if (!tickables.isEmpty()) {
-                tickBuffer.clear();
-                tickBuffer.addAll(tickables.values());
-                for (int i = 0, size = tickBuffer.size(); i < size; i++) {
-                    safeRun(tickBuffer.get(i));
-                }
-                tickBuffer.clear();
-            }
-            drainCommands();
         } finally {
-            lastFlushedCount = frameFlusher.endFrame();
+            frameFlusher.endFrame();
         }
+        tickables.clear();
+        tickWheel.clear();
+        activeCount = 0;
     }
 
     private void drainCommands() {
@@ -260,6 +339,39 @@ public final class ShardedEventLoop {
             task.run();
         } catch (Throwable ex) {
             errorHandler.accept(ex);
+        }
+    }
+
+    private static final class DeferredTimerHandle implements TickWheel.TimerHandle {
+        private volatile boolean cancelled;
+        private volatile @Nullable TickWheel.TimerHandle delegate;
+
+        void bind(TickWheel.TimerHandle real) {
+            this.delegate = real;
+            if (cancelled) {
+                real.cancel();
+            }
+        }
+
+        @Override
+        public void cancel() {
+            this.cancelled = true;
+            TickWheel.TimerHandle target = this.delegate;
+            if (target != null) {
+                target.cancel();
+            }
+        }
+
+        @Override
+        public boolean isCancelled() {
+            TickWheel.TimerHandle target = this.delegate;
+            return cancelled || (target != null && target.isCancelled());
+        }
+
+        @Override
+        public boolean isDone() {
+            TickWheel.TimerHandle target = this.delegate;
+            return target != null && target.isDone();
         }
     }
 }

@@ -5,7 +5,6 @@ dependencies {
     api("com.zaxxer:HikariCP:$hikariVersion") {
         exclude(group = "org.slf4j", module = "slf4j-api")
     }
-    compileOnly(project(":aether-config-core"))
 
     testImplementation("org.xerial:sqlite-jdbc:$sqliteJdbcVersion")
 }

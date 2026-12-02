@@ -2,15 +2,10 @@ package com.aether.hook.skin;
 
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
-import com.github.retrooper.packetevents.PacketEvents;
-import com.github.retrooper.packetevents.protocol.player.TextureProperty;
-import com.github.retrooper.packetevents.protocol.player.User;
-import com.github.retrooper.packetevents.protocol.player.UserProfile;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -20,16 +15,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 
 /**
- * Shared asynchronous skin resolver combining Paper {@link PlayerProfile}, PacketEvents {@link User},
- * and optional {@link SkinsRestorerBridge}, powering virtual player entities and skull heads.
+ * Shared Paper asynchronous skin resolver combining Paper {@link PlayerProfile} and optional
+ * {@link SkinsRestorerBridge}, with zero PacketEvents coupling.
  */
 public final class SkinService {
 
     public record ResolvedSkin(String value, @Nullable String signature) {
-        public TextureProperty toTextureProperty() {
-            return new TextureProperty("textures", value, signature);
-        }
-
         public PlayerProfile toBukkitProfile(UUID uuid, String name) {
             PlayerProfile profile = Bukkit.createProfile(uuid, name);
             profile.setProperty(new ProfileProperty("textures", value, signature));
@@ -116,19 +107,6 @@ public final class SkinService {
             if (fromProfile.isPresent()) {
                 putPlayer(uuid, owner.getName(), fromProfile.get());
                 return fromProfile;
-            }
-        } catch (Throwable ignored) {
-        }
-        try {
-            User user = PacketEvents.getAPI().getPlayerManager().getUser(owner);
-            if (user != null && user.getProfile() != null) {
-                for (TextureProperty prop : user.getProfile().getTextureProperties()) {
-                    if ("textures".equals(prop.getName()) && prop.getValue() != null && !prop.getValue().isBlank()) {
-                        ResolvedSkin resolved = new ResolvedSkin(prop.getValue(), prop.getSignature());
-                        putPlayer(uuid, owner.getName(), resolved);
-                        return Optional.of(resolved);
-                    }
-                }
             }
         } catch (Throwable ignored) {
         }
@@ -238,13 +216,6 @@ public final class SkinService {
             }
             return Optional.empty();
         }, ioExecutor);
-    }
-
-    public UserProfile buildUserProfile(UUID entityUuid, @Nullable ResolvedSkin skin) {
-        List<TextureProperty> props = skin != null
-                ? List.of(skin.toTextureProperty())
-                : List.of();
-        return new UserProfile(entityUuid, "", props);
     }
 
     public void clearCache() {

@@ -16,22 +16,73 @@ import java.util.function.Supplier;
 public final class PaperRuntime {
 
     private static final boolean FOLIA = detectFolia();
+    private static final MinecraftVersion MC_VERSION = detectMinecraftVersion();
 
     private PaperRuntime() {
     }
 
     private static boolean detectFolia() {
         try {
-            if (ServerBuildInfo.buildInfo().isBrandCompatible(Key.key("papermc", "folia"))) {
-                return true;
-            }
+            return ServerBuildInfo.buildInfo().isBrandCompatible(Key.key("papermc", "folia"));
         } catch (Throwable ignored) {
-        }
-        try {
-            Class.forName("io.papermc.paper.threadedregions.RegionizedServer");
-            return true;
-        } catch (ClassNotFoundException ignored) {
+            // Unit-test environment without Paper's ServerBuildInfo service provider.
             return false;
+        }
+    }
+
+    private static MinecraftVersion detectMinecraftVersion() {
+        try {
+            return MinecraftVersion.parse(ServerBuildInfo.buildInfo().minecraftVersionId());
+        } catch (Throwable ignored) {
+            return MinecraftVersion.UNKNOWN;
+        }
+    }
+
+    public static MinecraftVersion minecraftVersion() {
+        return MC_VERSION;
+    }
+
+    public static boolean isAtLeast(int major, int minor, int patch) {
+        return MC_VERSION.isAtLeast(major, minor, patch);
+    }
+
+    /**
+     * Semantic Minecraft version supporting both {@code 1.21.x} and {@code 26.x} versioning schemes.
+     */
+    public record MinecraftVersion(int major, int minor, int patch) implements Comparable<MinecraftVersion> {
+        public static final MinecraftVersion UNKNOWN = new MinecraftVersion(0, 0, 0);
+
+        public static MinecraftVersion parse(@Nullable String raw) {
+            if (raw == null || raw.isBlank()) {
+                return UNKNOWN;
+            }
+            String cleaned = raw.trim();
+            int dash = cleaned.indexOf('-');
+            if (dash >= 0) {
+                cleaned = cleaned.substring(0, dash);
+            }
+            String[] parts = cleaned.split("\\.");
+            try {
+                int maj = parts.length >= 1 ? Integer.parseInt(parts[0]) : 0;
+                int min = parts.length >= 2 ? Integer.parseInt(parts[1]) : 0;
+                int pat = parts.length >= 3 ? Integer.parseInt(parts[2]) : 0;
+                return new MinecraftVersion(maj, min, pat);
+            } catch (NumberFormatException ignored) {
+                return UNKNOWN;
+            }
+        }
+
+        public boolean isAtLeast(int reqMajor, int reqMinor, int reqPatch) {
+            return compareTo(new MinecraftVersion(reqMajor, reqMinor, reqPatch)) >= 0;
+        }
+
+        @Override
+        public int compareTo(MinecraftVersion other) {
+            int c = Integer.compare(this.major, other.major);
+            if (c != 0) return c;
+            c = Integer.compare(this.minor, other.minor);
+            if (c != 0) return c;
+            return Integer.compare(this.patch, other.patch);
         }
     }
 

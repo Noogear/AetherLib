@@ -43,4 +43,18 @@ public sealed interface SkinSource permits SkinSource.Mirror, SkinSource.Named, 
         }
         return new Named(trimmed);
     }
+
+    static String encode(SkinSource source) {
+        return switch (source) {
+            case Mirror ignored -> "mirror";
+            case Named named -> named.identifier();
+            case Texture tex -> tex.signature() != null && !tex.signature().isBlank()
+                    ? "base64:" + tex.value() + "|" + tex.signature()
+                    : "base64:" + tex.value();
+        };
+    }
+
+    default String encode() {
+        return encode(this);
+    }
 }

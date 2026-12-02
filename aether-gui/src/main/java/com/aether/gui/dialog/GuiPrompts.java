@@ -1,7 +1,7 @@
 package com.aether.gui.dialog;
 
-import com.aether.gui.item.GuiItemSpec;
-import com.aether.gui.item.GuiItems;
+import com.aether.item.GuiItemSpec;
+import com.aether.item.GuiItems;
 import com.aether.gui.menu.GuiSharedCache;
 import com.aether.gui.menu.MenuAction;
 import com.aether.gui.menu.MenuIconSpec;
@@ -128,6 +128,34 @@ public final class GuiPrompts {
         }
     }
 
+    /**
+     * Unified confirmation entry point dispatching to Paper 1.21.8+ native Dialog when available
+     * and preferred, otherwise falling back to {@link #openConfirmMenu}.
+     */
+    public static void openConfirm(
+            Plugin plugin,
+            @Nullable DialogAdapter dialogAdapter,
+            boolean preferDialog,
+            Player viewer,
+            @Nullable MenuSpec confirmMenu,
+            GuiSharedCache sharedCache,
+            MenuRegistry menuRegistry,
+            Material defaultFiller,
+            long clickThrottleMs,
+            Component title,
+            Component body,
+            Component yesLabel,
+            Component noLabel,
+            Runnable onConfirm
+    ) {
+        if (dialogAdapter != null && preferDialog) {
+            dialogAdapter.showConfirm(plugin, viewer, title, body, yesLabel, noLabel, onConfirm);
+            return;
+        }
+        openConfirmMenu(viewer, confirmMenu, sharedCache, menuRegistry, defaultFiller,
+                clickThrottleMs, title, body, yesLabel, noLabel, onConfirm);
+    }
+
     public static void openConfirmMenu(
             Player viewer,
             @Nullable MenuSpec confirmMenu,
@@ -153,14 +181,27 @@ public final class GuiPrompts {
                         yesIcon != null ? yesIcon.display() : null,
                         Material.LIME_WOOL, yesLabel, List.of(body), true, null))
                 .addClickGuard(ItemGuards.throttle(clickThrottleMs))
-                .addClickHandler(click -> MenuAction.executeIconActions(yesIcon, click, confirmSession, menuRegistry))
+                .addClickHandler(click -> {
+                    if (yesIcon != null && !yesIcon.actions().isEmpty()) {
+                        MenuAction.executeIconActions(yesIcon, click, confirmSession, menuRegistry);
+                    } else {
+                        click.window().close();
+                        onConfirm.run();
+                    }
+                })
                 .build();
         Item noBtn = Item.builder()
                 .setItemProviderConstant(GuiItems.fromSpec(
                         noIcon != null ? noIcon.display() : null,
                         Material.RED_WOOL, noLabel, List.of(), false, null))
                 .addClickGuard(ItemGuards.throttle(clickThrottleMs))
-                .addClickHandler(click -> MenuAction.executeIconActions(noIcon, click, confirmSession, menuRegistry))
+                .addClickHandler(click -> {
+                    if (noIcon != null && !noIcon.actions().isEmpty()) {
+                        MenuAction.executeIconActions(noIcon, click, confirmSession, menuRegistry);
+                    } else {
+                        click.window().close();
+                    }
+                })
                 .build();
 
         String[] layout = confirmMenu != null

@@ -2,19 +2,22 @@ package com.aether.runtime.loop;
 
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
- * Pool of phased single-writer {@link ShardedEventLoop} instances with least-loaded actor binding
- * and deterministic UUID-based shard routing.
+ * Pool of phased single-writer {@link ShardedEventLoop} instances with least-loaded actor binding,
+ * optional sticky owner affinity, deterministic UUID shard routing, and aggregate diagnostics.
  */
 public final class ShardedEventLoopGroup implements AutoCloseable {
 
     private final ShardedEventLoop[] shards;
+    private final ConcurrentHashMap<UUID, ShardedEventLoop> shardBindings = new ConcurrentHashMap<>();
 
     public ShardedEventLoopGroup(
             String threadPrefix,
@@ -51,6 +54,7 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
     }
 
     public void shutdownAll(long joinTimeoutPerShardMillis) {
+        shardBindings.clear();
         for (ShardedEventLoop shard : shards) {
             shard.shutdown(joinTimeoutPerShardMillis);
         }
@@ -75,11 +79,52 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
         return best;
     }
 
+    /**
+     * Assigns a sticky least-loaded shard to {@code ownerId}, reusing any existing binding.
+     */
+    public ShardedEventLoop assignShard(UUID ownerId) {
+        ShardedEventLoop existing = shardBindings.get(ownerId);
+        if (existing != null) {
+            return existing;
+        }
+        synchronized (this) {
+            ShardedEventLoop rechecked = shardBindings.get(ownerId);
+            if (rechecked != null) {
+                return rechecked;
+            }
+            ShardedEventLoop chosen = selectLeastLoadedFromHash(ownerId);
+            chosen.incrementAssignedLoad();
+            shardBindings.put(ownerId, chosen);
+            return chosen;
+        }
+    }
+
+    /**
+     * Releases any sticky shard binding for {@code ownerId} and decrements the shard's assigned load.
+     */
+    public void releaseShard(UUID ownerId) {
+        ShardedEventLoop removed = shardBindings.remove(ownerId);
+        if (removed != null) {
+            removed.decrementAssignedLoad();
+        }
+    }
+
     public ShardedEventLoop primaryShard() {
         return shards[0];
     }
 
+    public ShardedEventLoop shardAt(int index) {
+        return shards[index];
+    }
+
     public ShardedEventLoop shardFor(UUID id) {
+        ShardedEventLoop bound = shardBindings.get(id);
+        if (bound != null) {
+            return bound;
+        }
+        if (shards.length == 1) {
+            return shards[0];
+        }
         int idx = Math.floorMod(id.hashCode(), shards.length);
         return shards[idx];
     }
@@ -98,5 +143,72 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
             sum += shard.activeCount();
         }
         return sum;
+    }
+
+    public int totalPendingCommands() {
+        int total = 0;
+        for (ShardedEventLoop shard : shards) {
+            total += shard.pendingCommands();
+        }
+        return total;
+    }
+
+    public long maxLastTickDurationNanos() {
+        long max = 0L;
+        for (ShardedEventLoop shard : shards) {
+            max = Math.max(max, shard.lastTickDurationNanos());
+        }
+        return max;
+    }
+
+    public int totalLastFlushedCount() {
+        int total = 0;
+        for (ShardedEventLoop shard : shards) {
+            total += shard.lastFlushedCount();
+        }
+        return total;
+    }
+
+    public List<ShardStats> shardStats() {
+        List<ShardStats> stats = new ArrayList<>(shards.length);
+        for (ShardedEventLoop shard : shards) {
+            stats.add(new ShardStats(
+                    shard.shardIndex(),
+                    shard.name(),
+                    shard.activeCount(),
+                    shard.pendingCommands(),
+                    shard.lastTickDurationNanos() / 1_000L,
+                    shard.lastFlushedCount()
+            ));
+        }
+        return List.copyOf(stats);
+    }
+
+    private ShardedEventLoop selectLeastLoadedFromHash(UUID ownerId) {
+        if (shards.length == 1) {
+            return shards[0];
+        }
+        int startIndex = Math.floorMod(ownerId.hashCode(), shards.length);
+        ShardedEventLoop best = shards[startIndex];
+        int bestLoad = best.assignedLoad();
+        for (int offset = 1; offset < shards.length; offset++) {
+            ShardedEventLoop candidate = shards[(startIndex + offset) % shards.length];
+            int load = candidate.assignedLoad();
+            if (load < bestLoad) {
+                best = candidate;
+                bestLoad = load;
+            }
+        }
+        return best;
+    }
+
+    public record ShardStats(
+            int index,
+            String name,
+            int activeCount,
+            int pendingCommands,
+            long lastTickMicros,
+            int lastFlushedCount
+    ) {
     }
 }

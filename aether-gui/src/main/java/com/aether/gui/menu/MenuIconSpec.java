@@ -1,20 +1,20 @@
 package com.aether.gui.menu;
 
-import com.aether.gui.item.GuiItemSpec;
+import com.aether.item.GuiItemSpec;
+import com.aether.item.GuiItems;
+import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
-import org.bukkit.entity.Player;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Declarative icon definition supporting conditional priority sub-icons ({@code icons:}),
  * per-click-type action lists ({@code actions:}), periodic refresh ({@code update:}), click
- * throttle ({@code throttle:}), and {@code refresh-on-click}.
+ * throttle ({@code throttle:}), {@code refresh-on-click}, bulk data sources ({@code source:},
+ * {@code empty-icon:}, {@code lore-mode:}), and virtual inventory slots ({@code slot-type: virtual-inventory}).
  */
 public record MenuIconSpec(
         char symbol,
@@ -26,13 +26,31 @@ public record MenuIconSpec(
         List<MenuIconSpec> subIcons,
         Map<String, List<String>> actions,
         @Nullable String permission,
-        Set<String> visibleJobs
+        @Nullable String source,
+        @Nullable Character emptyIcon,
+        boolean appendLore,
+        @Nullable String slotType,
+        @Nullable String inventoryId
 ) {
+    public MenuIconSpec(
+            char symbol,
+            @Nullable String condition,
+            @Nullable GuiItemSpec display,
+            int updateTicks,
+            boolean refreshOnClick,
+            long throttleMs,
+            List<MenuIconSpec> subIcons,
+            Map<String, List<String>> actions,
+            @Nullable String permission
+    ) {
+        this(symbol, condition, display, updateTicks, refreshOnClick, throttleMs, subIcons, actions, permission,
+                null, null, false, null, null);
+    }
+
     public MenuIconSpec {
         updateTicks = Math.max(0, updateTicks);
         throttleMs = Math.max(-1L, throttleMs);
         subIcons = subIcons != null ? List.copyOf(subIcons) : List.of();
-        visibleJobs = visibleJobs != null ? Set.copyOf(visibleJobs) : Set.of();
         if (actions != null && !actions.isEmpty()) {
             Map<String, List<String>> copy = new LinkedHashMap<>();
             actions.forEach((k, v) -> copy.put(k, v != null ? List.copyOf(v) : List.of()));
@@ -40,18 +58,21 @@ public record MenuIconSpec(
         } else {
             actions = Map.of();
         }
+        source = (source == null || source.isBlank()) ? null : source.trim().toLowerCase(java.util.Locale.ROOT);
+        slotType = (slotType == null || slotType.isBlank()) ? null : slotType.trim().toLowerCase(java.util.Locale.ROOT);
+        inventoryId = (inventoryId == null || inventoryId.isBlank()) ? null : inventoryId.trim().toLowerCase(java.util.Locale.ROOT);
     }
 
-    public boolean isVisibleFor(Player viewer, @Nullable String jobId, @Nullable String strategyId) {
-        if (permission != null && !permission.isBlank() && !viewer.hasPermission(permission)) {
-            return false;
-        }
-        if (!visibleJobs.isEmpty()) {
-            String j = jobId != null ? jobId.toLowerCase(Locale.ROOT) : "";
-            String s = strategyId != null ? strategyId.toLowerCase(Locale.ROOT) : "";
-            return visibleJobs.contains(j) || visibleJobs.contains(s);
-        }
-        return true;
+    public boolean isDataSource() {
+        return source != null;
+    }
+
+    public boolean isVirtualInventory() {
+        return "virtual-inventory".equals(slotType);
+    }
+
+    public boolean isVisibleFor(@Nullable Player viewer) {
+        return permission == null || permission.isBlank() || (viewer != null && viewer.hasPermission(permission));
     }
 
     public boolean hasActions() {
@@ -67,47 +88,37 @@ public record MenuIconSpec(
     }
 
     public boolean isPureStaticDisplay() {
+        if (source != null || slotType != null) return false;
         if (condition != null && !condition.isBlank()) return false;
+        if (permission != null && !permission.isBlank()) return false;
         if (!subIcons.isEmpty()) return false;
         if (updateTicks > 0 || refreshOnClick) return false;
         if (hasActions()) return false;
         return isDisplayStatic(display);
     }
 
-    /**
-     * Returns {@code true} only when the display specification contains no viewer-dependent
-     * placeholders ({@code {key}}, {@code %papi%}) and no viewer-dependent skull head
-     * ({@code mirror}, {@code <owner>}, {@code <viewer>}).
-     */
     public static boolean isDisplayStatic(@Nullable GuiItemSpec spec) {
-        if (spec == null) return true;
-        if (isDynamicHead(spec.head())) return false;
-        if (containsDynamicToken(spec.name())) return false;
-        for (String line : spec.lore()) {
-            if (containsDynamicToken(line)) return false;
-        }
-        return true;
+        return GuiItems.isDisplayStatic(spec);
     }
 
-    private static boolean isDynamicHead(@Nullable String head) {
-        if (head == null || head.isBlank()) {
-            return false;
-        }
-        if (containsDynamicToken(head)) {
-            return true;
-        }
-        String lower = head.trim().toLowerCase(Locale.ROOT);
-        return lower.equals("mirror") || lower.equals("<owner>") || lower.equals("<viewer>");
+    /**
+     * Split representation of a compact icon spec ({@code "MATERIAL"}, {@code "MATERIAL|..."}, or
+     * {@code "head:..."} / {@code "base64:..."} / {@code "player:..."}).
+     */
+    public record IconParts(String material, String head) {
     }
 
-    private static boolean containsDynamicToken(@Nullable String text) {
-        if (text == null || text.isEmpty()) {
-            return false;
+    public static IconParts splitIconSpec(@Nullable String iconSpec, String fallbackMaterial) {
+        String fb = (fallbackMaterial == null || fallbackMaterial.isBlank()) ? "STONE" : fallbackMaterial.trim();
+        if (iconSpec == null || iconSpec.isBlank()) {
+            return new IconParts(fb, "");
         }
-        if (text.indexOf('{') >= 0) {
-            return true;
+        String trimmed = iconSpec.trim();
+        if (trimmed.startsWith("head:") || trimmed.startsWith("base64:") || trimmed.startsWith("player:")) {
+            return new IconParts("PLAYER_HEAD", trimmed);
         }
-        int firstPct = text.indexOf('%');
-        return firstPct >= 0 && text.indexOf('%', firstPct + 1) > firstPct;
+        int pipe = trimmed.indexOf('|');
+        String mat = pipe > 0 ? trimmed.substring(0, pipe).trim() : trimmed;
+        return new IconParts(mat.isEmpty() ? fb : mat, "");
     }
 }

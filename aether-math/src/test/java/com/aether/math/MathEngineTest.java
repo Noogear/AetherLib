@@ -130,4 +130,44 @@ class MathEngineTest {
         MathEngine.compile("x + 3", "x");
         assertEquals(2, MathEngine.cacheSize());
     }
+
+    @Test
+    void tauUnarySmoothstepAndSafeModeAvoidNaN() {
+        var tauExpr = (MathEngine.Expr0) MathEngine.compile("tau / pi");
+        assertEquals(2.0, tauExpr.eval(), 1e-9);
+
+        var smooth1 = (MathEngine.Expr1) MathEngine.compile("smoothstep(x)", "x");
+        assertEquals(0.0, smooth1.eval(-0.5), 1e-9);
+        assertEquals(0.5, smooth1.eval(0.5), 1e-9);
+        assertEquals(1.0, smooth1.eval(1.5), 1e-9);
+
+        var safeDiv = (MathEngine.Expr2) MathEngine.compileSafe("a / b", "a", "b");
+        assertEquals(0.0, safeDiv.eval(10.0, 0.0), 1e-9);
+        assertEquals(5.0, safeDiv.eval(10.0, 2.0), 1e-9);
+
+        var safeSqrt = (MathEngine.Expr1) MathEngine.compileSafe("sqrt(x)", "x");
+        assertEquals(0.0, safeSqrt.eval(-9.0), 1e-9);
+        assertEquals(3.0, safeSqrt.eval(9.0), 1e-9);
+
+        var safeFolded = (MathEngine.Expr0) MathEngine.compileSafe("1 / 0 + sqrt(-4)");
+        assertEquals(0.0, safeFolded.eval(), 1e-9);
+
+        // Standard IEEE-754 compile remains unaffected and cached separately
+        var ieeeDiv = (MathEngine.Expr2) MathEngine.compile("a / b", "a", "b");
+        assertTrue(Double.isInfinite(ieeeDiv.eval(10.0, 0.0)));
+
+        // Unary minus inside function args, parens, ternary branches, and uppercase PI/TAU constants
+        var negArgs = (MathEngine.Expr2) MathEngine.compileSafe(
+                "clamp(a - 1, -1, 1) + abs(-b) + (a > 0 ? -2 : -3) + (-1)",
+                "a", "b"
+        );
+        assertEquals(0.0 + 4.0 - 2.0 - 1.0, negArgs.eval(1.0, 4.0), 1e-9);
+
+        var upperConst = (MathEngine.Expr3) MathEngine.compileSafe(
+                "sin(p * TAU * 2) * -18 * env + cos(p * PI)",
+                "t", "p", "env"
+        );
+        assertEquals(Math.sin(0.25 * Math.PI * 4.0) * -18.0 * 0.5 + Math.cos(0.25 * Math.PI),
+                upperConst.eval(0.0, 0.25, 0.5), 1e-9);
+    }
 }

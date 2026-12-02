@@ -69,10 +69,11 @@ public enum MathFunction {
             mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "lerp", "(DDD)D", false);
         }
     },
-    SMOOTHSTEP(3, a -> smoothstep(a[0], a[1], a[2]), null) {
+    SMOOTHSTEP(3, a -> a.length == 1 ? smoothstep(a[0]) : smoothstep(a[0], a[1], a[2]), null) {
         @Override
         public void emit(MethodVisitor mv, int argCount) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "smoothstep", "(DDD)D", false);
+            String desc = argCount == 1 ? "(D)D" : "(DDD)D";
+            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "smoothstep", desc, false);
         }
     },
     MAP(5, a -> map(a[0], a[1], a[2], a[3], a[4]), null) {
@@ -132,9 +133,30 @@ public enum MathFunction {
         return a + (b - a) * t;
     }
 
-    public static double smoothstep(double edge0, double edge1, double x) {
-        double t = Math.max(0.0, Math.min(1.0, (x - edge0) / (edge1 - edge0)));
+    public static double smoothstep(double x) {
+        double t = saturate(x);
         return t * t * (3.0 - 2.0 * t);
+    }
+
+    public static double smoothstep(double edge0, double edge1, double x) {
+        double span = edge1 - edge0;
+        if (Math.abs(span) < 1.0e-12) {
+            return x >= edge0 ? 1.0 : 0.0;
+        }
+        double t = Math.max(0.0, Math.min(1.0, (x - edge0) / span));
+        return t * t * (3.0 - 2.0 * t);
+    }
+
+    public static double safeDiv(double a, double b) {
+        return Math.abs(b) < 1.0e-12 ? 0.0 : a / b;
+    }
+
+    public static double safeMod(double a, double b) {
+        return Math.abs(b) < 1.0e-12 ? 0.0 : a % b;
+    }
+
+    public static double safeSqrt(double a) {
+        return a <= 0.0 ? 0.0 : Math.sqrt(a);
     }
 
     public static double map(double x, double inMin, double inMax, double outMin, double outMax) {

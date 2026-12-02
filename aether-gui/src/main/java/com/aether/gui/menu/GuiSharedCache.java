@@ -1,7 +1,7 @@
 package com.aether.gui.menu;
 
-import com.aether.gui.item.GuiItemSpec;
-import com.aether.gui.item.GuiItems;
+import com.aether.item.GuiItemSpec;
+import com.aether.item.GuiItems;
 import net.momirealms.sparrow.ui.item.Item;
 import net.momirealms.sparrow.ui.pane.Structure;
 import org.bukkit.Material;

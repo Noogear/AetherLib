@@ -1,31 +1,45 @@
 package com.aether.gui.menu;
 
-import com.aether.gui.item.GuiItemSpec;
-import com.aether.gui.item.GuiItems;
+import com.aether.item.GuiItemSpec;
+import com.aether.item.GuiItems;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.momirealms.sparrow.ui.item.Item;
+import net.momirealms.sparrow.ui.item.ItemBuilder;
 import net.momirealms.sparrow.ui.item.guard.ItemGuards;
+import net.momirealms.sparrow.ui.pane.Element;
 import net.momirealms.sparrow.ui.pane.NormalPane;
 import net.momirealms.sparrow.ui.pane.Pane;
+import net.momirealms.sparrow.ui.pane.Structure;
 import net.momirealms.sparrow.ui.pane.page.Page;
 import net.momirealms.sparrow.ui.state.Signal;
+import net.momirealms.sparrow.ui.window.NormalWindow;
 import net.momirealms.sparrow.ui.window.Window;
+import net.momirealms.sparrow.ui.window.WindowSession;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Executor;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.IntFunction;
 import java.util.function.IntSupplier;
 
 /**
  * Reusable YAML-driven paginated menu builder supporting static lists, reactive {@link Signal}
- * lists, and non-blocking {@link Page#async} IO pagination with automatic next-page prefetch,
- * window open/close events, and extra declarative icons.
+ * lists, pre-built {@link Page}s, and non-blocking {@link Page#async} IO pagination with cached
+ * {@link Structure}s, tree navigation ({@code parent}), {@code initialPage}, optional disabled-nav
+ * border replacement, custom symbol ingredients, YAML nav actions, and both
+ * {@code {current}/{total}} &amp; {@code {page}/{total_pages}} placeholders.
  */
 public final class PaginatedMenuBuilder {
 
@@ -33,8 +47,13 @@ public final class PaginatedMenuBuilder {
     private static final long NAV_THROTTLE_MS = 120L;
     private static final Material DEFAULT_FILLER = Material.GRAY_STAINED_GLASS_PANE;
     private static final Set<Character> BUILTIN_SYMBOLS = Set.of('#', '.', '<', '>', 'B', 'L', 'R', '=');
+    private static final GuiSharedCache FALLBACK_CACHE = new GuiSharedCache();
 
     private PaginatedMenuBuilder() {
+    }
+
+    public static Builder builder() {
+        return new Builder();
     }
 
     public static void openMenu(
@@ -68,10 +87,18 @@ public final class PaginatedMenuBuilder {
             Component backLabel,
             Component closeLabel
     ) {
-        List<String> layoutRows = resolveRows(menuSpec, topExtraRight != null);
-        int pageSize = resolvePageSize(menuSpec, layoutRows);
-        Page<Item> page = Page.of(entries, pageSize);
-        openWithPage(player, title, page, false, topExtraLeft, topExtraRight, onBack, menuSpec, session, registry, layoutRows, backLabel, closeLabel);
+        builder()
+                .title(title)
+                .entries(entries)
+                .topExtraLeft(topExtraLeft)
+                .topExtraRight(topExtraRight)
+                .onBack(onBack)
+                .menuSpec(menuSpec)
+                .session(session)
+                .registry(registry)
+                .backLabel(backLabel)
+                .closeLabel(closeLabel)
+                .open(player);
     }
 
     public static void openReactive(
@@ -87,10 +114,18 @@ public final class PaginatedMenuBuilder {
             Component backLabel,
             Component closeLabel
     ) {
-        List<String> layoutRows = resolveRows(menuSpec, topExtraRight != null);
-        int pageSize = resolvePageSize(menuSpec, layoutRows);
-        Page<Item> page = Page.of(entriesSignal, pageSize);
-        openWithPage(player, title, page, false, topExtraLeft, topExtraRight, onBack, menuSpec, session, registry, layoutRows, backLabel, closeLabel);
+        builder()
+                .title(title)
+                .reactiveEntries(entriesSignal)
+                .topExtraLeft(topExtraLeft)
+                .topExtraRight(topExtraRight)
+                .onBack(onBack)
+                .menuSpec(menuSpec)
+                .session(session)
+                .registry(registry)
+                .backLabel(backLabel)
+                .closeLabel(closeLabel)
+                .open(player);
     }
 
     public static void openAsync(
@@ -108,144 +143,508 @@ public final class PaginatedMenuBuilder {
             Component backLabel,
             Component closeLabel
     ) {
-        List<String> layoutRows = resolveRows(menuSpec, topExtraRight != null);
-        Page<Item> page = Page.async(ioExecutor, pageFetcher, totalPagesSupplier);
-        openWithPage(player, title, page, true, topExtraLeft, topExtraRight, onBack, menuSpec, session, registry, layoutRows, backLabel, closeLabel);
+        builder()
+                .title(title)
+                .asyncEntries(ioExecutor, pageFetcher, totalPagesSupplier)
+                .topExtraLeft(topExtraLeft)
+                .topExtraRight(topExtraRight)
+                .onBack(onBack)
+                .menuSpec(menuSpec)
+                .session(session)
+                .registry(registry)
+                .backLabel(backLabel)
+                .closeLabel(closeLabel)
+                .open(player);
     }
 
-    private static void openWithPage(
-            Player player,
-            Component title,
-            Page<Item> page,
-            boolean prefetchNext,
-            @Nullable Item topExtraLeft,
-            @Nullable Item topExtraRight,
-            @Nullable Runnable onBack,
-            @Nullable MenuSpec menuSpec,
-            @Nullable MenuSession session,
-            @Nullable MenuRegistry registry,
-            List<String> layoutRows,
-            Component backLabel,
-            Component closeLabel
-    ) {
-        GuiItemSpec primaryFillerCfg = displayOf(menuSpec, '#');
-        Item border = Item.simple(GuiItems.fromSpec(
-                primaryFillerCfg, DEFAULT_FILLER, Component.text(" "), List.of(), false, null
-        ));
+    public static final class Builder {
 
-        GuiItemSpec prevCfg = displayOf(menuSpec, '<');
-        GuiItemSpec nextCfg = displayOf(menuSpec, '>');
-        GuiItemSpec backCfg = displayOf(menuSpec, 'B');
+        private @Nullable Window parent;
+        private Component title = Component.empty();
+        private @Nullable List<Item> staticEntries;
+        private @Nullable Signal<? extends List<? extends Item>> reactiveEntries;
+        private @Nullable Page<? extends Item> customPage;
+        private @Nullable Page<?> mappedPage;
+        private @Nullable Function<Object, ? extends Element> pageMapper;
+        private @Nullable Executor asyncExecutor;
+        private @Nullable IntFunction<? extends List<Item>> asyncFetcher;
+        private @Nullable IntSupplier asyncTotalSupplier;
+        private boolean prefetchNext;
+        private int initialPage;
+        private boolean hideDisabledNav;
+        private @Nullable Item topExtraLeft;
+        private @Nullable Item topExtraRight;
+        private @Nullable Runnable onBack;
+        private @Nullable MenuSpec menuSpec;
+        private @Nullable MenuSession session;
+        private @Nullable MenuRegistry registry;
+        private @Nullable GuiSharedCache sharedCache;
+        private Material defaultFiller = DEFAULT_FILLER;
+        private @Nullable List<String> fallbackRows;
+        private Component backLabel = GuiItems.plain("Back", NamedTextColor.YELLOW);
+        private Component closeLabel = GuiItems.plain("Close", NamedTextColor.RED);
+        private @Nullable Consumer<NormalWindow.Builder> windowCustomizer;
+        private final Map<Character, Item> customItems = new LinkedHashMap<>();
+        private final Map<Character, ItemBuilder> customBuilders = new LinkedHashMap<>();
 
-        Item prevBtn = Item.builder()
-                .setItemProvider(ctx -> {
-                    int cur = page.page().get() + 1;
-                    int total = Math.max(1, page.count().get());
-                    return GuiItems.fromSpec(
-                            prevCfg,
-                            cur > 1 ? Material.ARROW : Material.GRAY_DYE,
-                            GuiItems.plain("<< " + cur + "/" + total, cur > 1 ? NamedTextColor.YELLOW : NamedTextColor.DARK_GRAY),
+        private Builder() {
+        }
+
+        public Builder parent(@Nullable Window parent) {
+            this.parent = parent;
+            return this;
+        }
+
+        public Builder title(Component title) {
+            this.title = Objects.requireNonNull(title, "title");
+            return this;
+        }
+
+        public Builder entries(List<Item> entries) {
+            this.staticEntries = entries != null ? entries : List.of();
+            this.reactiveEntries = null;
+            this.customPage = null;
+            this.mappedPage = null;
+            this.pageMapper = null;
+            this.asyncExecutor = null;
+            this.prefetchNext = false;
+            return this;
+        }
+
+        public Builder reactiveEntries(Signal<? extends List<? extends Item>> signal) {
+            this.reactiveEntries = Objects.requireNonNull(signal, "signal");
+            this.staticEntries = null;
+            this.customPage = null;
+            this.mappedPage = null;
+            this.pageMapper = null;
+            this.asyncExecutor = null;
+            this.prefetchNext = false;
+            return this;
+        }
+
+        public Builder page(Page<? extends Item> page, boolean prefetchNext) {
+            this.customPage = Objects.requireNonNull(page, "page");
+            this.mappedPage = null;
+            this.pageMapper = null;
+            this.staticEntries = null;
+            this.reactiveEntries = null;
+            this.asyncExecutor = null;
+            this.prefetchNext = prefetchNext;
+            return this;
+        }
+
+        @SuppressWarnings("unchecked")
+        public <T> Builder page(Page<T> page, Function<? super T, ? extends Element> mapper, boolean prefetchNext) {
+            this.mappedPage = Objects.requireNonNull(page, "page");
+            this.pageMapper = (Function<Object, ? extends Element>) Objects.requireNonNull(mapper, "mapper");
+            this.customPage = null;
+            this.staticEntries = null;
+            this.reactiveEntries = null;
+            this.asyncExecutor = null;
+            this.prefetchNext = prefetchNext;
+            return this;
+        }
+
+        public Builder asyncEntries(
+                Executor ioExecutor,
+                IntFunction<? extends List<Item>> pageFetcher,
+                IntSupplier totalPagesSupplier
+        ) {
+            this.asyncExecutor = Objects.requireNonNull(ioExecutor, "ioExecutor");
+            this.asyncFetcher = Objects.requireNonNull(pageFetcher, "pageFetcher");
+            this.asyncTotalSupplier = Objects.requireNonNull(totalPagesSupplier, "totalPagesSupplier");
+            this.staticEntries = null;
+            this.reactiveEntries = null;
+            this.customPage = null;
+            this.mappedPage = null;
+            this.pageMapper = null;
+            this.prefetchNext = true;
+            return this;
+        }
+
+        public Builder initialPage(int initialPage) {
+            this.initialPage = Math.max(0, initialPage);
+            return this;
+        }
+
+        public Builder hideDisabledNav(boolean hideDisabledNav) {
+            this.hideDisabledNav = hideDisabledNav;
+            return this;
+        }
+
+        public Builder topExtraLeft(@Nullable Item item) {
+            this.topExtraLeft = item;
+            return this;
+        }
+
+        public Builder topExtraRight(@Nullable Item item) {
+            this.topExtraRight = item;
+            return this;
+        }
+
+        public Builder onBack(@Nullable Runnable onBack) {
+            this.onBack = onBack;
+            return this;
+        }
+
+        public Builder menuSpec(@Nullable MenuSpec menuSpec) {
+            this.menuSpec = menuSpec;
+            return this;
+        }
+
+        public Builder session(@Nullable MenuSession session) {
+            this.session = session;
+            return this;
+        }
+
+        public Builder registry(@Nullable MenuRegistry registry) {
+            this.registry = registry;
+            return this;
+        }
+
+        public Builder sharedCache(@Nullable GuiSharedCache sharedCache) {
+            this.sharedCache = sharedCache;
+            return this;
+        }
+
+        public Builder defaultFiller(Material defaultFiller) {
+            this.defaultFiller = defaultFiller != null ? defaultFiller : DEFAULT_FILLER;
+            return this;
+        }
+
+        public Builder fallbackRows(List<String> fallbackRows) {
+            this.fallbackRows = fallbackRows;
+            return this;
+        }
+
+        public Builder backLabel(Component backLabel) {
+            this.backLabel = backLabel;
+            return this;
+        }
+
+        public Builder closeLabel(Component closeLabel) {
+            this.closeLabel = closeLabel;
+            return this;
+        }
+
+        public Builder windowCustomizer(@Nullable Consumer<NormalWindow.Builder> customizer) {
+            this.windowCustomizer = customizer;
+            return this;
+        }
+
+        public Builder ingredient(char symbol, Item item) {
+            this.customItems.put(symbol, Objects.requireNonNull(item, "item"));
+            this.customBuilders.remove(symbol);
+            return this;
+        }
+
+        public Builder ingredient(char symbol, ItemBuilder builder) {
+            this.customBuilders.put(symbol, Objects.requireNonNull(builder, "builder"));
+            this.customItems.remove(symbol);
+            return this;
+        }
+
+        public void open(Player player) {
+            List<String> layoutRows = resolveRows(menuSpec, fallbackRows, topExtraRight != null);
+            int pageSize = resolvePageSize(menuSpec, layoutRows);
+            Page<?> page;
+            Page<? extends Item> itemPage = null;
+            if (mappedPage != null) {
+                page = mappedPage;
+            } else if (customPage != null) {
+                itemPage = customPage;
+                page = customPage;
+            } else if (asyncExecutor != null && asyncFetcher != null && asyncTotalSupplier != null) {
+                itemPage = Page.async(asyncExecutor, asyncFetcher, asyncTotalSupplier);
+                page = itemPage;
+            } else if (reactiveEntries != null) {
+                itemPage = Page.of(reactiveEntries, pageSize);
+                page = itemPage;
+            } else {
+                itemPage = Page.of(staticEntries != null ? staticEntries : List.of(), pageSize);
+                page = itemPage;
+            }
+
+            int totalCount = Math.max(1, page.count().get());
+            if (initialPage > 0) {
+                page.setPage(Math.min(initialPage, totalCount - 1));
+            }
+
+            GuiSharedCache cache = sharedCache != null
+                    ? sharedCache
+                    : (registry != null ? registry.sharedCache() : FALLBACK_CACHE);
+            long throttleMs = menuSpec != null ? menuSpec.clickThrottleMs(NAV_THROTTLE_MS) : NAV_THROTTLE_MS;
+
+            GuiItemSpec primaryFillerCfg = displayOf(menuSpec, '#');
+            ItemStack borderStack = GuiItems.fromSpec(
+                    primaryFillerCfg, defaultFiller, Component.text(" "), List.of(), false, null
+            );
+            Item border = (primaryFillerCfg != null && MenuIconSpec.isDisplayStatic(primaryFillerCfg))
+                    ? cache.staticItem(primaryFillerCfg, defaultFiller)
+                    : Item.simple(borderStack);
+            if (border == null) {
+                border = Item.simple(borderStack);
+            }
+
+            MenuIconSpec prevIcon = menuSpec != null ? menuSpec.icon('<') : null;
+            MenuIconSpec nextIcon = menuSpec != null ? menuSpec.icon('>') : null;
+            MenuIconSpec backIcon = menuSpec != null ? menuSpec.icon('B') : null;
+            GuiItemSpec prevCfg = prevIcon != null ? prevIcon.display() : null;
+            GuiItemSpec nextCfg = nextIcon != null ? nextIcon.display() : null;
+            GuiItemSpec backCfg = backIcon != null ? backIcon.display() : null;
+            MenuSession effectiveSession = session != null ? session : MenuSession.EMPTY;
+
+            Item prevBtn = Item.builder()
+                    .setItemProvider(ctx -> {
+                        int cur = page.page().get() + 1;
+                        int total = Math.max(1, page.count().get());
+                        if (hideDisabledNav && cur <= 1) {
+                            return borderStack;
+                        }
+                        String curStr = String.valueOf(cur);
+                        String totalStr = String.valueOf(total);
+                        return GuiItems.fromSpec(
+                                prevCfg,
+                                cur > 1 ? Material.ARROW : Material.GRAY_DYE,
+                                GuiItems.plain("<< " + curStr + "/" + totalStr, cur > 1 ? NamedTextColor.YELLOW : NamedTextColor.DARK_GRAY),
+                                List.of(),
+                                false,
+                                player,
+                                Placeholder.unparsed("current", curStr),
+                                Placeholder.unparsed("total", totalStr),
+                                Placeholder.unparsed("page", curStr),
+                                Placeholder.unparsed("total_pages", totalStr)
+                        );
+                    })
+                    .dependsOn(page.page(), page.count())
+                    .addClickGuard(ItemGuards.throttle(throttleMs))
+                    .addClickHandler(click -> {
+                        if (page.page().get() <= 0) return;
+                        if (prevIcon != null && !prevIcon.actions().isEmpty()) {
+                            playNavActions(prevIcon, click, effectiveSession, registry, () -> page.advance(-1));
+                        } else {
+                            GuiItems.playClickSound(click.player(), prevCfg);
+                            page.advance(-1);
+                        }
+                    })
+                    .build();
+
+            Item nextBtn = Item.builder()
+                    .setItemProvider(ctx -> {
+                        int cur = page.page().get() + 1;
+                        int total = Math.max(1, page.count().get());
+                        if (hideDisabledNav && cur >= total) {
+                            return borderStack;
+                        }
+                        String curStr = String.valueOf(cur);
+                        String totalStr = String.valueOf(total);
+                        return GuiItems.fromSpec(
+                                nextCfg,
+                                cur < total ? Material.ARROW : Material.GRAY_DYE,
+                                GuiItems.plain(curStr + "/" + totalStr + " >>", cur < total ? NamedTextColor.YELLOW : NamedTextColor.DARK_GRAY),
+                                List.of(),
+                                false,
+                                player,
+                                Placeholder.unparsed("current", curStr),
+                                Placeholder.unparsed("total", totalStr),
+                                Placeholder.unparsed("page", curStr),
+                                Placeholder.unparsed("total_pages", totalStr)
+                        );
+                    })
+                    .dependsOn(page.page(), page.count())
+                    .addClickGuard(ItemGuards.throttle(throttleMs))
+                    .addClickHandler(click -> {
+                        int curIdx = page.page().get();
+                        int total = Math.max(1, page.count().get());
+                        if (curIdx + 1 >= total) return;
+                        Runnable advance = () -> {
+                            page.advance(1);
+                            if (prefetchNext && curIdx + 2 < total) {
+                                page.prefetch(curIdx + 2);
+                            }
+                        };
+                        if (nextIcon != null && !nextIcon.actions().isEmpty()) {
+                            playNavActions(nextIcon, click, effectiveSession, registry, advance);
+                        } else {
+                            GuiItems.playClickSound(click.player(), nextCfg);
+                            advance.run();
+                        }
+                    })
+                    .build();
+
+            Item backOrCloseBtn = Item.builder()
+                    .setItemProviderConstant(GuiItems.fromSpec(
+                            backCfg,
+                            onBack != null || parent != null ? Material.BARRIER : Material.OAK_DOOR,
+                            onBack != null || parent != null ? backLabel : closeLabel,
                             List.of(),
                             false,
-                            null,
-                            Placeholder.unparsed("current", String.valueOf(cur)),
-                            Placeholder.unparsed("total", String.valueOf(total))
-                    );
-                })
-                .dependsOn(page.page(), page.count())
-                .addClickGuard(ItemGuards.throttle(NAV_THROTTLE_MS))
-                .addClickHandler(click -> {
-                    if (page.page().get() <= 0) return;
-                    GuiItems.playClickSound(click.player(), prevCfg);
-                    page.advance(-1);
-                })
-                .build();
+                            player
+                    ))
+                    .addClickGuard(ItemGuards.throttle(throttleMs))
+                    .addClickHandler(click -> {
+                        if (backIcon != null && !backIcon.actions().isEmpty()) {
+                            playBackActions(backIcon, click, effectiveSession, registry, onBack);
+                        } else {
+                            GuiItems.playClickSound(click.player(), backCfg);
+                            if (onBack != null) {
+                                onBack.run();
+                            } else {
+                                click.window().backOrClose();
+                            }
+                        }
+                    })
+                    .build();
 
-        Item nextBtn = Item.builder()
-                .setItemProvider(ctx -> {
-                    int cur = page.page().get() + 1;
-                    int total = Math.max(1, page.count().get());
-                    return GuiItems.fromSpec(
-                            nextCfg,
-                            cur < total ? Material.ARROW : Material.GRAY_DYE,
-                            GuiItems.plain(cur + "/" + total + " >>", cur < total ? NamedTextColor.YELLOW : NamedTextColor.DARK_GRAY),
-                            List.of(),
-                            false,
-                            null,
-                            Placeholder.unparsed("current", String.valueOf(cur)),
-                            Placeholder.unparsed("total", String.valueOf(total))
-                    );
-                })
-                .dependsOn(page.page(), page.count())
-                .addClickGuard(ItemGuards.throttle(NAV_THROTTLE_MS))
-                .addClickHandler(click -> {
-                    int curIdx = page.page().get();
-                    int total = Math.max(1, page.count().get());
-                    if (curIdx + 1 >= total) return;
-                    GuiItems.playClickSound(click.player(), nextCfg);
-                    page.advance(1);
-                    if (prefetchNext && curIdx + 2 < total) {
-                        page.prefetch(curIdx + 2);
-                    }
-                })
-                .build();
+            Structure structure = cache.structure(layoutRows);
+            Pane.Builder<NormalPane, ?> pane = Pane.builder(structure);
+            if (structure.contains("#")) {
+                pane.addIngredient('#', border);
+            }
+            if (structure.contains(".")) {
+                if (mappedPage != null && pageMapper != null) {
+                    bindMappedPage(pane, mappedPage, pageMapper);
+                } else if (itemPage != null) {
+                    pane.addIngredient('.', itemPage);
+                }
+            }
+            if (structure.contains("<")) {
+                pane.addIngredient('<', prevBtn);
+            }
+            if (structure.contains(">")) {
+                pane.addIngredient('>', nextBtn);
+            }
+            Set<Character> handled = new HashSet<>(BUILTIN_SYMBOLS);
+            if (structure.contains("B") && !customItems.containsKey('B') && !customBuilders.containsKey('B')) {
+                pane.addIngredient('B', backOrCloseBtn);
+            }
+            if (structure.contains("L") && !customItems.containsKey('L') && !customBuilders.containsKey('L')) {
+                if (topExtraLeft != null) {
+                    pane.addIngredient('L', topExtraLeft);
+                } else if (menuSpec != null && menuSpec.icon('L') != null) {
+                    handled.remove('L');
+                } else {
+                    pane.addIngredient('L', border);
+                }
+            }
+            if (structure.contains("R") && !customItems.containsKey('R') && !customBuilders.containsKey('R')) {
+                if (topExtraRight != null) {
+                    pane.addIngredient('R', topExtraRight);
+                } else if (menuSpec != null && menuSpec.icon('R') != null) {
+                    handled.remove('R');
+                } else {
+                    pane.addIngredient('R', border);
+                }
+            }
+            if (structure.contains("=") && !customItems.containsKey('=') && !customBuilders.containsKey('=')) {
+                GuiItemSpec secCfg = displayOf(menuSpec, '=');
+                pane.addIngredient('=', Item.simple(GuiItems.fromSpec(secCfg, defaultFiller, Component.text(" "), List.of(), false, null)));
+            }
 
-        Item backOrCloseBtn = Item.builder()
-                .setItemProviderConstant(GuiItems.fromSpec(
-                        backCfg,
-                        onBack != null ? Material.BARRIER : Material.OAK_DOOR,
-                        onBack != null ? backLabel : closeLabel,
-                        List.of(),
-                        false,
-                        null
-                ))
-                .addClickGuard(ItemGuards.throttle(NAV_THROTTLE_MS))
-                .addClickHandler(click -> {
-                    GuiItems.playClickSound(click.player(), backCfg);
+            for (Map.Entry<Character, Item> entry : customItems.entrySet()) {
+                if (structure.contains(String.valueOf(entry.getKey()))) {
+                    pane.addIngredient(entry.getKey(), entry.getValue());
+                    handled.add(entry.getKey());
+                }
+            }
+            for (Map.Entry<Character, ItemBuilder> entry : customBuilders.entrySet()) {
+                if (structure.contains(String.valueOf(entry.getKey()))) {
+                    pane.addIngredient(entry.getKey(), entry.getValue());
+                    handled.add(entry.getKey());
+                }
+            }
+
+            if (menuSpec != null) {
+                MenuAction.populateExtraIcons(pane, menuSpec, handled, effectiveSession, registry);
+            }
+
+            if (prefetchNext && page.count().get() > 1) {
+                page.prefetch(Math.min(page.page().get() + 1, page.count().get() - 1));
+            }
+
+            NormalWindow.Builder windowBuilder = NormalWindow.builder()
+                    .setUpperPane(pane.build())
+                    .setTitle(title)
+                    .setSessionKind(WindowSession.Kind.TREE)
+                    .setData(effectiveSession);
+            if (menuSpec != null) {
+                windowBuilder.setBackOnPlayerClose(menuSpec.backOnClose());
+                MenuAction.applyWindowEvents(windowBuilder, menuSpec, player, effectiveSession, registry);
+            }
+            if (windowCustomizer != null) {
+                windowCustomizer.accept(windowBuilder);
+            }
+            if (parent != null) {
+                parent.navigate(windowBuilder);
+            } else {
+                windowBuilder.open(player);
+            }
+        }
+
+        @SuppressWarnings("unchecked")
+        private static <T> void bindMappedPage(
+                Pane.Builder<NormalPane, ?> pane,
+                Page<?> rawPage,
+                Function<Object, ? extends Element> rawMapper
+        ) {
+            pane.addIngredient('.', (Page<T>) rawPage, (Function<? super T, ? extends Element>) rawMapper);
+        }
+
+        private static void playNavActions(
+                MenuIconSpec icon,
+                net.momirealms.sparrow.ui.item.click.ItemClick click,
+                MenuSession session,
+                @Nullable MenuRegistry registry,
+                Runnable pageMove
+        ) {
+            boolean moved = false;
+            List<String> all = icon.actions().getOrDefault("all", List.of());
+            for (String line : all) {
+                if (line == null) continue;
+                String lower = line.trim().toLowerCase(java.util.Locale.ROOT);
+                if (lower.startsWith("page:")) {
+                    pageMove.run();
+                    moved = true;
+                } else {
+                    MenuAction.compile(line, registry).execute(click, session, registry != null ? registry : new MenuRegistry());
+                }
+            }
+            if (!moved) {
+                pageMove.run();
+            }
+        }
+
+        private static void playBackActions(
+                MenuIconSpec icon,
+                net.momirealms.sparrow.ui.item.click.ItemClick click,
+                MenuSession session,
+                @Nullable MenuRegistry registry,
+                @Nullable Runnable onBack
+        ) {
+            boolean navigated = false;
+            List<String> all = icon.actions().getOrDefault("all", List.of());
+            for (String line : all) {
+                if (line == null) continue;
+                String lower = line.trim().toLowerCase(java.util.Locale.ROOT);
+                if ("back".equals(lower)) {
                     if (onBack != null) {
                         onBack.run();
                     } else {
-                        click.window().close();
+                        click.window().backOrClose();
                     }
-                })
-                .build();
-
-        Pane.Builder<NormalPane, ?> pane = Pane.builder(layoutRows.toArray(String[]::new))
-                .addIngredient('#', border)
-                .addIngredient('.', page)
-                .addIngredient('<', prevBtn)
-                .addIngredient('>', nextBtn)
-                .addIngredient('B', backOrCloseBtn);
-
-        if (containsSymbol(layoutRows, 'L')) {
-            pane.addIngredient('L', topExtraLeft != null ? topExtraLeft : border);
+                    navigated = true;
+                } else {
+                    MenuAction.compile(line, registry).execute(click, session, registry != null ? registry : new MenuRegistry());
+                }
+            }
+            if (!navigated) {
+                if (onBack != null) {
+                    onBack.run();
+                } else {
+                    click.window().backOrClose();
+                }
+            }
         }
-        if (containsSymbol(layoutRows, 'R')) {
-            pane.addIngredient('R', topExtraRight != null ? topExtraRight : border);
-        }
-        if (containsSymbol(layoutRows, '=')) {
-            GuiItemSpec secCfg = displayOf(menuSpec, '=');
-            pane.addIngredient('=', Item.simple(GuiItems.fromSpec(secCfg, DEFAULT_FILLER, Component.text(" "), List.of(), false, null)));
-        }
-
-        if (menuSpec != null) {
-            MenuAction.populateExtraIcons(pane, menuSpec, BUILTIN_SYMBOLS, session, registry);
-        }
-
-        if (prefetchNext && page.count().get() > 1) {
-            page.prefetch(1);
-        }
-
-        Window.Builder<?, ?> windowBuilder = Window.builder(pane.build())
-                .setTitle(title);
-        if (session != null) {
-            windowBuilder.setData(session);
-        }
-        if (menuSpec != null) {
-            windowBuilder.setBackOnPlayerClose(menuSpec.backOnClose());
-            MenuAction.applyWindowEvents(windowBuilder, menuSpec, player, session, registry);
-        }
-        windowBuilder.open(player);
     }
 
     private static @Nullable GuiItemSpec displayOf(@Nullable MenuSpec spec, char symbol) {
@@ -254,9 +653,12 @@ public final class PaginatedMenuBuilder {
         return icon != null ? icon.display() : null;
     }
 
-    private static List<String> resolveRows(@Nullable MenuSpec spec, boolean hasTopRight) {
+    private static List<String> resolveRows(@Nullable MenuSpec spec, @Nullable List<String> fallbackRows, boolean hasTopRight) {
         if (spec != null && !spec.layout().isEmpty()) {
             return spec.layout();
+        }
+        if (fallbackRows != null && !fallbackRows.isEmpty()) {
+            return fallbackRows;
         }
         return List.of(
                 hasTopRight ? "L#######R" : "L########",
@@ -280,12 +682,5 @@ public final class PaginatedMenuBuilder {
             }
         }
         return count > 0 ? count : DEFAULT_PAGE_SIZE;
-    }
-
-    private static boolean containsSymbol(List<String> rows, char symbol) {
-        for (String row : rows) {
-            if (row != null && row.indexOf(symbol) >= 0) return true;
-        }
-        return false;
     }
 }

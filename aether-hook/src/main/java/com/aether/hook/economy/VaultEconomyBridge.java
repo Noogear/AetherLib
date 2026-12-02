@@ -2,14 +2,20 @@ package com.aether.hook.economy;
 
 import org.bukkit.Bukkit;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.server.ServiceRegisterEvent;
+import org.bukkit.event.server.ServiceUnregisterEvent;
+import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredServiceProvider;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.Locale;
 import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 /**
  * Zero-hard-dependency {@link MethodHandle} bridge to Vault / VaultUnlocked {@code Economy}.
@@ -55,10 +61,50 @@ public final class VaultEconomyBridge {
             }
             return true;
         } catch (Throwable ignored) {
-            this.available = false;
-            this.economyService = null;
+            reset();
             return false;
         }
+    }
+
+    /**
+     * Connects immediately if Vault Economy is already registered and listens dynamically to
+     * {@link ServiceRegisterEvent} / {@link ServiceUnregisterEvent} so late-loading economy
+     * providers are picked up automatically.
+     */
+    public AutoCloseable bindDynamic(Plugin plugin, @Nullable Logger logger) {
+        init(logger);
+        Listener listener = new Listener() {
+            @EventHandler
+            public void onServiceRegister(ServiceRegisterEvent event) {
+                if ("net.milkbowl.vault.economy.Economy".equals(event.getProvider().getService().getName())) {
+                    init(logger);
+                }
+            }
+
+            @EventHandler
+            public void onServiceUnregister(ServiceUnregisterEvent event) {
+                if ("net.milkbowl.vault.economy.Economy".equals(event.getProvider().getService().getName())) {
+                    if (!init(null)) {
+                        reset();
+                    }
+                }
+            }
+        };
+        if (Bukkit.getServer() != null) {
+            Bukkit.getPluginManager().registerEvents(listener, plugin);
+        }
+        return () -> HandlerList.unregisterAll(listener);
+    }
+
+    public void reset() {
+        this.available = false;
+        this.economyService = null;
+        this.getBalanceHandle = null;
+        this.hasHandle = null;
+        this.withdrawPlayerHandle = null;
+        this.depositPlayerHandle = null;
+        this.formatHandle = null;
+        this.transactionSuccessHandle = null;
     }
 
     public boolean isAvailable() {
@@ -122,13 +168,13 @@ public final class VaultEconomyBridge {
 
     public String format(double amount) {
         if (!isAvailable() || formatHandle == null) {
-            return String.format("%.2f", amount);
+            return String.format(Locale.ROOT, "%.2f", amount);
         }
         try {
             Object formatted = formatHandle.invoke(economyService, amount);
-            return formatted != null ? formatted.toString() : String.format("%.2f", amount);
+            return formatted != null ? formatted.toString() : String.format(Locale.ROOT, "%.2f", amount);
         } catch (Throwable ignored) {
-            return String.format("%.2f", amount);
+            return String.format(Locale.ROOT, "%.2f", amount);
         }
     }
 }

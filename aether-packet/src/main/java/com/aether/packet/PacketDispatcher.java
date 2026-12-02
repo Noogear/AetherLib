@@ -17,7 +17,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 
 /**
- * Pure PacketEvents dispatcher supporting atomic MC 1.19.4+ bundle delimiters (keeping
+ * Pure PacketEvents dispatcher supporting atomic MC 1.21.4+ bundle delimiters (keeping
  * {@code PlayerInfoUpdate} outside bundles), frame-end flush coalescing (plugging directly into
  * {@code ShardedEventLoop} via {@link FrameFlusher}), and version-bucketed zero-copy
  * {@code retainedDuplicate()} ByteBuf fan-out for multi-viewer broadcasts.
@@ -270,9 +270,8 @@ public final class PacketDispatcher implements FrameFlusher {
         }
     }
 
-    public static boolean supportsBundle(User user) {
-        ClientVersion ver = user.getPacketVersion();
-        return ver != null && ver.isNewerThanOrEquals(ClientVersion.V_1_19_4);
+    public static boolean supportsBundle(@Nullable User user) {
+        return user != null && user.getPacketVersion() != null;
     }
 
     public static final class FrameBuffer {

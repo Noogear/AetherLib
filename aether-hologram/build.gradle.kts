@@ -4,7 +4,7 @@ val nettyBufferVersion: String by project
 
 dependencies {
     api(project(":aether-packet"))
-    api(project(":aether-config-paper"))
+    api(project(":aether-runtime"))
     compileOnlyApi("com.github.retrooper:packetevents-spigot:$packetEventsVersion")
     compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
 

@@ -36,14 +36,15 @@ import java.util.function.Predicate;
  */
 public abstract class AetherHologram {
 
-    // Verified across Minecraft 1.21.4+ Display SynchedEntityData layout.
-    protected static final int IDX_INTERPOLATION_DELAY = 8;
-    protected static final int IDX_INTERPOLATION_DURATION = 9;
-    protected static final int IDX_TELEPORT_DURATION = 10;
-    protected static final int IDX_SCALE = 12;
-    protected static final int IDX_BILLBOARD = 15;
-    protected static final int IDX_BRIGHTNESS = 16;
-    protected static final int IDX_VIEW_RANGE = 17;
+    // Delegates to MetadataSchemaRegistry for 1.21.4-26.3 Display SynchedEntityData layout.
+    protected static final int IDX_INTERPOLATION_DELAY = com.aether.packet.MetadataSchemaRegistry.DISPLAY_INTERPOLATION_DELAY;
+    protected static final int IDX_INTERPOLATION_DURATION = com.aether.packet.MetadataSchemaRegistry.DISPLAY_TRANSFORM_INTERP_DURATION;
+    protected static final int IDX_TELEPORT_DURATION = com.aether.packet.MetadataSchemaRegistry.DISPLAY_POS_ROT_INTERP_DURATION;
+    protected static final int IDX_SCALE = com.aether.packet.MetadataSchemaRegistry.DISPLAY_SCALE;
+    protected static final int IDX_BILLBOARD = com.aether.packet.MetadataSchemaRegistry.DISPLAY_BILLBOARD;
+    protected static final int IDX_BRIGHTNESS = com.aether.packet.MetadataSchemaRegistry.DISPLAY_BRIGHTNESS;
+    protected static final int IDX_VIEW_RANGE = com.aether.packet.MetadataSchemaRegistry.DISPLAY_VIEW_RANGE;
+    protected static final int IDX_SHADOW_RADIUS = com.aether.packet.MetadataSchemaRegistry.DISPLAY_SHADOW_RADIUS;
 
     private static final Optional<Vector3d> ZERO_VELOCITY = Optional.of(Vector3d.zero());
 
@@ -145,6 +146,26 @@ public abstract class AetherHologram {
     public AetherHologram options(HologramDisplayOptions options) {
         this.options = Objects.requireNonNull(options, "options");
         return this;
+    }
+
+    /**
+     * Updates display options and pushes refreshed metadata to all active viewers.
+     */
+    public void setOptions(HologramDisplayOptions options, @Nullable PacketDispatcher dispatcher) {
+        this.options = Objects.requireNonNull(options, "options");
+        if (dispatcher == null || destroyed || viewers.isEmpty() || Bukkit.getServer() == null) {
+            return;
+        }
+        for (UUID uuid : viewers) {
+            Player viewer = Bukkit.getPlayer(uuid);
+            if (viewer == null || !viewer.isOnline()) {
+                continue;
+            }
+            User user = resolveUser(viewer);
+            if (user != null) {
+                dispatcher.writeOrSend(user, new WrapperPlayServerEntityMetadata(entityId, buildFullMetadata(viewer)));
+            }
+        }
     }
 
     public AetherHologram viewCondition(Predicate<Player> condition) {
@@ -317,6 +338,7 @@ public abstract class AetherHologram {
             meta.add(new EntityData<>(IDX_BRIGHTNESS, EntityDataTypes.INT, opt.brightness()));
         }
         meta.add(new EntityData<>(IDX_VIEW_RANGE, EntityDataTypes.FLOAT, opt.viewRange()));
+        meta.add(new EntityData<>(IDX_SHADOW_RADIUS, EntityDataTypes.FLOAT, 0.0f));
         return meta;
     }
 

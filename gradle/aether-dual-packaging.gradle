@@ -9,6 +9,8 @@ def loaderClass = project.ext.aetherLoaderClass as String
 def loaderExclude = project.ext.aetherLoaderExclude as String
 def relocatePackages = project.ext.aetherRelocatePackages as List<String>
 def includeSparrow = project.ext.has('aetherIncludeSparrow') ? (project.ext.aetherIncludeSparrow as boolean) : false
+def includeAsm = project.ext.has('aetherIncludeAsm') ? (project.ext.aetherIncludeAsm as boolean) : false
+def includeHikari = project.ext.has('aetherIncludeHikari') ? (project.ext.aetherIncludeHikari as boolean) : true
 def slimProjects = project.ext.has('aetherSlimProjects') ? (project.ext.aetherSlimProjects as List<String>) : [':api']
 def mojangManifest = project.ext.has('aetherMojangManifest') ? (project.ext.aetherMojangManifest as boolean) : false
 def mergeServices = project.ext.has('aetherMergeServiceFiles') ? (project.ext.aetherMergeServiceFiles as boolean) : false
@@ -26,10 +28,21 @@ tasks.named('shadowJar') {
     exclude('META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'module-info.class')
     dependencies {
         exclude(dependency('org.yaml:snakeyaml'))
+        if (!includeSparrow) {
+            exclude(dependency('net.momirealms:sparrow-ui:.*'))
+        }
+        if (!includeHikari) {
+            exclude(dependency('com.zaxxer:HikariCP:.*'))
+        }
     }
-    relocate('com.zaxxer.hikari', "${relocatePrefix}.libs.hikari")
+    if (includeHikari) {
+        relocate('com.zaxxer.hikari', "${relocatePrefix}.libs.hikari")
+    }
     if (includeSparrow) {
         relocate('net.momirealms.sparrow.ui', "${relocatePrefix}.libs.sparrow.ui")
+    }
+    if (includeAsm) {
+        relocate('org.objectweb.asm', "${relocatePrefix}.libs.asm")
     }
     relocatePackages.each { pkg ->
         relocate("com.aether.${pkg}", "${relocatePrefix}.libs.aether.${pkg}")
@@ -84,10 +97,16 @@ def slimShadowJar = tasks.register('slimShadowJar', shadowTaskClass) {
         if (includeSparrow) {
             include(dependency('net.momirealms:sparrow-ui:.*'))
         }
+        if (includeAsm) {
+            include(dependency('org.ow2.asm:asm:.*'))
+        }
         exclude(dependency('org.yaml:snakeyaml'))
     }
     if (includeSparrow) {
         relocate('net.momirealms.sparrow.ui', "${relocatePrefix}.libs.sparrow.ui")
+    }
+    if (includeAsm) {
+        relocate('org.objectweb.asm', "${relocatePrefix}.libs.asm")
     }
     relocatePackages.each { pkg ->
         relocate("com.aether.${pkg}", "${relocatePrefix}.libs.aether.${pkg}")

@@ -1,7 +1,7 @@
 package com.aether.packet;
 
-import com.aether.gui.item.GuiItemSpec;
-import com.aether.gui.item.GuiItems;
+import com.aether.item.GuiItemSpec;
+import com.aether.item.GuiItems;
 import com.aether.hook.skin.SkinService;
 import com.aether.hook.skin.SkinSource;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
