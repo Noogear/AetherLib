@@ -1,9 +1,9 @@
-package com.aether.runtime.loop;
+package com.aether.loop;
 
 /**
  * Optional per-frame flush hook invoked around every {@link ShardedEventLoop} simulation tick
  * (implemented by {@code aether-packet}'s {@code PacketDispatcher} to coalesce Netty flushes
- * without coupling {@code aether-runtime} to PacketEvents).
+ * without coupling {@code aether-loop} to PacketEvents).
  */
 public interface FrameFlusher {
 

@@ -68,11 +68,37 @@ public final class GuiPrompts {
             Component chatCancelledMessage,
             Consumer<String> onSubmit
     ) {
+        openTextInput(
+                plugin, dialogAdapter, chatPrompts, preferDialog, player,
+                title, prompt, initial, submitLabel, cancelLabel,
+                chatPromptMessage, chatCancelledMessage, null, onSubmit
+        );
+    }
+
+    public static void openTextInput(
+            Plugin plugin,
+            @Nullable DialogAdapter dialogAdapter,
+            ChatPromptManager chatPrompts,
+            boolean preferDialog,
+            Player player,
+            Component title,
+            Component prompt,
+            String initial,
+            Component submitLabel,
+            Component cancelLabel,
+            Component chatPromptMessage,
+            Component chatCancelledMessage,
+            @Nullable Runnable onCancel,
+            Consumer<String> onSubmit
+    ) {
         if (dialogAdapter != null && preferDialog) {
-            dialogAdapter.showTextInput(plugin, player, title, prompt, initial, submitLabel, cancelLabel, onSubmit);
+            DialogAdapter.DialogOptions opts = onCancel != null
+                    ? DialogAdapter.DialogOptions.DEFAULT.withOnCancel(onCancel)
+                    : DialogAdapter.DialogOptions.DEFAULT;
+            dialogAdapter.showTextInput(plugin, player, title, prompt, initial, submitLabel, cancelLabel, opts, onSubmit);
             return;
         }
-        chatPrompts.prompt(player, chatPromptMessage, chatCancelledMessage, onSubmit);
+        chatPrompts.prompt(player, chatPromptMessage, chatCancelledMessage, onCancel, onSubmit);
     }
 
     public static void openAnvilInput(

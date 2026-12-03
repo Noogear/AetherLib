@@ -38,19 +38,22 @@ public final class DeclarativeMenuHost {
     private final @Nullable MenuDirectoryLoader loader;
     private final @Nullable DialogAdapter dialogAdapter;
     private final @Nullable ChatPromptManager chatPrompts;
+    private final boolean preferDialog;
 
     private DeclarativeMenuHost(
             @Nullable Plugin plugin,
             MenuRegistry registry,
             @Nullable MenuDirectoryLoader loader,
             @Nullable DialogAdapter dialogAdapter,
-            @Nullable ChatPromptManager chatPrompts
+            @Nullable ChatPromptManager chatPrompts,
+            boolean preferDialog
     ) {
         this.plugin = plugin;
         this.registry = registry;
         this.loader = loader;
         this.dialogAdapter = dialogAdapter;
         this.chatPrompts = chatPrompts;
+        this.preferDialog = preferDialog;
     }
 
     public static Builder builder(@Nullable Plugin plugin) {
@@ -79,6 +82,10 @@ public final class DeclarativeMenuHost {
 
     public boolean isDialogSupported() {
         return dialogAdapter != null;
+    }
+
+    public boolean preferDialog() {
+        return preferDialog;
     }
 
     public DeclarativeMenuHost install(MenuModule... modules) {
@@ -157,6 +164,23 @@ public final class DeclarativeMenuHost {
 
     public void openTextInput(
             Player player,
+            Component title,
+            Component prompt,
+            String initial,
+            Component submitLabel,
+            Component cancelLabel,
+            Component chatPromptMessage,
+            Component chatCancelledMessage,
+            Consumer<String> onSubmit
+    ) {
+        openTextInput(
+                player, preferDialog, title, prompt, initial, submitLabel, cancelLabel,
+                chatPromptMessage, chatCancelledMessage, null, onSubmit
+        );
+    }
+
+    public void openTextInput(
+            Player player,
             boolean preferDialog,
             Component title,
             Component prompt,
@@ -165,6 +189,25 @@ public final class DeclarativeMenuHost {
             Component cancelLabel,
             Component chatPromptMessage,
             Component chatCancelledMessage,
+            Consumer<String> onSubmit
+    ) {
+        openTextInput(
+                player, preferDialog, title, prompt, initial, submitLabel, cancelLabel,
+                chatPromptMessage, chatCancelledMessage, null, onSubmit
+        );
+    }
+
+    public void openTextInput(
+            Player player,
+            boolean preferDialog,
+            Component title,
+            Component prompt,
+            String initial,
+            Component submitLabel,
+            Component cancelLabel,
+            Component chatPromptMessage,
+            Component chatCancelledMessage,
+            @Nullable Runnable onCancel,
             Consumer<String> onSubmit
     ) {
         if (plugin == null) {
@@ -186,6 +229,7 @@ public final class DeclarativeMenuHost {
                 cancelLabel,
                 chatPromptMessage,
                 chatCancelledMessage,
+                onCancel,
                 onSubmit
         );
     }
@@ -209,7 +253,26 @@ public final class DeclarativeMenuHost {
             @Nullable Runnable onSubmitClick,
             Predicate<String> onSubmit
     ) {
-        if (dialogAdapter != null && plugin != null) {
+        openAnvilOrDialog(
+                parent, player, this.preferDialog, title, prompt, initialText,
+                submitLabel, cancelLabel, anvilConfirmLore, onSubmitClick, onSubmit
+        );
+    }
+
+    public void openAnvilOrDialog(
+            @Nullable Window parent,
+            Player player,
+            boolean preferDialog,
+            Component title,
+            Component prompt,
+            String initialText,
+            Component submitLabel,
+            Component cancelLabel,
+            List<Component> anvilConfirmLore,
+            @Nullable Runnable onSubmitClick,
+            Predicate<String> onSubmit
+    ) {
+        if (preferDialog && dialogAdapter != null && plugin != null) {
             dialogAdapter.showTextInput(
                     plugin,
                     player,
@@ -281,8 +344,12 @@ public final class DeclarativeMenuHost {
         private final @Nullable Plugin plugin;
         private boolean setupSparrowUi;
         private boolean enableDialog;
+        private boolean preferDialog = true;
         private boolean enableChatPrompts;
         private boolean registerChatPromptListener = true;
+        private @Nullable Collection<String> chatCancelKeywords;
+        private @Nullable java.time.Duration chatPromptTimeout;
+        private @Nullable MenuParser.MenuDefaults menuDefaults;
         private @Nullable MessageBundle messages;
         private @Nullable Function<Player, Locale> localeResolver;
         private @Nullable Path menusDir;
@@ -305,6 +372,11 @@ public final class DeclarativeMenuHost {
             return this;
         }
 
+        public Builder preferDialog(boolean preferDialog) {
+            this.preferDialog = preferDialog;
+            return this;
+        }
+
         public Builder enableChatPrompts() {
             this.enableChatPrompts = true;
             return this;
@@ -313,6 +385,21 @@ public final class DeclarativeMenuHost {
         public Builder enableChatPrompts(boolean registerBukkitListener) {
             this.enableChatPrompts = true;
             this.registerChatPromptListener = registerBukkitListener;
+            return this;
+        }
+
+        public Builder chatCancelKeywords(@Nullable Collection<String> keywords) {
+            this.chatCancelKeywords = keywords;
+            return this;
+        }
+
+        public Builder chatPromptTimeout(@Nullable java.time.Duration timeout) {
+            this.chatPromptTimeout = timeout;
+            return this;
+        }
+
+        public Builder menuDefaults(@Nullable MenuParser.MenuDefaults defaults) {
+            this.menuDefaults = defaults;
             return this;
         }
 
@@ -376,6 +463,9 @@ public final class DeclarativeMenuHost {
                 SparrowUI.getInstance().setUp(plugin);
             }
             MenuRegistry registry = new MenuRegistry(plugin);
+            if (menuDefaults != null) {
+                registry.setMenuDefaults(menuDefaults);
+            }
             if (messages != null) {
                 registry.bindMessages(messages, localeResolver);
             }
@@ -384,7 +474,11 @@ public final class DeclarativeMenuHost {
             DialogAdapter adapter = enableDialog ? GuiPrompts.loadPaperDialogAdapter() : null;
             ChatPromptManager chatPrompts = null;
             if (enableChatPrompts && plugin != null) {
-                chatPrompts = new ChatPromptManager(plugin);
+                chatPrompts = new ChatPromptManager(
+                        plugin,
+                        chatCancelKeywords != null ? chatCancelKeywords : ChatPromptManager.DEFAULT_CANCEL_KEYWORDS,
+                        chatPromptTimeout != null ? chatPromptTimeout : ChatPromptManager.DEFAULT_TIMEOUT
+                );
                 if (registerChatPromptListener && Bukkit.getServer() != null) {
                     Bukkit.getPluginManager().registerEvents(chatPrompts, plugin);
                 }
@@ -401,7 +495,7 @@ public final class DeclarativeMenuHost {
                 );
             }
 
-            return new DeclarativeMenuHost(plugin, registry, loader, adapter, chatPrompts);
+            return new DeclarativeMenuHost(plugin, registry, loader, adapter, chatPrompts, preferDialog);
         }
 
         public DeclarativeMenuHost buildAndLoad() {

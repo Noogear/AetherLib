@@ -114,4 +114,60 @@ class AetherDatabaseTest {
         String pg = SqlDialect.POSTGRESQL.upsertSql("t", List.of("id", "val"), List.of("id"), List.of("val"));
         assertTrue(pg.contains("ON CONFLICT(id) DO UPDATE SET val = excluded.val"));
     }
+
+    @Test
+    void databaseConfigBindsFromYamlAndSanitizesPrefix(@TempDir Path tempDir) throws Exception {
+        java.nio.file.Files.writeString(tempDir.resolve("db.yml"), """
+                type: SQLITE
+                file: data/demo.db
+                table-prefix: demo_
+                max-pool-size: 6
+                """);
+        com.aether.config.core.ConfigManager cm = com.aether.config.core.ConfigManager.builder()
+                .format(com.aether.config.yaml.YamlFormat.create())
+                .build();
+        var handle = cm.load(DatabaseConfig.class, tempDir.resolve("db.yml"));
+        DatabaseConfig cfg = handle.get();
+        assertTrue(cfg.isSqlite());
+        assertEquals(DatabaseType.SQLITE, cfg.databaseType());
+        assertEquals("demo_", cfg.sanitizedTablePrefix());
+        assertEquals(1, cfg.effectivePoolSize());
+
+        DatabaseConfig blankPrefix = new DatabaseConfig("MYSQL", null, "db.local", 0, "prod", "u", "p", "", true, false, 12, 600L);
+        assertEquals("fallback_", blankPrefix.withDefaultPrefix("fallback_").sanitizedTablePrefix());
+        assertEquals(3306, blankPrefix.effectivePort());
+        assertEquals(12, blankPrefix.effectivePoolSize());
+        assertTrue(blankPrefix.jdbcExtraParams().contains("useSSL=true"));
+
+        DatabaseConfig pgSsl = new DatabaseConfig(
+                "POSTGRESQL", "unused", "pg.local", 5432, "prod", "u", "p", "p_",
+                true, true, 8, 600L, 5000L, 900_000L, 300_000L, 60_000L, 2, 15_000L,
+                "DELETE", 2500, Map.of("socketTimeout", "10"), "VERIFY_FULL"
+        );
+        assertTrue(pgSsl.jdbcExtraParams().contains("sslmode=verify_full"));
+    }
+
+    @Test
+    void sqliteAppliesCustomJournalModeAndBusyTimeout(@TempDir Path tempDir) throws Exception {
+        DatabaseConfig cfg = new DatabaseConfig(
+                "SQLITE", "custom.db", "127.0.0.1", 3306, "sqlite", "root", "", "a_",
+                false, true, 1, 1200L, 5000L, 600_000L, 300_000L, 0L, -1, 0L,
+                "DELETE", 2500, Map.of(), ""
+        );
+        try (AetherDatabase db = new AetherDatabase(tempDir, cfg, "SqliteCustom")) {
+            db.initialize();
+            String journal = db.withConnection(conn -> {
+                try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("PRAGMA journal_mode")) {
+                    return rs.next() ? rs.getString(1) : "";
+                }
+            });
+            int busy = db.withConnection(conn -> {
+                try (Statement st = conn.createStatement(); ResultSet rs = st.executeQuery("PRAGMA busy_timeout")) {
+                    return rs.next() ? rs.getInt(1) : -1;
+                }
+            });
+            assertEquals("delete", journal.toLowerCase(java.util.Locale.ROOT));
+            assertEquals(2500, busy);
+        }
+    }
 }

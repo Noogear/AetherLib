@@ -159,6 +159,9 @@ public final class ProtectionService {
         this.config = next != null ? next : ProtectionConfig.DEFAULT;
         compileIgnoredWorlds(this.config.ignoredWorlds());
         compileIgnoreRules(this.config.ignoredListeners());
+        for (String pluginName : this.config.excludedPlugins()) {
+            excludePlugin(pluginName);
+        }
         filterEpoch.incrementAndGet();
         providerSnapshotExpiresAt = 0L;
         verdictCache.clear();
@@ -575,7 +578,7 @@ public final class ProtectionService {
     }
 
     private void logDenial(ProtectionAction action, Location loc, Verdict verdict) {
-        if (!config.reportCulprit()) {
+        if (!config.logDenials()) {
             return;
         }
         String desc = verdict.describeCulprit();

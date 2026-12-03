@@ -1,4 +1,4 @@
-package com.aether.runtime.inventory;
+package com.aether.item;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Location;

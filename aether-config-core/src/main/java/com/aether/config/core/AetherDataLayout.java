@@ -32,7 +32,7 @@ public final class AetherDataLayout {
     public static final String SETTINGS_DIR = "settings";
     public static final String DATA_DIR = "data";
 
-    public static final String DEFAULT_LOCALE = "zh_CN";
+    public static final String DEFAULT_LOCALE = "en_US";
     public static final String FALLBACK_LOCALE = "en_US";
     public static final String DEFAULT_SQLITE_FILE = "data/storage.db";
 
@@ -134,14 +134,21 @@ public final class AetherDataLayout {
     }
 
     public static String normalizeLocale(@Nullable String raw) {
+        return normalizeLocale(raw, DEFAULT_LOCALE);
+    }
+
+    public static String normalizeLocale(@Nullable String raw, String fallbackLocale) {
+        String fallback = (fallbackLocale == null || fallbackLocale.isBlank()) ? DEFAULT_LOCALE : fallbackLocale.trim();
         if (raw == null || raw.isBlank()) {
-            return DEFAULT_LOCALE;
+            return fallback;
         }
         String cleaned = raw.trim().replace('-', '_');
         if (cleaned.endsWith(".yml")) {
             cleaned = cleaned.substring(0, cleaned.length() - 4);
+        } else if (cleaned.endsWith(".yaml")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 5);
         }
-        return cleaned.isEmpty() ? DEFAULT_LOCALE : cleaned;
+        return cleaned.isEmpty() ? fallback : cleaned;
     }
 
     private static String ensureYamlExtension(String name) {

@@ -79,14 +79,14 @@ public final class MenuDirectoryLoader {
         Map<String, CompiledMenu> previousMenus = registry.menusSnapshot();
         registry.clearMenus();
         List<Path> files;
-        try (Stream<Path> stream = Files.list(menusDir)) {
+        try (Stream<Path> stream = Files.walk(menusDir)) {
             files = stream
                     .filter(Files::isRegularFile)
                     .filter(p -> {
                         String n = p.getFileName().toString().toLowerCase(Locale.ROOT);
                         return n.endsWith(".yml") || n.endsWith(".yaml");
                     })
-                    .sorted(Comparator.comparing(p -> p.getFileName().toString()))
+                    .sorted(Comparator.comparing(p -> menusDir.relativize(p).toString().replace('\\', '/')))
                     .toList();
         } catch (IOException ex) {
             previousMenus.forEach(registry::restoreMenu);
@@ -97,24 +97,20 @@ public final class MenuDirectoryLoader {
         Map<String, String> defaultByMenuId = new java.util.LinkedHashMap<>();
         for (String resourcePath : defaultMenuResources) {
             if (resourcePath == null || resourcePath.isBlank()) continue;
-            String fileName = resourcePath.contains("/")
-                    ? resourcePath.substring(resourcePath.lastIndexOf('/') + 1)
-                    : resourcePath;
-            int dot = fileName.lastIndexOf('.');
-            String id = (dot > 0 ? fileName.substring(0, dot) : fileName).toLowerCase(Locale.ROOT);
+            String rel = relativeMenuPath(resourcePath);
+            String id = stripExtension(rel).toLowerCase(Locale.ROOT);
             defaultByMenuId.put(id, resourcePath);
         }
 
         for (Path file : files) {
-            String fileName = file.getFileName().toString();
-            int dot = fileName.lastIndexOf('.');
-            String menuId = (dot > 0 ? fileName.substring(0, dot) : fileName).toLowerCase(Locale.ROOT);
+            String relPath = menusDir.relativize(file).toString().replace('\\', '/');
+            String menuId = stripExtension(relPath).toLowerCase(Locale.ROOT);
             try {
                 String raw = Files.readString(file, StandardCharsets.UTF_8);
                 ConfigDiagnostics diag = new ConfigDiagnostics();
-                ConfigSection section = configManager.parseSection(fileName, new StringReader(raw), diag);
+                ConfigSection section = configManager.parseSection(relPath, new StringReader(raw), diag);
                 if (diag.hasErrors()) {
-                    errors.add(fileName + ": " + diag.formatAll());
+                    errors.add(relPath + ": " + diag.formatAll());
                     if (restoreOrFallback(menuId, previousMenus, defaultByMenuId.get(menuId))) {
                         loaded.add(menuId);
                     }
@@ -123,7 +119,7 @@ public final class MenuDirectoryLoader {
                 registry.loadAndCompile(menuId, section);
                 loaded.add(menuId);
             } catch (Exception ex) {
-                errors.add(fileName + ": " + ex.getMessage());
+                errors.add(relPath + ": " + ex.getMessage());
                 if (restoreOrFallback(menuId, previousMenus, defaultByMenuId.get(menuId))) {
                     loaded.add(menuId);
                 }
@@ -164,20 +160,42 @@ public final class MenuDirectoryLoader {
             if (resourcePath == null || resourcePath.isBlank()) {
                 continue;
             }
-            String fileName = resourcePath.contains("/")
-                    ? resourcePath.substring(resourcePath.lastIndexOf('/') + 1)
-                    : resourcePath;
-            Path target = menusDir.resolve(fileName);
-            if (Files.exists(target)) {
+            String rel = relativeMenuPath(resourcePath);
+            Path target = menusDir.resolve(rel).normalize();
+            if (!target.startsWith(menusDir) || Files.exists(target)) {
                 continue;
             }
             try (InputStream in = resourceProvider.open(resourcePath)) {
                 if (in != null) {
+                    if (target.getParent() != null) {
+                        Files.createDirectories(target.getParent());
+                    }
                     Files.copy(in, target);
                 }
             } catch (IOException ex) {
                 errors.add("Failed to extract default menu " + resourcePath + ": " + ex.getMessage());
             }
         }
+    }
+
+    private static String relativeMenuPath(String resourcePath) {
+        String norm = resourcePath.trim().replace('\\', '/');
+        while (norm.startsWith("/")) {
+            norm = norm.substring(1);
+        }
+        if (norm.startsWith("menus/")) {
+            norm = norm.substring("menus/".length());
+        } else if (norm.contains("/")) {
+            // Preserve only nested path after the top resource folder if not under menus/
+            int idx = norm.lastIndexOf('/');
+            norm = norm.substring(idx + 1);
+        }
+        return norm;
+    }
+
+    private static String stripExtension(String path) {
+        int slash = path.lastIndexOf('/');
+        int dot = path.lastIndexOf('.');
+        return dot > slash ? path.substring(0, dot) : path;
     }
 }

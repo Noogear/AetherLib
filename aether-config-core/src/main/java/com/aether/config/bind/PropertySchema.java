@@ -9,6 +9,7 @@ import com.aether.config.annotation.Key;
 import com.aether.config.annotation.NonBlank;
 import com.aether.config.annotation.Pattern;
 import com.aether.config.annotation.Range;
+import com.aether.config.annotation.RequiresRestart;
 import com.aether.config.annotation.Version;
 import org.jetbrains.annotations.Nullable;
 
@@ -67,6 +68,7 @@ public final class PropertySchema {
     private final @Nullable Pattern patternAnnotation;
     private final @Nullable Check checkAnnotation;
     private final @Nullable Version versionAnnotation;
+    private final @Nullable RequiresRestart requiresRestartAnnotation;
 
     private final @Nullable VarHandle varHandle;
     private final @Nullable MethodHandle getter;
@@ -93,6 +95,7 @@ public final class PropertySchema {
         this.patternAnnotation = getAnn(element, Pattern.class);
         this.checkAnnotation = getAnn(element, Check.class);
         this.versionAnnotation = getAnn(element, Version.class);
+        this.requiresRestartAnnotation = getAnn(element, RequiresRestart.class);
         this.varHandle = varHandle;
         this.getter = getter;
         this.setter = setter;
@@ -221,6 +224,10 @@ public final class PropertySchema {
 
     public @Nullable Version version() {
         return versionAnnotation;
+    }
+
+    public @Nullable RequiresRestart requiresRestart() {
+        return requiresRestartAnnotation;
     }
 
     public @Nullable Object get(Object instance) {

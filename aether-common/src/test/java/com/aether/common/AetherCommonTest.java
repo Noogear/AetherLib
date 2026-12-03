@@ -3,7 +3,7 @@ package com.aether.common;
 import com.aether.common.cooldown.CooldownManager;
 import com.aether.common.format.NumberFormatUtil;
 import com.aether.common.math.FastTrig;
-import com.aether.common.metrics.SlidingSalesTracker;
+import com.aether.common.metrics.SlidingWindowCounter;
 import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
@@ -33,8 +33,8 @@ class AetherCommonTest {
     }
 
     @Test
-    void slidingSalesTrackerAccumulatesAndExpires() {
-        SlidingSalesTracker tracker = new SlidingSalesTracker();
+    void slidingWindowCounterAccumulatesAndExpires() {
+        SlidingWindowCounter tracker = new SlidingWindowCounter();
         long windowMs = 60_000L; // 60 buckets -> 1000ms per bucket
         long t0 = 1_000_000L;
 
@@ -43,13 +43,12 @@ class AetherCommonTest {
         tracker.record(t0 + 30_000, windowMs, 3, 5.0);
 
         var stats = tracker.snapshot(t0 + 30_000, windowMs);
-        assertEquals(18L, stats.soldItems());
-        assertEquals(25.0, stats.revenueDouble(), 0.0001);
+        assertEquals(18L, stats.count());
+        assertEquals(25.0, stats.valueDouble(), 0.0001);
 
-        // Advance beyond full 60s window from t0, only t0+30s remains
         var later = tracker.snapshot(t0 + 65_000, windowMs);
-        assertEquals(3L, later.soldItems());
-        assertEquals(5.0, later.revenueDouble(), 0.0001);
+        assertEquals(3L, later.count());
+        assertEquals(5.0, later.valueDouble(), 0.0001);
     }
 
     @Test
@@ -63,5 +62,19 @@ class AetherCommonTest {
         cm.clear(player, "teleport");
         assertFalse(cm.isOnCooldown(player, "teleport"));
         assertTrue(cm.tryAcquire(player, "teleport", 5_000L));
+    }
+
+    @Test
+    void numberFormatterSupportsWesternAndChineseCompactUnits() {
+        var zh = com.aether.common.format.NumberFormatter.of(com.aether.common.format.NumberFormatConfig.ZH_CN);
+        assertEquals("9999", zh.format(9_999L));
+        assertEquals("1.25万", zh.format(12_500L));
+        assertEquals("2.5亿", zh.format(250_000_000L));
+        assertEquals("¥1.25万", zh.formatCurrency(12_500L));
+        assertEquals("-¥500", zh.formatCurrency(-500.0));
+
+        var us = com.aether.common.format.NumberFormatter.of(com.aether.common.format.NumberFormatConfig.DEFAULT);
+        assertEquals("1.5K", NumberFormatUtil.format(1_500.0, com.aether.common.format.NumberFormatConfig.DEFAULT));
+        assertEquals("$1.5K", us.formatCurrency(1_500.0));
     }
 }

@@ -1,5 +1,6 @@
 package com.aether.config.paper;
 
+import com.aether.common.format.NumberFormatConfig;
 import com.aether.config.codec.CodecRegistry;
 import com.aether.config.codec.ConfigCodec;
 import com.aether.config.diagnostic.ConfigDecodeException;
@@ -10,6 +11,7 @@ import com.aether.config.view.ConfigValue;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import org.jetbrains.annotations.Nullable;
+import net.kyori.adventure.bossbar.BossBar;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextColor;
@@ -30,6 +32,9 @@ import org.bukkit.potion.PotionEffectType;
 import org.bukkit.util.BlockVector;
 import org.bukkit.util.Vector;
 
+import java.math.RoundingMode;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 import java.util.function.Supplier;
 
@@ -66,13 +71,28 @@ public final class PaperCodecs {
                 if (name == null) {
                     throw new ConfigDecodeException("missing particle type");
                 }
-                try {
-                    return Particle.valueOf(name.toUpperCase(Locale.ROOT));
-                } catch (IllegalArgumentException ex) {
+                Particle resolved = ParticleSpec.resolveParticle(name);
+                if (resolved == null) {
                     throw new ConfigDecodeException("unknown Bukkit particle '" + name + "'");
                 }
+                return resolved;
             },
             (p, ctx) -> ConfigNode.ScalarNode.of(p.name())
+    );
+
+    public static final ConfigCodec<SoundSpec> SOUND_SPEC = ConfigCodec.of(
+            PaperCodecs::decodeSoundSpec,
+            (spec, ctx) -> encodeSoundSpec(spec)
+    );
+
+    public static final ConfigCodec<ParticleSpec> PARTICLE_SPEC = ConfigCodec.of(
+            PaperCodecs::decodeParticleSpec,
+            (spec, ctx) -> encodeParticleSpec(spec)
+    );
+
+    public static final ConfigCodec<RichMessageSpec> RICH_MESSAGE_SPEC = ConfigCodec.of(
+            PaperCodecs::decodeRichMessageSpec,
+            (spec, ctx) -> encodeRichMessageSpec(spec)
     );
 
     public static final ConfigCodec<NamespacedKey> NAMESPACED_KEY = ConfigCodec.of(
@@ -125,6 +145,26 @@ public final class PaperCodecs {
     public static final ConfigCodec<Integer> ARGB_COLOR = ConfigCodec.of(
             PaperCodecs::decodeArgbColorValue,
             (argb, ctx) -> ConfigNode.ScalarNode.of(String.format("#%08X", argb))
+    );
+
+    /**
+     * Typed ARGB wrapper registered by default in {@link #registerDefaults(CodecRegistry)} alongside
+     * the explicit {@link #ARGB_COLOR} integer codec.
+     */
+    public record ArgbColor(int argb) {
+        public String toHex() {
+            return String.format("#%08X", argb);
+        }
+    }
+
+    public static final ConfigCodec<ArgbColor> ARGB_COLOR_VALUE = ConfigCodec.of(
+            val -> new ArgbColor(decodeArgbColorValue(val)),
+            (c, ctx) -> ConfigNode.ScalarNode.of(String.format("#%08X", c != null ? c.argb() : DEFAULT_BACKGROUND_COLOR))
+    );
+
+    public static final ConfigCodec<NumberFormatConfig> NUMBER_FORMAT_CONFIG = ConfigCodec.of(
+            PaperCodecs::decodeNumberFormatConfig,
+            (cfg, ctx) -> encodeNumberFormatConfig(cfg)
     );
 
     /**
@@ -347,6 +387,11 @@ public final class PaperCodecs {
         return registry
                 .register(Material.class, MATERIAL)
                 .register(Particle.class, PARTICLE)
+                .register(SoundSpec.class, SOUND_SPEC)
+                .register(ParticleSpec.class, PARTICLE_SPEC)
+                .register(RichMessageSpec.class, RICH_MESSAGE_SPEC)
+                .register(NumberFormatConfig.class, NUMBER_FORMAT_CONFIG)
+                .register(ArgbColor.class, ARGB_COLOR_VALUE)
                 .register(NamespacedKey.class, NAMESPACED_KEY)
                 .register(Key.class, ADVENTURE_KEY)
                 .register(Component.class, COMPONENT)
@@ -361,6 +406,211 @@ public final class PaperCodecs {
                 .register(Biome.class, BIOME)
                 .register(Enchantment.class, ENCHANTMENT)
                 .register(EntityType.class, ENTITY_TYPE);
+    }
+
+    private static SoundSpec decodeSoundSpec(ConfigValue val) {
+        if (val.isNull()) {
+            return SoundSpec.NONE;
+        }
+        if (val.node() instanceof ConfigNode.MapNode) {
+            ConfigSection sec = val.asSection();
+            if (!sec.getBoolean("enabled", true)) {
+                return SoundSpec.NONE;
+            }
+            String key = sec.getString("key", sec.getString("sound", sec.getString("name", "")));
+            if (key == null || key.isBlank()) {
+                return SoundSpec.NONE;
+            }
+            net.kyori.adventure.sound.Sound.Source src = SoundSpec.trySource(sec.getString("source", "MASTER"));
+            float vol = (float) sec.getDouble("volume", 1.0);
+            float pitch = (float) sec.getDouble("pitch", 1.0);
+            return new SoundSpec(key, src != null ? src : net.kyori.adventure.sound.Sound.Source.MASTER, vol, pitch);
+        }
+        return SoundSpec.parse(val.asString(""));
+    }
+
+    private static ConfigNode encodeSoundSpec(SoundSpec spec) {
+        if (spec == null || spec.isSilent()) {
+            return ConfigNode.ScalarNode.of("none");
+        }
+        return ConfigNode.ScalarNode.of(spec.toCompactString());
+    }
+
+    private static ParticleSpec decodeParticleSpec(ConfigValue val) {
+        if (val.isNull()) {
+            return ParticleSpec.NONE;
+        }
+        if (val.node() instanceof ConfigNode.MapNode) {
+            ConfigSection sec = val.asSection();
+            if (!sec.getBoolean("enabled", true)) {
+                return ParticleSpec.NONE;
+            }
+            String type = sec.getString("type", sec.getString("particle", ""));
+            if (type == null || type.isBlank()) {
+                return ParticleSpec.NONE;
+            }
+            int count = sec.getInt("count", 6);
+            double uniformOffset = sec.getDouble("offset", 0.0);
+            double ox = sec.has("offset-x") ? sec.getDouble("offset-x", uniformOffset) : uniformOffset;
+            double oy = sec.has("offset-y") ? sec.getDouble("offset-y", uniformOffset) : uniformOffset;
+            double oz = sec.has("offset-z") ? sec.getDouble("offset-z", uniformOffset) : uniformOffset;
+            double speed = sec.getDouble("speed", 0.02);
+            boolean longDistance = sec.getBoolean("long-distance", false);
+            Color dustColor = null;
+            if (sec.has("dust-color") || sec.has("color")) {
+                String rawColor = sec.has("dust-color") ? sec.getString("dust-color", "") : sec.getString("color", "");
+                if (rawColor != null && !rawColor.isBlank()) {
+                    dustColor = Color.fromARGB(decodeArgbColor(rawColor, Color.WHITE.asARGB()));
+                }
+            }
+            float dustSize = (float) sec.getDouble("dust-size", 1.0);
+            Material blockMat = sec.has("block") ? Material.matchMaterial(sec.getString("block", "")) : null;
+            Material itemMat = sec.has("item") ? Material.matchMaterial(sec.getString("item", "")) : null;
+            return new ParticleSpec(type, count, ox, oy, oz, speed, longDistance, dustColor, dustSize, blockMat, itemMat);
+        }
+        return ParticleSpec.parse(val.asString(""));
+    }
+
+    private static ConfigNode encodeParticleSpec(ParticleSpec spec) {
+        if (spec == null || spec.isDisabled()) {
+            return ConfigNode.ScalarNode.of("none");
+        }
+        java.util.List<ConfigNode.MapEntry> entries = new java.util.ArrayList<>();
+        entries.add(ConfigNode.MapEntry.of("type", ConfigNode.ScalarNode.of(spec.type())));
+        entries.add(ConfigNode.MapEntry.of("count", ConfigNode.ScalarNode.of(spec.count())));
+        entries.add(ConfigNode.MapEntry.of("offset-x", ConfigNode.ScalarNode.of(spec.offsetX())));
+        entries.add(ConfigNode.MapEntry.of("offset-y", ConfigNode.ScalarNode.of(spec.offsetY())));
+        entries.add(ConfigNode.MapEntry.of("offset-z", ConfigNode.ScalarNode.of(spec.offsetZ())));
+        entries.add(ConfigNode.MapEntry.of("speed", ConfigNode.ScalarNode.of(spec.speed())));
+        if (spec.longDistance()) {
+            entries.add(ConfigNode.MapEntry.of("long-distance", ConfigNode.ScalarNode.of(true)));
+        }
+        if (spec.dustColor() != null) {
+            entries.add(ConfigNode.MapEntry.of("dust-color", ConfigNode.ScalarNode.of(String.format("#%06X", spec.dustColor().asRGB()))));
+            entries.add(ConfigNode.MapEntry.of("dust-size", ConfigNode.ScalarNode.of(spec.dustSize())));
+        }
+        if (spec.blockMaterial() != null) {
+            entries.add(ConfigNode.MapEntry.of("block", ConfigNode.ScalarNode.of(spec.blockMaterial().name())));
+        }
+        if (spec.itemMaterial() != null) {
+            entries.add(ConfigNode.MapEntry.of("item", ConfigNode.ScalarNode.of(spec.itemMaterial().name())));
+        }
+        return ConfigNode.MapNode.ofEntries(entries);
+    }
+
+    private static RichMessageSpec decodeRichMessageSpec(ConfigValue val) {
+        if (val.isNull()) {
+            return new RichMessageSpec(null, null, null, null, RichMessageSpec.DEFAULT_FADE_IN_MS,
+                    RichMessageSpec.DEFAULT_STAY_MS, RichMessageSpec.DEFAULT_FADE_OUT_MS, null);
+        }
+        if (val.node() instanceof ConfigNode.MapNode) {
+            ConfigSection sec = val.asSection();
+            String chat = sec.has("chat") ? sec.getString("chat", null) : null;
+            String actionbar = sec.has("actionbar") ? sec.getString("actionbar", null) : null;
+            String title = sec.has("title") ? sec.getString("title", null) : null;
+            String subtitle = sec.has("subtitle") ? sec.getString("subtitle", null) : null;
+            long fadeIn = sec.getLong("fade-in", RichMessageSpec.DEFAULT_FADE_IN_MS);
+            long stay = sec.getLong("stay", RichMessageSpec.DEFAULT_STAY_MS);
+            long fadeOut = sec.getLong("fade-out", RichMessageSpec.DEFAULT_FADE_OUT_MS);
+            SoundSpec sound = sec.has("sound") ? decodeSoundSpec(sec.valueExact("sound")) : null;
+            String bossbar = sec.has("bossbar") ? sec.getString("bossbar", null) : null;
+            BossBar.Color barColor = RichMessageSpec.parseBossBarColor(sec.getString("bossbar-color", null), BossBar.Color.PURPLE);
+            BossBar.Overlay barOverlay = RichMessageSpec.parseBossBarOverlay(sec.getString("bossbar-overlay", null), BossBar.Overlay.PROGRESS);
+            float barProgress = (float) sec.getDouble("bossbar-progress", 1.0);
+            long barDuration = sec.getLong("bossbar-duration-ms", RichMessageSpec.DEFAULT_BOSSBAR_DURATION_MS);
+            return new RichMessageSpec(
+                    chat, actionbar, title, subtitle, fadeIn, stay, fadeOut, sound,
+                    bossbar, barColor, barOverlay, barProgress, barDuration
+            );
+        }
+        return new RichMessageSpec(val.asString(""), null, null, null,
+                RichMessageSpec.DEFAULT_FADE_IN_MS, RichMessageSpec.DEFAULT_STAY_MS, RichMessageSpec.DEFAULT_FADE_OUT_MS, null);
+    }
+
+    private static ConfigNode encodeRichMessageSpec(RichMessageSpec spec) {
+        if (spec == null || spec.isEmpty()) {
+            return ConfigNode.ScalarNode.of("");
+        }
+        if (spec.actionbar() == null && spec.title() == null && spec.subtitle() == null
+                && spec.bossbar() == null && (spec.sound() == null || spec.sound().isSilent())) {
+            return ConfigNode.ScalarNode.of(spec.chat() != null ? spec.chat() : "");
+        }
+        java.util.List<ConfigNode.MapEntry> entries = new java.util.ArrayList<>();
+        if (spec.chat() != null) entries.add(ConfigNode.MapEntry.of("chat", ConfigNode.ScalarNode.of(spec.chat())));
+        if (spec.actionbar() != null) entries.add(ConfigNode.MapEntry.of("actionbar", ConfigNode.ScalarNode.of(spec.actionbar())));
+        if (spec.title() != null) entries.add(ConfigNode.MapEntry.of("title", ConfigNode.ScalarNode.of(spec.title())));
+        if (spec.subtitle() != null) entries.add(ConfigNode.MapEntry.of("subtitle", ConfigNode.ScalarNode.of(spec.subtitle())));
+        if (spec.fadeInMs() != RichMessageSpec.DEFAULT_FADE_IN_MS) entries.add(ConfigNode.MapEntry.of("fade-in", ConfigNode.ScalarNode.of(spec.fadeInMs())));
+        if (spec.stayMs() != RichMessageSpec.DEFAULT_STAY_MS) entries.add(ConfigNode.MapEntry.of("stay", ConfigNode.ScalarNode.of(spec.stayMs())));
+        if (spec.fadeOutMs() != RichMessageSpec.DEFAULT_FADE_OUT_MS) entries.add(ConfigNode.MapEntry.of("fade-out", ConfigNode.ScalarNode.of(spec.fadeOutMs())));
+        if (spec.bossbar() != null) {
+            entries.add(ConfigNode.MapEntry.of("bossbar", ConfigNode.ScalarNode.of(spec.bossbar())));
+            if (spec.bossbarColor() != BossBar.Color.PURPLE) {
+                entries.add(ConfigNode.MapEntry.of("bossbar-color", ConfigNode.ScalarNode.of(spec.bossbarColor().name())));
+            }
+            if (spec.bossbarOverlay() != BossBar.Overlay.PROGRESS) {
+                entries.add(ConfigNode.MapEntry.of("bossbar-overlay", ConfigNode.ScalarNode.of(spec.bossbarOverlay().name())));
+            }
+            if (Math.abs(spec.bossbarProgress() - 1.0f) > 0.001f) {
+                entries.add(ConfigNode.MapEntry.of("bossbar-progress", ConfigNode.ScalarNode.of(spec.bossbarProgress())));
+            }
+            if (spec.bossbarDurationMs() != RichMessageSpec.DEFAULT_BOSSBAR_DURATION_MS) {
+                entries.add(ConfigNode.MapEntry.of("bossbar-duration-ms", ConfigNode.ScalarNode.of(spec.bossbarDurationMs())));
+            }
+        }
+        if (spec.sound() != null && !spec.sound().isSilent()) {
+            entries.add(ConfigNode.MapEntry.of("sound", encodeSoundSpec(spec.sound())));
+        }
+        return ConfigNode.MapNode.ofEntries(entries);
+    }
+
+    private static NumberFormatConfig decodeNumberFormatConfig(ConfigValue val) {
+        if (val.isNull()) {
+            return NumberFormatConfig.DEFAULT;
+        }
+        if (val.node() instanceof ConfigNode.ScalarNode) {
+            String preset = val.asString("DEFAULT").trim().toUpperCase(Locale.ROOT).replace('-', '_');
+            return "ZH_CN".equals(preset) || "ZH".equals(preset) ? NumberFormatConfig.ZH_CN : NumberFormatConfig.DEFAULT;
+        }
+        ConfigSection sec = val.asSection();
+        String localeRaw = sec.getString("locale", "en_US");
+        Locale locale = (localeRaw != null && !localeRaw.isBlank())
+                ? Locale.forLanguageTag(localeRaw.trim().replace('_', '-'))
+                : Locale.US;
+        boolean compact = sec.getBoolean("compact", true);
+        int precision = sec.getInt("precision", 2);
+        RoundingMode rm = RoundingMode.HALF_UP;
+        String rmRaw = sec.getString("rounding-mode", null);
+        if (rmRaw != null && !rmRaw.isBlank()) {
+            try {
+                rm = RoundingMode.valueOf(rmRaw.trim().toUpperCase(Locale.ROOT).replace('-', '_'));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        long step = sec.getLong("compact-step", locale.getLanguage().equals("zh") ? 10_000L : 1_000L);
+        List<String> suffixes = sec.has("compact-suffixes")
+                ? sec.getStringList("compact-suffixes")
+                : (step >= 10_000L ? NumberFormatConfig.DEFAULT_ZH_SUFFIXES : NumberFormatConfig.DEFAULT_WESTERN_SUFFIXES);
+        String symbol = sec.getString("currency-symbol", NumberFormatConfig.DEFAULT.currencySymbol());
+        boolean prefix = sec.getBoolean("currency-prefix", true);
+        String sep = sec.getString("currency-separator", "");
+        return new NumberFormatConfig(locale, compact, precision, rm, step, suffixes, symbol, prefix, sep);
+    }
+
+    private static ConfigNode encodeNumberFormatConfig(NumberFormatConfig cfg) {
+        NumberFormatConfig c = cfg != null ? cfg : NumberFormatConfig.DEFAULT;
+        List<ConfigNode.MapEntry> entries = new ArrayList<>();
+        entries.add(ConfigNode.MapEntry.of("locale", ConfigNode.ScalarNode.of(c.locale().toString())));
+        entries.add(ConfigNode.MapEntry.of("compact", ConfigNode.ScalarNode.of(c.compact())));
+        entries.add(ConfigNode.MapEntry.of("precision", ConfigNode.ScalarNode.of(c.precision())));
+        entries.add(ConfigNode.MapEntry.of("rounding-mode", ConfigNode.ScalarNode.of(c.roundingMode().name())));
+        entries.add(ConfigNode.MapEntry.of("compact-step", ConfigNode.ScalarNode.of(c.compactStep())));
+        entries.add(ConfigNode.MapEntry.of("compact-suffixes", ConfigNode.ListNode.of(
+                c.compactSuffixes().stream().<ConfigNode>map(ConfigNode.ScalarNode::of).toList())));
+        entries.add(ConfigNode.MapEntry.of("currency-symbol", ConfigNode.ScalarNode.of(c.currencySymbol())));
+        entries.add(ConfigNode.MapEntry.of("currency-prefix", ConfigNode.ScalarNode.of(c.currencyPrefix())));
+        entries.add(ConfigNode.MapEntry.of("currency-separator", ConfigNode.ScalarNode.of(c.currencySeparator())));
+        return ConfigNode.MapNode.ofEntries(entries);
     }
 
     private static Vector decodeVector(ConfigValue val) {

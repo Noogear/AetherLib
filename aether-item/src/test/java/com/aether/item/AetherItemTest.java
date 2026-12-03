@@ -119,4 +119,40 @@ class AetherItemTest {
         assertFalse(tpl.isFullyStatic());
         assertEquals(Material.STONE, tpl.material());
     }
+
+    @Test
+    void decodesBannerPatternsAndModernItemSpecFields(@TempDir Path tempDir) throws Exception {
+        Path file = tempDir.resolve("modern.yml");
+        Files.writeString(file, """
+                item:
+                  material: WHITE_BANNER
+                  amount: 90
+                  max-stack-size: 99
+                  glint-override: false
+                  tooltip-style: aether:fancy
+                  rarity: EPIC
+                  unbreakable: true
+                  banner-patterns:
+                    - 'RED:CREEPER'
+                    - 'BLUE:STRIPE_TOP'
+                short-item: 'STONE'
+                """, StandardCharsets.UTF_8);
+        ConfigManager cm = ConfigManager.builder()
+                .format(YamlFormat.create())
+                .codecs(r -> r.register(GuiItemSpec.class, ItemCodecs.GUI_ITEM_SPEC))
+                .build();
+        ItemHolder loaded = cm.load(ItemHolder.class, file).get();
+        GuiItemSpec spec = loaded.item();
+        assertEquals(90, spec.amount());
+        assertEquals(Integer.valueOf(99), spec.maxStackSize());
+        assertEquals(Boolean.FALSE, spec.glintOverride());
+        assertEquals("aether:fancy", spec.tooltipStyle());
+        assertEquals("EPIC", spec.rarity());
+        assertTrue(spec.unbreakable());
+        assertEquals(List.of("RED:CREEPER", "BLUE:STRIPE_TOP"), spec.bannerPatterns());
+
+        GuiItemSpec overridden = spec.withFallbackIcon("BLUE_BANNER", null, false);
+        assertEquals(List.of("RED:CREEPER", "BLUE:STRIPE_TOP"), overridden.bannerPatterns());
+        assertEquals(Boolean.FALSE, overridden.glintOverride());
+    }
 }

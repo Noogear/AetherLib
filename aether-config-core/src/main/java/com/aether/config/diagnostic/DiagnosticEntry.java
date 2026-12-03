@@ -22,6 +22,10 @@ public record DiagnosticEntry(
     }
 
     public String format() {
+        return format("Hint: ");
+    }
+
+    public String format(String hintLabel) {
         StringBuilder sb = new StringBuilder();
         sb.append('[').append(severity.name()).append(']')
           .append(" [").append(category.label()).append("] ");
@@ -55,7 +59,8 @@ public record DiagnosticEntry(
         }
 
         if (hint != null && !hint.isBlank()) {
-            sb.append("\n  Hint: ").append(hint);
+            String label = (hintLabel != null && !hintLabel.isEmpty()) ? hintLabel : "Hint: ";
+            sb.append("\n  ").append(label).append(hint);
         }
         return sb.toString();
     }

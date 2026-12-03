@@ -13,7 +13,9 @@ public record ProtectionConfig(
     List<String> ignoredWorlds,
     List<String> ignoredListeners,
     boolean reportCulprit,
-    int cacheSeconds
+    int cacheSeconds,
+    boolean logDenials,
+    List<String> excludedPlugins
 ) {
 
     public static final ProtectionConfig DEFAULT = new ProtectionConfig(
@@ -23,7 +25,9 @@ public record ProtectionConfig(
         List.of(),
         List.of(),
         true,
-        30
+        30,
+        false,
+        List.of()
     );
 
     public ProtectionConfig {
@@ -31,7 +35,20 @@ public record ProtectionConfig(
         if (probePolicy == null) probePolicy = ProbePolicy.ANY_ALLOW;
         ignoredWorlds = ignoredWorlds == null ? List.of() : List.copyOf(ignoredWorlds);
         ignoredListeners = ignoredListeners == null ? List.of() : List.copyOf(ignoredListeners);
+        excludedPlugins = excludedPlugins == null ? List.of() : List.copyOf(excludedPlugins);
         if (cacheSeconds < 0) cacheSeconds = 0;
+    }
+
+    public ProtectionConfig(
+        boolean disabled,
+        ProbeMode probeMode,
+        ProbePolicy probePolicy,
+        List<String> ignoredWorlds,
+        List<String> ignoredListeners,
+        boolean reportCulprit,
+        int cacheSeconds
+    ) {
+        this(disabled, probeMode, probePolicy, ignoredWorlds, ignoredListeners, reportCulprit, cacheSeconds, reportCulprit, List.of());
     }
 
     public boolean enabled() {

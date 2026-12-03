@@ -1,7 +1,12 @@
 package com.aether.packet;
 
+import com.aether.config.paper.ParticleSpec;
 import com.aether.runtime.spatial.BlockPos;
 import com.github.retrooper.packetevents.protocol.particle.Particle;
+import com.github.retrooper.packetevents.protocol.particle.data.ParticleBlockStateData;
+import com.github.retrooper.packetevents.protocol.particle.data.ParticleData;
+import com.github.retrooper.packetevents.protocol.particle.data.ParticleDustData;
+import com.github.retrooper.packetevents.protocol.particle.data.ParticleItemStackData;
 import com.github.retrooper.packetevents.protocol.particle.type.ParticleType;
 import com.github.retrooper.packetevents.protocol.particle.type.ParticleTypes;
 import com.github.retrooper.packetevents.protocol.player.User;
@@ -59,6 +64,51 @@ public final class ParticleEmitter {
         return resolved;
     }
 
+    public static ParticleData dustData(int r, int g, int b, float scale) {
+        return new ParticleDustData(Math.max(0.01f, scale), r, g, b);
+    }
+
+    public static ParticleData blockData(org.bukkit.block.data.BlockData blockData) {
+        return new ParticleBlockStateData(SpigotConversionUtil.fromBukkitBlockData(blockData));
+    }
+
+    public static ParticleData itemData(org.bukkit.inventory.ItemStack stack) {
+        return new ParticleItemStackData(SpigotConversionUtil.fromBukkitItemStack(stack));
+    }
+
+    public static @Nullable ParticleData buildData(ParticleSpec spec) {
+        if (spec == null || spec.isDisabled()) {
+            return null;
+        }
+        if (spec.dustColor() != null) {
+            org.bukkit.Color c = spec.dustColor();
+            return dustData(c.getRed(), c.getGreen(), c.getBlue(), spec.dustSize());
+        }
+        if (spec.blockMaterial() != null && spec.blockMaterial().isBlock()) {
+            return blockData(spec.blockMaterial().createBlockData());
+        }
+        if (spec.itemMaterial() != null && spec.itemMaterial().isItem()) {
+            return itemData(new org.bukkit.inventory.ItemStack(spec.itemMaterial()));
+        }
+        return null;
+    }
+
+    public void emit(Collection<User> viewers, @Nullable ParticleSpec spec, double x, double y, double z) {
+        if (spec == null || spec.isDisabled() || viewers.isEmpty()) {
+            return;
+        }
+        Vector3f offset = new Vector3f((float) spec.offsetX(), (float) spec.offsetY(), (float) spec.offsetZ());
+        emitSingle(viewers, spec.type(), x, y, z, offset, (float) spec.speed(), spec.count(), spec.longDistance(), buildData(spec));
+    }
+
+    public void emitAtPoints(Collection<User> viewers, @Nullable ParticleSpec spec, List<Vector3d> points) {
+        if (spec == null || spec.isDisabled() || viewers.isEmpty() || points.isEmpty()) {
+            return;
+        }
+        Vector3f offset = new Vector3f((float) spec.offsetX(), (float) spec.offsetY(), (float) spec.offsetZ());
+        emitAtPoints(viewers, spec.type(), points, offset, (float) spec.speed(), spec.count(), spec.longDistance(), buildData(spec));
+    }
+
     @SuppressWarnings({"rawtypes", "unchecked"})
     public void emitSingle(
             Collection<User> viewers,
@@ -70,6 +120,22 @@ public final class ParticleEmitter {
             float maxSpeed,
             int count
     ) {
+        emitSingle(viewers, particleName, x, y, z, offset, maxSpeed, count, false, null);
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public void emitSingle(
+            Collection<User> viewers,
+            @Nullable String particleName,
+            double x,
+            double y,
+            double z,
+            Vector3f offset,
+            float maxSpeed,
+            int count,
+            boolean longDistance,
+            @Nullable ParticleData data
+    ) {
         if (viewers.isEmpty()) {
             return;
         }
@@ -77,9 +143,10 @@ public final class ParticleEmitter {
         if (type == null) {
             return;
         }
+        Particle particle = data != null ? new Particle(type, data) : new Particle(type);
         PacketWrapper<?> packet = new WrapperPlayServerParticle(
-                new Particle(type),
-                false,
+                particle,
+                longDistance,
                 new Vector3d(x, y, z),
                 offset != null ? offset : DEFAULT_BLOCK_OFFSET,
                 maxSpeed,
@@ -97,6 +164,20 @@ public final class ParticleEmitter {
             float maxSpeed,
             int count
     ) {
+        emitAtPoints(viewers, particleName, points, offset, maxSpeed, count, false, null);
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    public void emitAtPoints(
+            Collection<User> viewers,
+            @Nullable String particleName,
+            List<Vector3d> points,
+            Vector3f offset,
+            float maxSpeed,
+            int count,
+            boolean longDistance,
+            @Nullable ParticleData data
+    ) {
         if (viewers.isEmpty() || points.isEmpty()) {
             return;
         }
@@ -104,12 +185,12 @@ public final class ParticleEmitter {
         if (type == null) {
             return;
         }
-        Particle particle = new Particle(type);
+        Particle particle = data != null ? new Particle(type, data) : new Particle(type);
         Vector3f effectiveOffset = offset != null ? offset : DEFAULT_BLOCK_OFFSET;
         int amount = Math.max(1, count);
         if (points.size() == 1) {
             PacketWrapper<?> packet = new WrapperPlayServerParticle(
-                    particle, false, points.get(0), effectiveOffset, maxSpeed, amount
+                    particle, longDistance, points.get(0), effectiveOffset, maxSpeed, amount
             );
             dispatcher.broadcastSharedPacket(viewers, packet);
             return;
@@ -117,7 +198,7 @@ public final class ParticleEmitter {
         List<PacketWrapper<?>> batch = new ArrayList<>(points.size());
         for (int i = 0, size = points.size(); i < size; i++) {
             batch.add(new WrapperPlayServerParticle(
-                    particle, false, points.get(i), effectiveOffset, maxSpeed, amount
+                    particle, longDistance, points.get(i), effectiveOffset, maxSpeed, amount
             ));
         }
         dispatcher.broadcastSharedBatch(viewers, batch);

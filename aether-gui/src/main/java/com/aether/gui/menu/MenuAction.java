@@ -27,12 +27,14 @@ import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 /**
@@ -105,7 +107,15 @@ public interface MenuAction {
             case "command" -> compilePlayerCommandAction(payload);
             case "console" -> compileConsoleCommandAction(payload);
             case "call" -> compileCallAction(payload, registry);
-            default -> compileCallAction(trimmed, registry);
+            default -> {
+                BiFunction<String, MenuRegistry, MenuAction> customPrefix =
+                        registry != null ? registry.findActionPrefix(prefix) : null;
+                if (customPrefix != null) {
+                    MenuAction compiled = customPrefix.apply(payload, registry);
+                    yield compiled != null ? compiled : NOOP;
+                }
+                yield compileCallAction(trimmed, registry);
+            }
         };
     }
 
@@ -393,10 +403,6 @@ public interface MenuAction {
                 int nextIdx = i + 1;
                 if (nextIdx < n && player != null && Bukkit.getServer() != null) {
                     Plugin plugin = registry != null ? registry.plugin() : null;
-                    if (plugin == null) {
-                        Plugin[] plugins = Bukkit.getPluginManager().getPlugins();
-                        plugin = plugins.length > 0 ? plugins[0] : null;
-                    }
                     if (plugin != null && plugin.isEnabled()) {
                         player.getScheduler().runDelayed(plugin, t -> executeChainFrom(actions, nextIdx, click, player, session, registry), null, delay.ticks());
                         return;
@@ -532,11 +538,25 @@ public interface MenuAction {
 
     private static MenuAction compileTitleAction(String payload) {
         if (payload.isEmpty()) return NOOP;
-        int sep = payload.indexOf('|');
-        String rawTitle = sep >= 0 ? payload.substring(0, sep).trim() : payload;
-        String rawSub = sep >= 0 ? payload.substring(sep + 1).trim() : "";
+        String[] parts = payload.split("\\|", -1);
+        String rawTitle = parts[0].trim();
+        String rawSub = parts.length > 1 ? parts[1].trim() : "";
+        Title.Times times = null;
+        if (parts.length > 2) {
+            long fadeInTicks = parseTicks(parts[2], 10L);
+            long stayTicks = parts.length > 3 ? parseTicks(parts[3], 70L) : 70L;
+            long fadeOutTicks = parts.length > 4 ? parseTicks(parts[4], 20L) : 20L;
+            times = Title.Times.times(
+                    Duration.ofMillis(fadeInTicks * 50L),
+                    Duration.ofMillis(stayTicks * 50L),
+                    Duration.ofMillis(fadeOutTicks * 50L)
+            );
+        }
+        Title.Times finalTimes = times;
         if (!GuiItems.containsDynamicToken(rawTitle) && !GuiItems.containsDynamicToken(rawSub)) {
-            Title precompiled = Title.title(GuiItems.mm(rawTitle), GuiItems.mm(rawSub));
+            Title precompiled = finalTimes != null
+                    ? Title.title(GuiItems.mm(rawTitle), GuiItems.mm(rawSub), finalTimes)
+                    : Title.title(GuiItems.mm(rawTitle), GuiItems.mm(rawSub));
             return new PlayerAwareAction() {
                 @Override
                 public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
@@ -550,33 +570,89 @@ public interface MenuAction {
                 TagResolver[] merged = mergePlayer(player, session.resolveResolvers(player));
                 String expTitle = MenuLocalization.expand(rawTitle, player, registry);
                 String expSub = MenuLocalization.expand(rawSub, player, registry);
-                player.showTitle(Title.title(GuiItems.mm(expTitle, merged), GuiItems.mm(expSub, merged)));
+                Title title = finalTimes != null
+                        ? Title.title(GuiItems.mm(expTitle, merged), GuiItems.mm(expSub, merged), finalTimes)
+                        : Title.title(GuiItems.mm(expTitle, merged), GuiItems.mm(expSub, merged));
+                player.showTitle(title);
             }
         };
     }
 
+    private static long parseTicks(String raw, long fallback) {
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        try {
+            return Math.max(0L, Long.parseLong(raw.trim()));
+        } catch (NumberFormatException ignored) {
+            return fallback;
+        }
+    }
+
     private static MenuAction compilePlayerCommandAction(String payload) {
         if (payload.isEmpty()) return NOOP;
-        String[] segments = splitPlayerToken(payload);
+        boolean hasTokens = payload.indexOf('{') >= 0;
         return new PlayerAwareAction() {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
-                player.performCommand(segments == null ? payload : joinSegments(segments, player.getName()));
+                player.performCommand(hasTokens ? expandCommandTokens(payload, player, session) : payload);
             }
         };
     }
 
     private static MenuAction compileConsoleCommandAction(String payload) {
         if (payload.isEmpty()) return NOOP;
-        String[] segments = splitPlayerToken(payload);
+        boolean hasTokens = payload.indexOf('{') >= 0;
         return new PlayerAwareAction() {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
                 if (Bukkit.getServer() != null) {
-                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), segments == null ? payload : joinSegments(segments, player.getName()));
+                    Bukkit.dispatchCommand(
+                            Bukkit.getConsoleSender(),
+                            hasTokens ? expandCommandTokens(payload, player, session) : payload
+                    );
                 }
             }
         };
+    }
+
+    static String expandCommandTokens(String template, Player player, @Nullable MenuSession session) {
+        if (template.indexOf('{') < 0) {
+            return template;
+        }
+        StringBuilder out = new StringBuilder(template.length() + 16);
+        int cursor = 0;
+        int len = template.length();
+        while (cursor < len) {
+            int open = template.indexOf('{', cursor);
+            if (open < 0) {
+                out.append(template, cursor, len);
+                break;
+            }
+            int close = template.indexOf('}', open + 1);
+            if (close < 0) {
+                out.append(template, cursor, len);
+                break;
+            }
+            out.append(template, cursor, open);
+            String key = template.substring(open + 1, close).trim();
+            if ("player".equalsIgnoreCase(key)) {
+                out.append(player.getName());
+            } else if ("uuid".equalsIgnoreCase(key)) {
+                out.append(player.getUniqueId());
+            } else if (session != null) {
+                String resolved = session.resolveConditionValue(key, player);
+                if (!resolved.isEmpty()) {
+                    out.append(resolved);
+                } else {
+                    out.append(template, open, close + 1);
+                }
+            } else {
+                out.append(template, open, close + 1);
+            }
+            cursor = close + 1;
+        }
+        return out.toString();
     }
 
     private static MenuAction compileCallAction(String payload, @Nullable MenuRegistry registry) {

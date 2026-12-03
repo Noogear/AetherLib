@@ -28,6 +28,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiConsumer;
+import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -45,6 +46,7 @@ public final class MenuRegistry {
     private final ConcurrentHashMap<Character, Pane> sharedSubPanes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Pane> scopedSubPanes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ActionEntry> actionHandlers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, BiFunction<String, MenuRegistry, MenuAction>> actionPrefixes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, MenuDataSource<?>> dataSources = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, BiPredicate<Player, String>> conditionEvaluators = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, MenuCondition> compiledConditions = new ConcurrentHashMap<>();
@@ -55,6 +57,7 @@ public final class MenuRegistry {
     private volatile @Nullable Plugin plugin;
     private volatile @Nullable MessageBundle messages;
     private volatile Function<Player, Locale> localeResolver = Player::locale;
+    private volatile MenuParser.MenuDefaults menuDefaults = MenuParser.MenuDefaults.DEFAULT;
 
     public MenuRegistry() {
     }
@@ -99,6 +102,37 @@ public final class MenuRegistry {
         }
         MessageBundle bundle = this.messages;
         return bundle != null ? bundle.defaultLocale() : null;
+    }
+
+    public MenuRegistry setMenuDefaults(@Nullable MenuParser.MenuDefaults defaults) {
+        this.menuDefaults = defaults != null ? defaults : MenuParser.MenuDefaults.DEFAULT;
+        return this;
+    }
+
+    public MenuParser.MenuDefaults menuDefaults() {
+        return menuDefaults;
+    }
+
+    public MenuRegistry registerActionPrefix(
+            String prefix,
+            BiFunction<String, MenuRegistry, MenuAction> compiler
+    ) {
+        Objects.requireNonNull(prefix, "prefix");
+        Objects.requireNonNull(compiler, "compiler");
+        actionPrefixes.put(prefix.trim().toLowerCase(Locale.ROOT), compiler);
+        compiledIconActions.clear();
+        return this;
+    }
+
+    public @Nullable BiFunction<String, MenuRegistry, MenuAction> findActionPrefix(@Nullable String prefix) {
+        if (prefix == null || prefix.isBlank()) {
+            return null;
+        }
+        return actionPrefixes.get(prefix.trim().toLowerCase(Locale.ROOT));
+    }
+
+    public boolean hasActionPrefix(@Nullable String prefix) {
+        return findActionPrefix(prefix) != null;
     }
 
     public GuiSharedCache sharedCache() {
@@ -272,7 +306,7 @@ public final class MenuRegistry {
     }
 
     public CompiledMenu loadAndCompile(String id, ConfigSection section) {
-        return compile(MenuParser.parse(id, section));
+        return compile(MenuParser.parse(id, section, menuDefaults));
     }
 
     public CompiledMenu compile(MenuSpec spec) {
@@ -353,6 +387,9 @@ public final class MenuRegistry {
     }
 
     private void validateMenuSpec(MenuSpec spec, Set<String> knownMenuIds, List<String> warnings) {
+        for (String t : spec.titles()) {
+            validateLangTokens(spec.id(), "title", t, warnings);
+        }
         validateActionLines(spec.id(), "events.open", spec.openActions(), knownMenuIds, warnings);
         validateActionLines(spec.id(), "events.close", spec.closeActions(), knownMenuIds, warnings);
         for (MenuIconSpec icon : spec.icons().values()) {
@@ -361,6 +398,12 @@ public final class MenuRegistry {
     }
 
     private void validateIconSpec(MenuSpec spec, MenuIconSpec icon, Set<String> knownMenuIds, List<String> warnings) {
+        if (icon.display() != null) {
+            validateLangTokens(spec.id(), "icons." + icon.symbol() + ".display.name", icon.display().name(), warnings);
+            for (String line : icon.display().lore()) {
+                validateLangTokens(spec.id(), "icons." + icon.symbol() + ".display.lore", line, warnings);
+            }
+        }
         if (icon.source() != null && !hasDataSource(icon.source())) {
             warnings.add("Menu '" + spec.id() + "' icon '" + icon.symbol() + "' references unregistered source '" + icon.source() + "'");
         }
@@ -372,6 +415,32 @@ public final class MenuRegistry {
         }
         for (MenuIconSpec sub : icon.subIcons()) {
             validateIconSpec(spec, sub, knownMenuIds, warnings);
+        }
+    }
+
+    private void validateLangTokens(String menuId, String location, @Nullable String text, List<String> warnings) {
+        MessageBundle bundle = this.messages;
+        if (bundle == null || text == null || !MenuLocalization.containsLangToken(text)) {
+            return;
+        }
+        int len = text.length();
+        int i = 0;
+        while (i < len) {
+            char open = text.charAt(i);
+            if ((open == '<' || open == '{') && i + 6 < len && text.regionMatches(true, i + 1, "lang:", 0, 5)) {
+                char close = open == '<' ? '>' : '}';
+                int keyStart = i + 6;
+                int keyEnd = text.indexOf(close, keyStart);
+                if (keyEnd > keyStart) {
+                    String key = text.substring(keyStart, keyEnd).trim();
+                    if (!key.isEmpty() && !key.contains("{") && !key.contains("<") && !bundle.hasKey(null, key)) {
+                        warnings.add("Menu '" + menuId + "' (" + location + ") references missing lang key '" + key + "'");
+                    }
+                    i = keyEnd + 1;
+                    continue;
+                }
+            }
+            i++;
         }
     }
 
@@ -408,7 +477,7 @@ public final class MenuRegistry {
                 }
                 case "sound", "tell", "actionbar", "title", "page", "delay", "command", "console" -> {}
                 default -> {
-                    if (!hasAction(lower)) {
+                    if (!hasActionPrefix(prefix) && !hasAction(lower)) {
                         warnings.add("Menu '" + menuId + "' (" + location + ") calls unregistered action '" + trimmed + "'");
                     }
                 }

@@ -276,4 +276,102 @@ class MenuParserTest {
         assertTrue(warnings.stream().anyMatch(w -> w.contains("unknown:action")));
         assertTrue(warnings.stream().anyMatch(w -> w.contains("nonexistent")));
     }
+
+    @Test
+    void subVariantsInheritParentDisplayAndActionsExceptHiddenOrExplicitEmpty() {
+        String yaml = """
+                title: 'Inherit'
+                layout:
+                  - '####T<O##'
+                icons:
+                  T:
+                    icons:
+                      - condition: '{enabled} == true'
+                        display:
+                          material: LIME_DYE
+                          glow: true
+                    display:
+                      material: GRAY_DYE
+                      name: '<aqua>Toggle'
+                      lore:
+                        - '<gray>Click to toggle'
+                    actions:
+                      all:
+                        - 'sound: minecraft:ui.button.click'
+                        - 'call: toggle'
+                  '<':
+                    icons:
+                      - condition: '{page.has_prev} == false'
+                        display:
+                          material: GRAY_STAINED_GLASS_PANE
+                          name: ' '
+                          hide-tooltip: true
+                    display:
+                      material: ARROW
+                      name: '<yellow>Prev'
+                    actions:
+                      all:
+                        - 'page: prev'
+                  O:
+                    icons:
+                      - condition: '{is_owner} == true'
+                        display:
+                          name: '<gold>Owner'
+                        actions: []
+                    display:
+                      material: PLAYER_HEAD
+                      name: '<aqua>Member'
+                    actions:
+                      all:
+                        - 'call: kick'
+                """;
+        ConfigManager cm = ConfigManager.builder().format(YamlFormat.create()).build();
+        ConfigSection sec = cm.parseSection("inherit.yml", new StringReader(yaml), new ConfigDiagnostics());
+        MenuSpec spec = MenuParser.parse("inherit", sec);
+
+        var toggleOn = spec.icon('T').subIcons().get(0);
+        assertEquals("LIME_DYE", toggleOn.display().material());
+        assertTrue(toggleOn.display().glow());
+        assertEquals("<aqua>Toggle", toggleOn.display().name());
+        assertEquals(List.of("<gray>Click to toggle"), toggleOn.display().lore());
+        assertEquals(List.of("sound: minecraft:ui.button.click", "call: toggle"), toggleOn.actions().get("all"));
+
+        var prevHidden = spec.icon('<').subIcons().get(0);
+        assertEquals("GRAY_STAINED_GLASS_PANE", prevHidden.display().material());
+        assertEquals(" ", prevHidden.display().name());
+        assertTrue(prevHidden.display().hideTooltip());
+        assertTrue(prevHidden.actions().isEmpty());
+
+        var ownerIcon = spec.icon('O').subIcons().get(0);
+        assertEquals("PLAYER_HEAD", ownerIcon.display().material());
+        assertEquals("<gold>Owner", ownerIcon.display().name());
+        assertTrue(ownerIcon.actions().isEmpty());
+    }
+
+    @Test
+    void validatesMissingLangTokensAndNonChestMenuTypes() {
+        MenuRegistry reg = new MenuRegistry();
+        reg.bindMessages(com.aether.config.paper.MessageBundle.inMemory(Map.of("ui.ok", "OK"), ""));
+        String yaml = """
+                type: HOPPER
+                title: '<lang:ui.missing_title>'
+                layout:
+                  - '##A##'
+                icons:
+                  A:
+                    display:
+                      material: STONE
+                      name: '<lang:ui.ok>'
+                      lore:
+                        - '<lang:ui.missing_lore>'
+                """;
+        ConfigManager cm = ConfigManager.builder().format(YamlFormat.create()).build();
+        ConfigSection sec = cm.parseSection("hopper.yml", new StringReader(yaml), new ConfigDiagnostics());
+        MenuSpec spec = MenuParser.parse("hopper", sec);
+        assertEquals(MenuSpec.MenuType.HOPPER, spec.type());
+        List<String> warnings = reg.validateMenuSpec(spec, java.util.Set.of("hopper"));
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("ui.missing_title")));
+        assertTrue(warnings.stream().anyMatch(w -> w.contains("ui.missing_lore")));
+        assertFalse(warnings.stream().anyMatch(w -> w.contains("ui.ok")));
+    }
 }

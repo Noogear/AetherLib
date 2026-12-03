@@ -14,14 +14,19 @@ import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.Bukkit;
 import org.bukkit.Color;
+import org.bukkit.DyeColor;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.block.banner.Pattern;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemFlag;
+import org.bukkit.inventory.ItemRarity;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ArmorMeta;
+import org.bukkit.inventory.meta.BannerMeta;
+import org.bukkit.inventory.meta.Damageable;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.inventory.meta.LeatherArmorMeta;
 import org.bukkit.inventory.meta.MapMeta;
@@ -29,6 +34,7 @@ import org.bukkit.inventory.meta.PotionMeta;
 import org.bukkit.inventory.meta.SkullMeta;
 import org.bukkit.inventory.meta.components.CustomModelDataComponent;
 import org.bukkit.inventory.meta.trim.ArmorTrim;
+import org.bukkit.potion.PotionType;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.charset.StandardCharsets;
@@ -282,10 +288,7 @@ public final class GuiItems {
                     ? new GuiItemSpec(
                             isHead ? "PLAYER_HEAD" : trimmed, 1, null, List.of(), fallbackGlow, false,
                             null, null, isHead ? trimmed : null, null, List.of(), null, Map.of(), null, null)
-                    : new GuiItemSpec(
-                            isHead ? "PLAYER_HEAD" : trimmed, spec.amount(), spec.name(), spec.lore(),
-                            spec.glow() || fallbackGlow, spec.hideTooltip(), spec.itemModel(),
-                            spec.customModelData(), isHead ? trimmed : null, spec.color(), spec.itemFlags(), spec.clickSound(), spec.enchantments(), spec.trimMaterial(), spec.trimPattern());
+                    : spec.withFallbackIcon(isHead ? "PLAYER_HEAD" : trimmed, isHead ? trimmed : null, fallbackGlow);
             return fromSpec(effective, isHead ? Material.PLAYER_HEAD : fallbackMaterial,
                     fallbackName, fallbackLore, fallbackGlow, skullOwner, resolvers);
         }
@@ -301,9 +304,16 @@ public final class GuiItems {
             @Nullable OfflinePlayer skullOwner,
             TagResolver... resolvers
     ) {
-        Material mat = resolveMaterial(spec != null ? spec.material() : null, fallbackMaterial, resolvers);
         int amount = spec != null ? spec.amount() : 1;
-        ItemStack stack = new ItemStack(mat, amount);
+        ItemStack customBase = resolveCustomItem(spec != null ? spec.material() : null, resolvers);
+        ItemStack stack;
+        if (customBase != null) {
+            stack = customBase.clone();
+            stack.setAmount(amount);
+        } else {
+            Material mat = resolveMaterial(spec != null ? spec.material() : null, fallbackMaterial, resolvers);
+            stack = new ItemStack(mat, amount);
+        }
         ItemMeta meta = stack.getItemMeta();
         if (meta == null) {
             return stack;
@@ -325,9 +335,13 @@ public final class GuiItems {
             meta.lore(fallbackLore);
         }
 
-        boolean glow = (spec != null && spec.glow()) || fallbackGlow;
-        if (glow) {
-            meta.setEnchantmentGlintOverride(true);
+        if (spec != null && spec.glintOverride() != null) {
+            meta.setEnchantmentGlintOverride(spec.glintOverride());
+        } else {
+            boolean glow = (spec != null && spec.glow()) || fallbackGlow;
+            if (glow) {
+                meta.setEnchantmentGlintOverride(true);
+            }
         }
         if (spec != null && spec.hideTooltip()) {
             meta.setHideTooltip(true);
@@ -338,10 +352,8 @@ public final class GuiItems {
                 meta.setItemModel(key);
             }
         }
-        if (spec != null && spec.customModelData() != null) {
-            CustomModelDataComponent cmd = meta.getCustomModelDataComponent();
-            cmd.setFloats(List.of(spec.customModelData().floatValue()));
-            meta.setCustomModelDataComponent(cmd);
+        if (spec != null) {
+            applyModernComponents(meta, spec);
         }
         if (spec != null && spec.color() != null && !spec.color().isBlank()) {
             Color parsed = parseHexColor(spec.color());
@@ -376,6 +388,107 @@ public final class GuiItems {
 
         stack.setItemMeta(meta);
         return stack;
+    }
+
+    static void applyModernComponents(ItemMeta meta, GuiItemSpec spec) {
+        if (spec.hasFullCustomModelData()) {
+            CustomModelDataComponent cmd = meta.getCustomModelDataComponent();
+            if (!spec.customModelFloats().isEmpty()) {
+                cmd.setFloats(spec.customModelFloats());
+            } else if (spec.customModelData() != null) {
+                cmd.setFloats(List.of(spec.customModelData().floatValue()));
+            }
+            if (!spec.customModelFlags().isEmpty()) {
+                cmd.setFlags(spec.customModelFlags());
+            }
+            if (!spec.customModelStrings().isEmpty()) {
+                cmd.setStrings(spec.customModelStrings());
+            }
+            if (!spec.customModelColors().isEmpty()) {
+                List<Color> colors = new ArrayList<>(spec.customModelColors().size());
+                for (String rawCol : spec.customModelColors()) {
+                    Color parsed = rawCol != null ? parseHexColor(rawCol) : null;
+                    if (parsed != null) colors.add(parsed);
+                }
+                if (!colors.isEmpty()) {
+                    cmd.setColors(colors);
+                }
+            }
+            meta.setCustomModelDataComponent(cmd);
+        } else if (spec.customModelData() != null) {
+            CustomModelDataComponent cmd = meta.getCustomModelDataComponent();
+            cmd.setFloats(List.of(spec.customModelData().floatValue()));
+            meta.setCustomModelDataComponent(cmd);
+        }
+        if (spec.tooltipStyle() != null && !spec.tooltipStyle().isBlank()) {
+            NamespacedKey styleKey = NamespacedKey.fromString(spec.tooltipStyle().trim().toLowerCase(Locale.ROOT));
+            if (styleKey != null) {
+                meta.setTooltipStyle(styleKey);
+            }
+        }
+        if (spec.rarity() != null && !spec.rarity().isBlank()) {
+            try {
+                meta.setRarity(ItemRarity.valueOf(spec.rarity().trim().toUpperCase(Locale.ROOT)));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        if (spec.unbreakable()) {
+            meta.setUnbreakable(true);
+        }
+        if (spec.maxStackSize() != null) {
+            meta.setMaxStackSize(spec.maxStackSize());
+        } else if (spec.amount() > 64) {
+            meta.setMaxStackSize(Math.min(99, spec.amount()));
+        }
+        if (spec.damage() != null && spec.damage() > 0 && meta instanceof Damageable damageable) {
+            damageable.setDamage(spec.damage());
+        }
+        if (spec.potionType() != null && !spec.potionType().isBlank() && meta instanceof PotionMeta potionMeta) {
+            try {
+                potionMeta.setBasePotionType(PotionType.valueOf(spec.potionType().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        if (!spec.bannerPatterns().isEmpty() && meta instanceof BannerMeta bannerMeta && Bukkit.getServer() != null) {
+            var patternReg = RegistryAccess.registryAccess().getRegistry(RegistryKey.BANNER_PATTERN);
+            if (patternReg != null) {
+                for (String rawPattern : spec.bannerPatterns()) {
+                    if (rawPattern == null || rawPattern.isBlank()) {
+                        continue;
+                    }
+                    String[] parts = rawPattern.trim().split(":", 2);
+                    if (parts.length != 2) {
+                        continue;
+                    }
+                    try {
+                        DyeColor dye = DyeColor.valueOf(parts[0].trim().toUpperCase(Locale.ROOT).replace('-', '_'));
+                        NamespacedKey patKey = NamespacedKey.fromString(parts[1].trim().toLowerCase(Locale.ROOT));
+                        var patType = patKey != null ? patternReg.get(patKey) : null;
+                        if (patType != null) {
+                            bannerMeta.addPattern(new Pattern(dye, patType));
+                        }
+                    } catch (IllegalArgumentException ignored) {
+                    }
+                }
+            }
+        }
+    }
+
+    public static @Nullable ItemStack resolveCustomItem(@Nullable String name, TagResolver... resolvers) {
+        if (name == null || name.isBlank()) {
+            return null;
+        }
+        String candidate = name.trim();
+        if ((candidate.indexOf('{') >= 0 || candidate.indexOf('<') >= 0) && resolvers != null && resolvers.length > 0) {
+            String resolved = PLAIN.serialize(mm(candidate, resolvers)).trim();
+            if (resolved.isEmpty() || resolved.indexOf('{') >= 0 || resolved.indexOf('<') >= 0) {
+                return null;
+            }
+            candidate = resolved;
+        } else if (candidate.indexOf('{') >= 0 || candidate.indexOf('<') >= 0) {
+            return null;
+        }
+        return CustomItemRegistry.build(candidate);
     }
 
     static void applyEnchantments(ItemMeta meta, Map<String, Integer> enchantments) {
@@ -428,32 +541,73 @@ public final class GuiItems {
     }
 
     public static @Nullable Sound parseSound(String trimmed) {
+        return parseSound(trimmed, Sound.Source.MASTER);
+    }
+
+    public static @Nullable Sound parseSound(String trimmed, Sound.Source defaultSource) {
         try {
+            if (trimmed == null || trimmed.isBlank()) {
+                return null;
+            }
+            String lowerCheck = trimmed.trim().toLowerCase(Locale.ROOT);
+            if ("none".equals(lowerCheck) || "off".equals(lowerCheck) || "silent".equals(lowerCheck) || "disabled".equals(lowerCheck)) {
+                return null;
+            }
             String keyStr;
             float volume = 0.8f;
             float pitch = 1.0f;
+            Sound.Source source = defaultSource != null ? defaultSource : Sound.Source.MASTER;
             if (trimmed.indexOf(';') >= 0) {
                 String[] parts = trimmed.split(";");
                 keyStr = parts[0].trim();
-                if (parts.length >= 2 && isFloat(parts[1].trim())) {
-                    volume = Float.parseFloat(parts[1].trim());
+                boolean sourceFirst = false;
+                if (parts.length >= 2) {
+                    if (isFloat(parts[1].trim())) volume = Float.parseFloat(parts[1].trim());
+                    else {
+                        Sound.Source parsedSrc = parseSoundSource(parts[1]);
+                        if (parsedSrc != null) {
+                            source = parsedSrc;
+                            sourceFirst = true;
+                        }
+                    }
                 }
-                if (parts.length >= 3 && isFloat(parts[2].trim())) {
-                    pitch = Float.parseFloat(parts[2].trim());
+                if (parts.length >= 3) {
+                    if (isFloat(parts[2].trim())) {
+                        float val = Float.parseFloat(parts[2].trim());
+                        if (sourceFirst) volume = val;
+                        else pitch = val;
+                    } else {
+                        Sound.Source parsedSrc = parseSoundSource(parts[2]);
+                        if (parsedSrc != null) source = parsedSrc;
+                    }
+                }
+                if (parts.length >= 4) {
+                    if (sourceFirst && isFloat(parts[3].trim())) {
+                        pitch = Float.parseFloat(parts[3].trim());
+                    } else {
+                        Sound.Source parsedSrc = parseSoundSource(parts[3]);
+                        if (parsedSrc != null) source = parsedSrc;
+                    }
                 }
             } else {
                 String[] parts = trimmed.split(":");
-                if (parts.length >= 2 && isFloat(parts[parts.length - 1])) {
-                    if (parts.length >= 3 && isFloat(parts[parts.length - 2])) {
-                        pitch = Float.parseFloat(parts[parts.length - 1]);
-                        volume = Float.parseFloat(parts[parts.length - 2]);
-                        keyStr = joinUntil(parts, parts.length - 2);
-                    } else {
-                        volume = Float.parseFloat(parts[parts.length - 1]);
-                        keyStr = joinUntil(parts, parts.length - 1);
+                int end = parts.length;
+                if (end >= 2) {
+                    Sound.Source parsedSrc = parseSoundSource(parts[end - 1]);
+                    if (parsedSrc != null) {
+                        source = parsedSrc;
+                        end--;
                     }
+                }
+                if (end >= 3 && isFloat(parts[end - 1]) && isFloat(parts[end - 2])) {
+                    pitch = Float.parseFloat(parts[end - 1].trim());
+                    volume = Float.parseFloat(parts[end - 2].trim());
+                    keyStr = joinUntil(parts, end - 2);
+                } else if (end >= 2 && isFloat(parts[end - 1])) {
+                    volume = Float.parseFloat(parts[end - 1].trim());
+                    keyStr = joinUntil(parts, end - 1);
                 } else {
-                    keyStr = trimmed;
+                    keyStr = joinUntil(parts, end);
                 }
             }
             if (keyStr.isEmpty()) {
@@ -464,8 +618,30 @@ public final class GuiItems {
                 normalized = normalized.replace('_', '.');
             }
             Key key = normalized.contains(":") ? Key.key(normalized) : Key.key("minecraft", normalized);
-            return Sound.sound(key, Sound.Source.MASTER, volume, pitch);
+            return Sound.sound(key, source, volume, pitch);
         } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static @Nullable Sound.Source parseSoundSource(@Nullable String token) {
+        if (token == null || token.isBlank()) {
+            return null;
+        }
+        String norm = token.trim().toUpperCase(Locale.ROOT).replace('-', '_');
+        switch (norm) {
+            case "UI" -> { return Sound.Source.MASTER; }
+            case "PLAYERS" -> { return Sound.Source.PLAYER; }
+            case "RECORDS" -> { return Sound.Source.RECORD; }
+            case "BLOCKS" -> { return Sound.Source.BLOCK; }
+            case "HOSTILES" -> { return Sound.Source.HOSTILE; }
+            case "NEUTRALS" -> { return Sound.Source.NEUTRAL; }
+            case "VOICES" -> { return Sound.Source.VOICE; }
+            default -> {}
+        }
+        try {
+            return Sound.Source.valueOf(norm);
+        } catch (IllegalArgumentException ex) {
             return null;
         }
     }

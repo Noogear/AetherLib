@@ -90,4 +90,22 @@ public record BlockPos(String world, int x, int y, int z) {
     public boolean isSameWorld(BlockPos other) {
         return other != null && world.equalsIgnoreCase(other.world);
     }
+
+    public String serialize() {
+        return world + "," + x + "," + y + "," + z;
+    }
+
+    public static BlockPos deserialize(String serialized) {
+        Objects.requireNonNull(serialized, "serialized");
+        String[] parts = serialized.split(",");
+        if (parts.length != 4) {
+            throw new IllegalArgumentException("Invalid BlockPos: " + serialized);
+        }
+        return new BlockPos(
+                parts[0].trim(),
+                Integer.parseInt(parts[1].trim()),
+                Integer.parseInt(parts[2].trim()),
+                Integer.parseInt(parts[3].trim())
+        );
+    }
 }

@@ -75,6 +75,10 @@ public final class ConfigDiagnostics {
         return entries.stream().map(DiagnosticEntry::format).collect(Collectors.joining("\n"));
     }
 
+    public String formatAll(String hintLabel) {
+        return entries.stream().map(e -> e.format(hintLabel)).collect(Collectors.joining("\n"));
+    }
+
     public void flush(Consumer<DiagnosticEntry> sink) {
         for (DiagnosticEntry entry : entries) {
             sink.accept(entry);

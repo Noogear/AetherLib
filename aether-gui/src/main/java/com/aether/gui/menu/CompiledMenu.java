@@ -19,6 +19,9 @@ import net.momirealms.sparrow.ui.pane.Structure;
 import net.momirealms.sparrow.ui.pane.page.Page;
 import net.momirealms.sparrow.ui.state.KeyedSignal;
 import net.momirealms.sparrow.ui.state.Signal;
+import net.momirealms.sparrow.ui.window.DispenserWindow;
+import net.momirealms.sparrow.ui.window.DropperWindow;
+import net.momirealms.sparrow.ui.window.HopperWindow;
 import net.momirealms.sparrow.ui.window.NormalWindow;
 import net.momirealms.sparrow.ui.window.Window;
 import net.momirealms.sparrow.ui.window.WindowSession;
@@ -329,16 +332,29 @@ public final class CompiledMenu {
         }
 
         if (rawSource instanceof MenuDataSource.AsyncSource<T> asyncSrc) {
-            Page<T> page = Page.async(
+            Page<Object> page = Page.async(
                     asyncSrc.executorProvider().apply(viewer, windowSession),
-                    pageIndex -> asyncSrc.pageFetcher().fetch(viewer, windowSession, pageIndex, pageSize),
-                    () -> asyncSrc.countSupplier().count(viewer, windowSession)
+                    pageIndex -> {
+                        List<T> fetched = asyncSrc.pageFetcher().fetch(viewer, windowSession, pageIndex, pageSize);
+                        if ((fetched == null || fetched.isEmpty()) && pageIndex == 0 && emptyItem != null) {
+                            return List.of(EMPTY_SENTINEL);
+                        }
+                        return fetched != null ? new ArrayList<>(fetched) : List.of();
+                    },
+                    () -> {
+                        int count = asyncSrc.countSupplier().count(viewer, windowSession);
+                        return (count <= 0 && emptyItem != null) ? 1 : count;
+                    }
             );
             bindPageToSession(icon, windowSession, page);
             if (asyncSrc.prefetchNext() && page.count().get() > 1) {
                 page.prefetch(Math.min(page.page().get() + 1, page.count().get() - 1));
             }
-            pane.addIngredient(icon.symbol(), page, item -> {
+            pane.addIngredient(icon.symbol(), page, rawObj -> {
+                if (rawObj == EMPTY_SENTINEL) {
+                    return Element.item(emptyItem != null ? emptyItem : Item.EMPTY);
+                }
+                T item = (T) rawObj;
                 EntryData entry = asyncSrc.projector().project(viewer, windowSession, item);
                 return Element.item(buildDataSourceItem(icon, variants, entry, null, null, extraSignals, extraViewerSignals, throttle));
             });
@@ -477,9 +493,9 @@ public final class CompiledMenu {
             MenuSession session,
             @Nullable Consumer<NormalWindow.Builder> customizer
     ) {
-        NormalWindow.Builder builder = buildWindow(pane, player, titleOverride, session);
-        if (customizer != null) {
-            customizer.accept(builder);
+        Window.Builder<?, ?> builder = buildWindow(pane, player, titleOverride, session);
+        if (customizer != null && builder instanceof NormalWindow.Builder normalBuilder) {
+            customizer.accept(normalBuilder);
         }
         if (parent != null) {
             parent.navigate(builder);
@@ -488,7 +504,7 @@ public final class CompiledMenu {
         }
     }
 
-    private NormalWindow.Builder buildWindow(
+    private Window.Builder<?, ?> buildWindow(
             Pane pane,
             Player player,
             @Nullable Component titleOverride,
@@ -496,9 +512,13 @@ public final class CompiledMenu {
     ) {
         MenuSession safeSession = session != null ? session : MenuSession.EMPTY;
         Component title = titleOverride != null ? titleOverride : resolveTitle(player, safeSession, 0);
-        NormalWindow.Builder builder = NormalWindow.builder()
-                .setUpperPane(pane)
-                .setTitle(title)
+        Window.Builder<?, ?> builder = switch (spec.type()) {
+            case HOPPER -> HopperWindow.builder().setUpperPane(pane);
+            case DISPENSER -> DispenserWindow.builder().setUpperPane(pane);
+            case DROPPER -> DropperWindow.builder().setUpperPane(pane);
+            case CHEST -> NormalWindow.builder().setUpperPane(pane);
+        };
+        builder.setTitle(title)
                 .setSessionKind(WindowSession.Kind.TREE)
                 .setBackOnPlayerClose(spec.backOnClose())
                 .setData(safeSession);

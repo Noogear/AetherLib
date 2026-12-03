@@ -47,7 +47,31 @@ public final class ItemCodecs {
         boolean glow = sec.getBoolean("glow", false);
         boolean hideTooltip = sec.getBoolean("hide-tooltip", false);
         String itemModel = blankToNull(sec.getString("item-model", null));
-        Integer cmd = sec.has("custom-model-data") ? sec.getInt("custom-model-data", 0) : null;
+        Integer cmd = null;
+        List<Float> cmdFloats = List.of();
+        List<Boolean> cmdFlags = List.of();
+        List<String> cmdStrings = List.of();
+        List<String> cmdColors = List.of();
+        if (sec.has("custom-model-data")) {
+            ConfigNode cmdNode = sec.node().child("custom-model-data");
+            if (cmdNode instanceof ConfigNode.MapNode) {
+                ConfigSection cmdSec = sec.section("custom-model-data");
+                if (cmdSec.has("floats")) {
+                    cmdFloats = parseFloatList(cmdSec.node().child("floats"));
+                }
+                if (cmdSec.has("flags")) {
+                    cmdFlags = parseBoolList(cmdSec.node().child("flags"));
+                }
+                if (cmdSec.has("strings")) {
+                    cmdStrings = cmdSec.getStringList("strings");
+                }
+                if (cmdSec.has("colors")) {
+                    cmdColors = cmdSec.getStringList("colors");
+                }
+            } else {
+                cmd = sec.getInt("custom-model-data", 0);
+            }
+        }
 
         String head = blankToNull(sec.getString("head", null));
         if (head == null) {
@@ -93,10 +117,21 @@ public final class ItemCodecs {
             }
         }
 
+        Boolean glintOverride = sec.has("glint-override") ? sec.getBoolean("glint-override", false) : null;
+        String tooltipStyle = blankToNull(sec.getString("tooltip-style", null));
+        String rarity = blankToNull(sec.getString("rarity", null));
+        boolean unbreakable = sec.getBoolean("unbreakable", false);
+        Integer maxStackSize = sec.has("max-stack-size") ? sec.getInt("max-stack-size", 64) : null;
+        Integer damage = sec.has("damage") ? sec.getInt("damage", 0) : null;
+        String potionType = blankToNull(sec.getString("potion-type", null));
+        List<String> bannerPatterns = sec.has("banner-patterns") ? sec.getStringList("banner-patterns") : List.of();
+
         return new GuiItemSpec(
                 material, amount, name, lore, glow, hideTooltip,
                 itemModel, cmd, head, color, flags, clickSound,
-                enchantments, trimMaterial, trimPattern
+                enchantments, trimMaterial, trimPattern,
+                glintOverride, tooltipStyle, rarity, unbreakable, maxStackSize, damage, potionType,
+                cmdFloats, cmdFlags, cmdStrings, cmdColors, bannerPatterns
         );
     }
 
@@ -115,8 +150,54 @@ public final class ItemCodecs {
         if (spec.itemModel() != null && !spec.itemModel().isBlank()) {
             entries.add(ConfigNode.MapEntry.of("item-model", ConfigNode.ScalarNode.of(spec.itemModel())));
         }
-        if (spec.customModelData() != null && spec.customModelData() > 0) {
+        if (spec.hasFullCustomModelData()) {
+            List<ConfigNode.MapEntry> cmdEntries = new ArrayList<>();
+            if (!spec.customModelFloats().isEmpty()) {
+                cmdEntries.add(ConfigNode.MapEntry.of("floats", ConfigNode.ListNode.of(
+                        spec.customModelFloats().stream().<ConfigNode>map(ConfigNode.ScalarNode::of).toList())));
+            }
+            if (!spec.customModelFlags().isEmpty()) {
+                cmdEntries.add(ConfigNode.MapEntry.of("flags", ConfigNode.ListNode.of(
+                        spec.customModelFlags().stream().<ConfigNode>map(ConfigNode.ScalarNode::of).toList())));
+            }
+            if (!spec.customModelStrings().isEmpty()) {
+                cmdEntries.add(ConfigNode.MapEntry.of("strings", ConfigNode.ListNode.of(
+                        spec.customModelStrings().stream().<ConfigNode>map(ConfigNode.ScalarNode::of).toList())));
+            }
+            if (!spec.customModelColors().isEmpty()) {
+                cmdEntries.add(ConfigNode.MapEntry.of("colors", ConfigNode.ListNode.of(
+                        spec.customModelColors().stream().<ConfigNode>map(ConfigNode.ScalarNode::of).toList())));
+            }
+            entries.add(ConfigNode.MapEntry.of("custom-model-data", ConfigNode.MapNode.ofEntries(cmdEntries)));
+        } else if (spec.customModelData() != null && spec.customModelData() > 0) {
             entries.add(ConfigNode.MapEntry.of("custom-model-data", ConfigNode.ScalarNode.of(spec.customModelData())));
+        }
+        if (spec.glintOverride() != null) {
+            entries.add(ConfigNode.MapEntry.of("glint-override", ConfigNode.ScalarNode.of(spec.glintOverride())));
+        }
+        if (spec.tooltipStyle() != null && !spec.tooltipStyle().isBlank()) {
+            entries.add(ConfigNode.MapEntry.of("tooltip-style", ConfigNode.ScalarNode.of(spec.tooltipStyle())));
+        }
+        if (spec.rarity() != null && !spec.rarity().isBlank()) {
+            entries.add(ConfigNode.MapEntry.of("rarity", ConfigNode.ScalarNode.of(spec.rarity())));
+        }
+        if (spec.unbreakable()) {
+            entries.add(ConfigNode.MapEntry.of("unbreakable", ConfigNode.ScalarNode.of(true)));
+        }
+        if (spec.maxStackSize() != null) {
+            entries.add(ConfigNode.MapEntry.of("max-stack-size", ConfigNode.ScalarNode.of(spec.maxStackSize())));
+        }
+        if (spec.damage() != null && spec.damage() > 0) {
+            entries.add(ConfigNode.MapEntry.of("damage", ConfigNode.ScalarNode.of(spec.damage())));
+        }
+        if (spec.potionType() != null && !spec.potionType().isBlank()) {
+            entries.add(ConfigNode.MapEntry.of("potion-type", ConfigNode.ScalarNode.of(spec.potionType())));
+        }
+        if (!spec.bannerPatterns().isEmpty()) {
+            List<ConfigNode> patNodes = spec.bannerPatterns().stream()
+                    .<ConfigNode>map(ConfigNode.ScalarNode::of)
+                    .toList();
+            entries.add(ConfigNode.MapEntry.of("banner-patterns", ConfigNode.ListNode.of(patNodes)));
         }
         if (spec.color() != null && !spec.color().isBlank()) {
             entries.add(ConfigNode.MapEntry.of("color", ConfigNode.ScalarNode.of(spec.color())));
@@ -156,6 +237,38 @@ public final class ItemCodecs {
             ))));
         }
         return ConfigNode.MapNode.ofEntries(entries);
+    }
+
+    private static List<Float> parseFloatList(@Nullable ConfigNode node) {
+        if (!(node instanceof ConfigNode.ListNode list)) {
+            return List.of();
+        }
+        List<Float> out = new ArrayList<>(list.elements().size());
+        for (ConfigNode el : list.elements()) {
+            Object raw = el.rawValue();
+            if (raw instanceof Number n) {
+                out.add(n.floatValue());
+            } else if (raw != null) {
+                try { out.add(Float.parseFloat(String.valueOf(raw).trim())); } catch (NumberFormatException ignored) {}
+            }
+        }
+        return List.copyOf(out);
+    }
+
+    private static List<Boolean> parseBoolList(@Nullable ConfigNode node) {
+        if (!(node instanceof ConfigNode.ListNode list)) {
+            return List.of();
+        }
+        List<Boolean> out = new ArrayList<>(list.elements().size());
+        for (ConfigNode el : list.elements()) {
+            Object raw = el.rawValue();
+            if (raw instanceof Boolean b) {
+                out.add(b);
+            } else if (raw != null) {
+                out.add(Boolean.parseBoolean(String.valueOf(raw).trim()));
+            }
+        }
+        return List.copyOf(out);
     }
 
     private static @Nullable String blankToNull(@Nullable String s) {

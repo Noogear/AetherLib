@@ -29,15 +29,97 @@ public record GuiItemSpec(
         @Nullable String clickSound,
         @Nullable Map<String, Integer> enchantments,
         @Nullable String trimMaterial,
-        @Nullable String trimPattern
+        @Nullable String trimPattern,
+        @Nullable Boolean glintOverride,
+        @Nullable String tooltipStyle,
+        @Nullable String rarity,
+        @Default("false") boolean unbreakable,
+        @Nullable Integer maxStackSize,
+        @Nullable Integer damage,
+        @Nullable String potionType,
+        @Nullable List<Float> customModelFloats,
+        @Nullable List<Boolean> customModelFlags,
+        @Nullable List<String> customModelStrings,
+        @Nullable List<String> customModelColors,
+        @Nullable List<String> bannerPatterns
 ) {
     public GuiItemSpec {
-        amount = Math.max(1, Math.min(64, amount <= 0 ? 1 : amount));
+        amount = Math.max(1, Math.min(99, amount <= 0 ? 1 : amount));
         lore = lore != null ? List.copyOf(lore) : List.of();
         itemFlags = itemFlags != null ? List.copyOf(itemFlags) : List.of();
         enchantments = (enchantments != null && !enchantments.isEmpty())
                 ? Collections.unmodifiableMap(new LinkedHashMap<>(enchantments))
                 : Map.of();
+        maxStackSize = maxStackSize != null ? Math.max(1, Math.min(99, maxStackSize)) : null;
+        damage = damage != null ? Math.max(0, damage) : null;
+        customModelFloats = customModelFloats != null ? List.copyOf(customModelFloats) : List.of();
+        customModelFlags = customModelFlags != null ? List.copyOf(customModelFlags) : List.of();
+        customModelStrings = customModelStrings != null ? List.copyOf(customModelStrings) : List.of();
+        customModelColors = customModelColors != null ? List.copyOf(customModelColors) : List.of();
+        bannerPatterns = bannerPatterns != null ? List.copyOf(bannerPatterns) : List.of();
+    }
+
+    public GuiItemSpec(
+            @Nullable String material,
+            int amount,
+            @Nullable String name,
+            @Nullable List<String> lore,
+            boolean glow,
+            boolean hideTooltip,
+            @Nullable String itemModel,
+            @Nullable Integer customModelData,
+            @Nullable String head,
+            @Nullable String color,
+            @Nullable List<String> itemFlags,
+            @Nullable String clickSound,
+            @Nullable Map<String, Integer> enchantments,
+            @Nullable String trimMaterial,
+            @Nullable String trimPattern,
+            @Nullable Boolean glintOverride,
+            @Nullable String tooltipStyle,
+            @Nullable String rarity,
+            boolean unbreakable,
+            @Nullable Integer maxStackSize,
+            @Nullable Integer damage,
+            @Nullable String potionType,
+            @Nullable List<Float> customModelFloats,
+            @Nullable List<Boolean> customModelFlags,
+            @Nullable List<String> customModelStrings,
+            @Nullable List<String> customModelColors
+    ) {
+        this(
+                material, amount, name, lore, glow, hideTooltip,
+                itemModel, customModelData, head, color, itemFlags, clickSound,
+                enchantments, trimMaterial, trimPattern,
+                glintOverride, tooltipStyle, rarity, unbreakable, maxStackSize, damage, potionType,
+                customModelFloats, customModelFlags, customModelStrings, customModelColors, List.of()
+        );
+    }
+
+    public GuiItemSpec(
+            @Nullable String material,
+            int amount,
+            @Nullable String name,
+            @Nullable List<String> lore,
+            boolean glow,
+            boolean hideTooltip,
+            @Nullable String itemModel,
+            @Nullable Integer customModelData,
+            @Nullable String head,
+            @Nullable String color,
+            @Nullable List<String> itemFlags,
+            @Nullable String clickSound,
+            @Nullable Map<String, Integer> enchantments,
+            @Nullable String trimMaterial,
+            @Nullable String trimPattern
+    ) {
+        this(
+                material, amount, name, lore, glow, hideTooltip,
+                itemModel, customModelData, head, color, itemFlags, clickSound,
+                enchantments, trimMaterial, trimPattern,
+                null, null, null, false, null, null, null,
+                List.of(), List.of(), List.of(), List.of()
+        );
     }
 
     public static GuiItemSpec simple(String material) {
@@ -48,10 +130,18 @@ public record GuiItemSpec(
         return new GuiItemSpec(material, 1, " ", List.of(), false, true, null, null, null, null, List.of(), null, Map.of(), null, null);
     }
 
+    public boolean hasFullCustomModelData() {
+        return !customModelFloats.isEmpty() || !customModelFlags.isEmpty()
+                || !customModelStrings.isEmpty() || !customModelColors.isEmpty();
+    }
+
     public boolean isPlainMaterial() {
-        return !glow && !hideTooltip && itemModel == null && customModelData == null
-                && head == null && color == null && itemFlags.isEmpty()
-                && enchantments.isEmpty() && trimMaterial == null && trimPattern == null && name == null && lore.isEmpty();
+        return !glow && glintOverride == null && !hideTooltip && itemModel == null && customModelData == null
+                && !hasFullCustomModelData() && head == null && color == null && itemFlags.isEmpty()
+                && enchantments.isEmpty() && trimMaterial == null && trimPattern == null
+                && tooltipStyle == null && rarity == null && !unbreakable && maxStackSize == null
+                && damage == null && potionType == null && bannerPatterns.isEmpty()
+                && name == null && lore.isEmpty();
     }
 
     public GuiItemSpec withColorIfMissing(String hexColor) {
@@ -59,7 +149,18 @@ public record GuiItemSpec(
             return this;
         }
         return new GuiItemSpec(material, amount, name, lore, glow, hideTooltip, itemModel, customModelData,
-                head, hexColor, itemFlags, clickSound, enchantments, trimMaterial, trimPattern);
+                head, hexColor, itemFlags, clickSound, enchantments, trimMaterial, trimPattern,
+                glintOverride, tooltipStyle, rarity, unbreakable, maxStackSize, damage, potionType,
+                customModelFloats, customModelFlags, customModelStrings, customModelColors, bannerPatterns);
+    }
+
+    public GuiItemSpec withFallbackIcon(@Nullable String newMaterial, @Nullable String newHead, boolean extraGlow) {
+        return new GuiItemSpec(
+                newMaterial, amount, name, lore, glow || extraGlow, hideTooltip, itemModel, customModelData,
+                newHead, color, itemFlags, clickSound, enchantments, trimMaterial, trimPattern,
+                glintOverride, tooltipStyle, rarity, unbreakable, maxStackSize, damage, potionType,
+                customModelFloats, customModelFlags, customModelStrings, customModelColors, bannerPatterns
+        );
     }
 
     public static GuiItemSpec named(String material, @Nullable String name, List<String> lore, boolean glow) {

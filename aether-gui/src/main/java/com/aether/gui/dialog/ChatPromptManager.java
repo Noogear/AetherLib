@@ -9,7 +9,9 @@ import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.plugin.Plugin;
+import org.jetbrains.annotations.Nullable;
 
+import java.time.Duration;
 import java.util.Collection;
 import java.util.Locale;
 import java.util.Map;
@@ -21,26 +23,42 @@ import java.util.stream.Collectors;
 
 /**
  * Shared chat-based text input fallback for {@link GuiPrompts} when Paper native Dialogs
- * are unavailable or chest mode is preferred. Register once as a Bukkit {@link Listener}.
+ * are unavailable or chest mode is preferred. Supports configurable cancel keywords,
+ * prompt expiration timeout, and {@code onCancel} callbacks. Register once as a Bukkit {@link Listener}.
  */
 public final class ChatPromptManager implements Listener {
 
     public static final Set<String> DEFAULT_CANCEL_KEYWORDS = Set.of("cancel", "取消");
+    public static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(60);
 
     private final Plugin plugin;
     private volatile Set<String> cancelKeywords;
+    private volatile long timeoutMs = DEFAULT_TIMEOUT.toMillis();
     private final Map<UUID, PendingPrompt> prompts = new ConcurrentHashMap<>();
 
-    private record PendingPrompt(Consumer<String> onSubmit, Component cancelledMessage) {
+    private record PendingPrompt(
+            Consumer<String> onSubmit,
+            Component cancelledMessage,
+            @Nullable Runnable onCancel,
+            long expiresAtMs
+    ) {
+        boolean isExpired(long now) {
+            return expiresAtMs > 0L && now >= expiresAtMs;
+        }
     }
 
     public ChatPromptManager(Plugin plugin) {
-        this(plugin, DEFAULT_CANCEL_KEYWORDS);
+        this(plugin, DEFAULT_CANCEL_KEYWORDS, DEFAULT_TIMEOUT);
     }
 
     public ChatPromptManager(Plugin plugin, Collection<String> cancelKeywords) {
+        this(plugin, cancelKeywords, DEFAULT_TIMEOUT);
+    }
+
+    public ChatPromptManager(Plugin plugin, Collection<String> cancelKeywords, Duration timeout) {
         this.plugin = plugin;
         setCancelKeywords(cancelKeywords);
+        setTimeout(timeout);
     }
 
     public void setCancelKeywords(Collection<String> keywords) {
@@ -54,15 +72,55 @@ public final class ChatPromptManager implements Listener {
                 .collect(Collectors.toUnmodifiableSet());
     }
 
+    public Set<String> cancelKeywords() {
+        return cancelKeywords;
+    }
+
+    public void setTimeout(@Nullable Duration timeout) {
+        this.timeoutMs = (timeout != null && !timeout.isNegative()) ? timeout.toMillis() : 0L;
+    }
+
+    public Duration timeout() {
+        return Duration.ofMillis(timeoutMs);
+    }
+
     public void prompt(
             Player player,
             Component promptMessage,
             Component cancelledMessage,
             Consumer<String> onSubmit
     ) {
+        prompt(player, promptMessage, cancelledMessage, null, onSubmit);
+    }
+
+    public void prompt(
+            Player player,
+            Component promptMessage,
+            Component cancelledMessage,
+            @Nullable Runnable onCancel,
+            Consumer<String> onSubmit
+    ) {
         player.closeInventory();
-        prompts.put(player.getUniqueId(), new PendingPrompt(onSubmit, cancelledMessage));
+        long ttl = this.timeoutMs;
+        long expiresAt = ttl > 0L ? System.currentTimeMillis() + ttl : 0L;
+        PendingPrompt entry = new PendingPrompt(onSubmit, cancelledMessage, onCancel, expiresAt);
+        UUID pid = player.getUniqueId();
+        prompts.put(pid, entry);
         player.sendMessage(promptMessage);
+        if (ttl > 0L && plugin != null && plugin.isEnabled()) {
+            long ticks = Math.max(20L, ttl / 50L);
+            try {
+                player.getScheduler().runDelayed(plugin, t -> {
+                    if (prompts.remove(pid, entry) && player.isOnline()) {
+                        player.sendMessage(entry.cancelledMessage());
+                        if (entry.onCancel() != null) {
+                            entry.onCancel().run();
+                        }
+                    }
+                }, null, ticks);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     public void clear(UUID playerId) {
@@ -76,10 +134,20 @@ public final class ChatPromptManager implements Listener {
         if (pending == null) {
             return;
         }
+        if (pending.isExpired(System.currentTimeMillis())) {
+            return;
+        }
         event.setCancelled(true);
         String text = PlainTextComponentSerializer.plainText().serialize(event.message()).trim();
         if (cancelKeywords.contains(text.toLowerCase(Locale.ROOT))) {
             player.sendMessage(pending.cancelledMessage());
+            if (pending.onCancel() != null) {
+                player.getScheduler().run(plugin, t -> {
+                    if (player.isOnline()) {
+                        pending.onCancel().run();
+                    }
+                }, null);
+            }
             return;
         }
         player.getScheduler().run(plugin, t -> {

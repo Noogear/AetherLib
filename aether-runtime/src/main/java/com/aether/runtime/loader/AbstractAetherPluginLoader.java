@@ -8,6 +8,7 @@ import org.eclipse.aether.graph.Dependency;
 import org.eclipse.aether.graph.Exclusion;
 import org.eclipse.aether.repository.RemoteRepository;
 
+import java.util.Collection;
 import java.util.List;
 
 /**
@@ -15,18 +16,15 @@ import java.util.List;
  *
  * <p>Resolves the Maven Central mirror safely across Paper/Folia 1.21.4+ versions (reflectively
  * reading {@code MavenLibraryResolver.MAVEN_CENTRAL_DEFAULT_MIRROR} with a Google Maven Central
- * mirror fallback) and provides standard presets for HikariCP and JDBC drivers.
+ * mirror fallback) without embedding domain-specific artifact coordinates.
  */
 @SuppressWarnings("UnstableApiUsage")
 public abstract class AbstractAetherPluginLoader implements PluginLoader {
 
+    public static final String MIRROR_SYSTEM_PROPERTY = "aether.maven.mirror";
+    public static final String MIRROR_ENV_VAR = "AETHER_MAVEN_MIRROR";
     public static final String DEFAULT_CENTRAL_MIRROR =
             "https://maven-central.storage-download.googleapis.com/maven2";
-
-    public static final String HIKARI_COORDS = "com.zaxxer:HikariCP:6.2.1";
-    public static final String MARIADB_COORDS = "org.mariadb.jdbc:mariadb-java-client:3.5.1";
-    public static final String MYSQL_COORDS = "com.mysql:mysql-connector-j:9.1.0";
-    public static final String POSTGRESQL_COORDS = "org.postgresql:postgresql:42.7.5";
 
     @Override
     public final void classloader(PluginClasspathBuilder classpathBuilder) {
@@ -43,37 +41,39 @@ public abstract class AbstractAetherPluginLoader implements PluginLoader {
      */
     protected abstract void configureLibraries(MavenLibraryResolver resolver);
 
-    protected final void addHikari(MavenLibraryResolver resolver) {
-        resolver.addDependency(new Dependency(
-                new DefaultArtifact(HIKARI_COORDS),
-                null,
-                false,
-                List.of(new Exclusion("org.slf4j", "slf4j-api", "*", "*"))
-        ));
-    }
-
-    protected final void addMariaDb(MavenLibraryResolver resolver) {
-        addArtifact(resolver, MARIADB_COORDS);
-    }
-
-    protected final void addMySql(MavenLibraryResolver resolver) {
-        addArtifact(resolver, MYSQL_COORDS);
-    }
-
-    protected final void addPostgreSql(MavenLibraryResolver resolver) {
-        addArtifact(resolver, POSTGRESQL_COORDS);
-    }
-
-    protected final void addStandardSqlDrivers(MavenLibraryResolver resolver) {
-        addMariaDb(resolver);
-        addMySql(resolver);
-    }
-
     protected final void addArtifact(MavenLibraryResolver resolver, String coordinates) {
         resolver.addDependency(new Dependency(new DefaultArtifact(coordinates), null));
     }
 
+    protected final void addArtifact(
+            MavenLibraryResolver resolver,
+            String coordinates,
+            List<Exclusion> exclusions
+    ) {
+        resolver.addDependency(new Dependency(new DefaultArtifact(coordinates), null, false, exclusions));
+    }
+
+    protected final void addArtifactExcludingSlf4j(MavenLibraryResolver resolver, String coordinates) {
+        addArtifact(resolver, coordinates, List.of(new Exclusion("org.slf4j", "slf4j-api", "*", "*")));
+    }
+
+    protected final void addArtifacts(MavenLibraryResolver resolver, Collection<String> coordinates) {
+        for (String coord : coordinates) {
+            if (coord != null && !coord.isBlank()) {
+                addArtifact(resolver, coord);
+            }
+        }
+    }
+
     public static String resolveCentralMirrorUrl() {
+        String sysOverride = System.getProperty(MIRROR_SYSTEM_PROPERTY);
+        if (sysOverride != null && !sysOverride.isBlank()) {
+            return sysOverride.trim();
+        }
+        String envOverride = System.getenv(MIRROR_ENV_VAR);
+        if (envOverride != null && !envOverride.isBlank()) {
+            return envOverride.trim();
+        }
         try {
             Object val = MavenLibraryResolver.class.getField("MAVEN_CENTRAL_DEFAULT_MIRROR").get(null);
             if (val instanceof String url && !url.isBlank()) {

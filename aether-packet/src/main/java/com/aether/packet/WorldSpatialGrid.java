@@ -1,6 +1,5 @@
 package com.aether.packet;
 
-import com.aether.runtime.spatial.BlockPos;
 import com.github.retrooper.packetevents.protocol.player.User;
 import org.jetbrains.annotations.Nullable;
 
@@ -35,7 +34,7 @@ public final class WorldSpatialGrid {
     public void updatePlayer(UUID playerId, @Nullable User user, UUID worldId, double x, double y, double z) {
         int chunkX = floorDiv16(x);
         int chunkZ = floorDiv16(z);
-        long chunkKey = BlockPos.packChunkKey(chunkX, chunkZ);
+        long chunkKey = packChunkKey(chunkX, chunkZ);
 
         PlayerEntry previous = playerPositions.get(playerId);
         if (previous != null) {
@@ -92,7 +91,7 @@ public final class WorldSpatialGrid {
         List<UUID> result = new ArrayList<>();
         for (int cx = centerChunkX - chunkRadius; cx <= centerChunkX + chunkRadius; cx++) {
             for (int cz = centerChunkZ - chunkRadius; cz <= centerChunkZ + chunkRadius; cz++) {
-                Set<UUID> bucket = buckets.get(BlockPos.packChunkKey(cx, cz));
+                Set<UUID> bucket = buckets.get(packChunkKey(cx, cz));
                 if (bucket == null || bucket.isEmpty()) {
                     continue;
                 }
@@ -127,7 +126,7 @@ public final class WorldSpatialGrid {
         List<ViewerEntry> result = new ArrayList<>();
         for (int cx = centerChunkX - chunkRadius; cx <= centerChunkX + chunkRadius; cx++) {
             for (int cz = centerChunkZ - chunkRadius; cz <= centerChunkZ + chunkRadius; cz++) {
-                Set<UUID> bucket = buckets.get(BlockPos.packChunkKey(cx, cz));
+                Set<UUID> bucket = buckets.get(packChunkKey(cx, cz));
                 if (bucket == null || bucket.isEmpty()) {
                     continue;
                 }
@@ -173,7 +172,7 @@ public final class WorldSpatialGrid {
 
         for (int cx = centerChunkX - chunkRadius; cx <= centerChunkX + chunkRadius; cx++) {
             for (int cz = centerChunkZ - chunkRadius; cz <= centerChunkZ + chunkRadius; cz++) {
-                Set<UUID> bucket = buckets.get(BlockPos.packChunkKey(cx, cz));
+                Set<UUID> bucket = buckets.get(packChunkKey(cx, cz));
                 if (bucket == null || bucket.isEmpty()) {
                     continue;
                 }
@@ -225,6 +224,10 @@ public final class WorldSpatialGrid {
 
     private static int floorDiv16(double coord) {
         return Math.floorDiv((int) Math.floor(coord), 16);
+    }
+
+    private static long packChunkKey(int chunkX, int chunkZ) {
+        return (((long) chunkX) << 32) | (chunkZ & 0xFFFFFFFFL);
     }
 
     private static final class PlayerEntry {

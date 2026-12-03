@@ -22,6 +22,15 @@ class AetherPacketTest {
     }
 
     @Test
+    void defaultEntityIdAllocatorsShareNonCollidingIds() {
+        EntityIdAllocator first = new EntityIdAllocator();
+        EntityIdAllocator second = new EntityIdAllocator();
+        int id1 = first.nextEntityId();
+        int id2 = second.nextEntityId();
+        assertNotEquals(id1, id2);
+    }
+
+    @Test
     void metadataSchemaHandlesAvatarIndexShift() {
         MetadataSchemaRegistry v214 = new MetadataSchemaRegistry(ServerVersion.V_1_21_4);
         MetadataSchemaRegistry v219 = new MetadataSchemaRegistry(ServerVersion.V_1_21_9);

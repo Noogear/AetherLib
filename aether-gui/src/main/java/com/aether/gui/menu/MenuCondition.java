@@ -7,13 +7,20 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiPredicate;
+import java.util.logging.Logger;
+import java.util.regex.Pattern;
+import java.util.regex.PatternSyntaxException;
 
 /**
  * Startup-compiled Aether declarative menu condition evaluator supporting:
  * <ul>
  *   <li>Logical operators {@code ||}, {@code &&}, {@code !}, and parentheses {@code (...)}</li>
- *   <li>Numeric &amp; string comparisons: {@code ==}, {@code !=}, {@code >=}, {@code <=}, {@code >}, {@code <}</li>
+ *   <li>Numeric &amp; string comparisons: {@code ==}, {@code !=}, {@code >=}, {@code <=}, {@code >}, {@code <},
+ *       {@code in}, {@code contains}, {@code matches}</li>
+ *   <li>Boolean session variable truthiness: {@code {var}} / {@code !{var}}</li>
  *   <li>Built-in predicates: {@code perm:<node>}, {@code context:<tag>}, and custom {@code <name>:<arg>}</li>
  * </ul>
  */
@@ -21,6 +28,7 @@ import java.util.function.BiPredicate;
 public interface MenuCondition {
 
     MenuCondition ALWAYS_TRUE = (player, session) -> true;
+    MenuCondition ALWAYS_FALSE = (player, session) -> false;
 
     boolean test(@Nullable Player player, MenuSession session);
 
@@ -87,6 +95,18 @@ public interface MenuCondition {
             String right = atom.substring(inIdx + 4).trim();
             return compileIn(left, right);
         }
+        int containsIdx = findTopLevelOp(atom, " contains ");
+        if (containsIdx > 0) {
+            String left = atom.substring(0, containsIdx).trim();
+            String right = atom.substring(containsIdx + 10).trim();
+            return compileContains(left, right);
+        }
+        int matchesIdx = findTopLevelOp(atom, " matches ");
+        if (matchesIdx > 0) {
+            String left = atom.substring(0, matchesIdx).trim();
+            String right = atom.substring(matchesIdx + 9).trim();
+            return compileMatches(left, right);
+        }
         for (String op : new String[]{">=", "<=", "==", "!=", ">", "<"}) {
             int idx = findTopLevelOp(atom, op);
             if (idx > 0) {
@@ -97,6 +117,10 @@ public interface MenuCondition {
         }
         int colon = atom.indexOf(':');
         if (colon <= 0) {
+            String braceKey = extractBraceKey(atom);
+            if (braceKey != null) {
+                return (player, session) -> isTruthy(resolveSessionValue(session, player, braceKey));
+            }
             return (player, session) -> player != null && player.hasPermission(atom);
         }
         String type = atom.substring(0, colon).trim().toLowerCase(Locale.ROOT);
@@ -113,7 +137,58 @@ public interface MenuCondition {
                 if (evaluator != null) {
                     yield (player, session) -> player != null && evaluator.test(player, arg);
                 }
+                MenuConditionSupport.warnUnknownPrefix(type, atom);
                 yield ALWAYS_TRUE;
+            }
+        };
+    }
+
+    private static boolean isTruthy(@Nullable String val) {
+        if (val == null || val.isBlank()) {
+            return false;
+        }
+        String norm = val.trim().toLowerCase(Locale.ROOT);
+        return !norm.equals("false") && !norm.equals("no") && !norm.equals("off")
+                && !norm.equals("0") && !norm.equals("0.0") && !norm.equals("null");
+    }
+
+    private static MenuCondition compileContains(String leftExpr, String rightExpr) {
+        String leftKey = extractBraceKey(leftExpr);
+        String rightKey = extractBraceKey(rightExpr);
+        String leftLit = stripQuotes(leftExpr);
+        String rightLit = stripQuotes(rightExpr);
+        return (player, session) -> {
+            String lVal = (leftKey != null ? resolveSessionValue(session, player, leftKey) : leftLit).toLowerCase(Locale.ROOT);
+            String rVal = (rightKey != null ? resolveSessionValue(session, player, rightKey) : rightLit).toLowerCase(Locale.ROOT);
+            return lVal.contains(rVal);
+        };
+    }
+
+    private static MenuCondition compileMatches(String leftExpr, String rightExpr) {
+        String leftKey = extractBraceKey(leftExpr);
+        String rightKey = extractBraceKey(rightExpr);
+        String leftLit = stripQuotes(leftExpr);
+        String rightLit = stripQuotes(rightExpr);
+        if (rightKey == null) {
+            Pattern compiled;
+            try {
+                compiled = Pattern.compile(rightLit);
+            } catch (PatternSyntaxException ex) {
+                MenuConditionSupport.warnInvalidRegex(rightLit, ex);
+                return ALWAYS_FALSE;
+            }
+            return (player, session) -> {
+                String lVal = leftKey != null ? resolveSessionValue(session, player, leftKey) : leftLit;
+                return compiled.matcher(lVal).matches();
+            };
+        }
+        return (player, session) -> {
+            String lVal = leftKey != null ? resolveSessionValue(session, player, leftKey) : leftLit;
+            String rVal = resolveSessionValue(session, player, rightKey);
+            try {
+                return Pattern.compile(rVal).matcher(lVal).matches();
+            } catch (PatternSyntaxException ex) {
+                return false;
             }
         };
     }
@@ -151,10 +226,20 @@ public interface MenuCondition {
         return (player, session) -> {
             String lVal = leftKey != null ? resolveSessionValue(session, player, leftKey) : leftLit;
             String rVal = rightKey != null ? resolveSessionValue(session, player, rightKey) : rightLit;
-            if (op.equals("==")) return lVal.equalsIgnoreCase(rVal);
-            if (op.equals("!=")) return !lVal.equalsIgnoreCase(rVal);
             Double ln = leftKey != null ? tryParseDouble(lVal) : leftNum;
             Double rn = rightKey != null ? tryParseDouble(rVal) : rightNum;
+            if (op.equals("==")) {
+                if (ln != null && rn != null) {
+                    return Math.abs(ln - rn) < 1e-9;
+                }
+                return lVal.equalsIgnoreCase(rVal);
+            }
+            if (op.equals("!=")) {
+                if (ln != null && rn != null) {
+                    return Math.abs(ln - rn) >= 1e-9;
+                }
+                return !lVal.equalsIgnoreCase(rVal);
+            }
             if (ln == null || rn == null) return false;
             return switch (op) {
                 case ">=" -> ln >= rn;
@@ -238,5 +323,26 @@ public interface MenuCondition {
             }
         }
         return -1;
+    }
+}
+
+final class MenuConditionSupport {
+    private static final Logger LOGGER = Logger.getLogger(MenuCondition.class.getName());
+    private static final Set<String> WARNED_UNKNOWN_PREFIXES = ConcurrentHashMap.newKeySet();
+
+    private MenuConditionSupport() {
+    }
+
+    static void warnUnknownPrefix(String prefix, String fullAtom) {
+        if (WARNED_UNKNOWN_PREFIXES.add(prefix)) {
+            LOGGER.warning("Unknown menu condition prefix '" + prefix + "' in '" + fullAtom
+                    + "' (no custom evaluator registered); defaulting to true.");
+        }
+    }
+
+    static void warnInvalidRegex(String pattern, PatternSyntaxException ex) {
+        if (WARNED_UNKNOWN_PREFIXES.add("regex:" + pattern)) {
+            LOGGER.warning("Invalid regex pattern '" + pattern + "' in menu condition: " + ex.getMessage());
+        }
     }
 }

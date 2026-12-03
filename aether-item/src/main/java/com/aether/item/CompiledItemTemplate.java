@@ -40,7 +40,9 @@ import java.util.function.UnaryOperator;
  */
 public final class CompiledItemTemplate {
 
+    private final GuiItemSpec sourceSpec;
     private final Material material;
+    private final @Nullable String staticCustomMaterial;
     private final boolean hasExplicitMaterial;
     private final @Nullable String dynamicMaterialTemplate;
     private final Material fallbackMaterial;
@@ -68,7 +70,9 @@ public final class CompiledItemTemplate {
     private volatile @Nullable ItemStack bakedPrototype;
 
     private CompiledItemTemplate(
+            GuiItemSpec sourceSpec,
             Material material,
+            @Nullable String staticCustomMaterial,
             boolean hasExplicitMaterial,
             @Nullable String dynamicMaterialTemplate,
             Material fallbackMaterial,
@@ -91,7 +95,9 @@ public final class CompiledItemTemplate {
             @Nullable List<Component> staticLore,
             List<CompiledLoreLine> loreLines
     ) {
+        this.sourceSpec = sourceSpec;
         this.material = material;
+        this.staticCustomMaterial = staticCustomMaterial;
         this.hasExplicitMaterial = hasExplicitMaterial;
         this.dynamicMaterialTemplate = dynamicMaterialTemplate;
         this.fallbackMaterial = fallbackMaterial;
@@ -122,6 +128,9 @@ public final class CompiledItemTemplate {
         boolean explicitMat = rawMat != null && !rawMat.isBlank();
         boolean dynMat = explicitMat && GuiItems.containsDynamicToken(rawMat)
                 && !rawMat.trim().toLowerCase(Locale.ROOT).startsWith("head:");
+        String staticCustomMat = (!dynMat && explicitMat && CustomItemRegistry.hasPrefix(rawMat.trim()))
+                ? rawMat.trim()
+                : null;
         Material mat = dynMat ? fallbackMaterial : GuiItems.resolveMaterial(rawMat, fallbackMaterial);
         int amt = spec.amount();
 
@@ -182,7 +191,7 @@ public final class CompiledItemTemplate {
         }
 
         return new CompiledItemTemplate(
-                mat, explicitMat, dynMat ? rawMat.trim() : null, fallbackMaterial, amt,
+                spec, mat, staticCustomMat, explicitMat, dynMat ? rawMat.trim() : null, fallbackMaterial, amt,
                 spec.glow(), spec.hideTooltip(), modelKey, spec.customModelData(),
                 parsedColor, flags, spec.enchantments(), spec.trimMaterial(), spec.trimPattern(),
                 head, isDynHead, sound, staticName, dynName, spec.name(),
@@ -272,8 +281,13 @@ public final class CompiledItemTemplate {
             ItemStack proto = getOrBakePrototype();
             if (dynamicMaterialTemplate != null) {
                 String matExpr = textPreprocessor != null ? textPreprocessor.apply(dynamicMaterialTemplate) : dynamicMaterialTemplate;
-                Material resolvedMat = GuiItems.resolveMaterial(matExpr, fallbackMaterial, resolvers);
-                copy = resolvedMat == proto.getType() ? proto.clone() : bakeForMaterial(resolvedMat);
+                ItemStack customResolved = GuiItems.resolveCustomItem(matExpr, resolvers);
+                if (customResolved != null) {
+                    copy = bakeOntoStack(customResolved.clone());
+                } else {
+                    Material resolvedMat = GuiItems.resolveMaterial(matExpr, fallbackMaterial, resolvers);
+                    copy = resolvedMat == proto.getType() ? proto.clone() : bakeForMaterial(resolvedMat);
+                }
             } else {
                 copy = proto.clone();
             }
@@ -321,12 +335,15 @@ public final class CompiledItemTemplate {
             meta.lore(renderedLore);
         }
         if (usePrototype) {
-            if (glow) {
+            if (sourceSpec.glintOverride() != null) {
+                meta.setEnchantmentGlintOverride(sourceSpec.glintOverride());
+            } else if (glow) {
                 meta.setEnchantmentGlintOverride(true);
             }
             if (hideTooltip) {
                 meta.setHideTooltip(true);
             }
+            GuiItems.applyModernComponents(meta, sourceSpec);
             if (itemFlags.length > 0) {
                 meta.addItemFlags(itemFlags);
             }
@@ -361,14 +378,19 @@ public final class CompiledItemTemplate {
             if (this.bakedPrototype != null) {
                 return this.bakedPrototype;
             }
-            ItemStack stack = bakeForMaterial(material);
+            ItemStack custom = staticCustomMaterial != null ? CustomItemRegistry.build(staticCustomMaterial) : null;
+            ItemStack stack = custom != null ? bakeOntoStack(custom.clone()) : bakeForMaterial(material);
             this.bakedPrototype = stack;
             return stack;
         }
     }
 
     private ItemStack bakeForMaterial(Material mat) {
-        ItemStack stack = new ItemStack(mat, amount);
+        return bakeOntoStack(new ItemStack(mat, amount));
+    }
+
+    private ItemStack bakeOntoStack(ItemStack stack) {
+        stack.setAmount(amount);
         ItemMeta meta = stack.getItemMeta();
         if (meta != null) {
             if (staticName != null) {
@@ -377,7 +399,9 @@ public final class CompiledItemTemplate {
             if (staticLore != null && !staticLore.isEmpty()) {
                 meta.lore(staticLore);
             }
-            if (glow) {
+            if (sourceSpec.glintOverride() != null) {
+                meta.setEnchantmentGlintOverride(sourceSpec.glintOverride());
+            } else if (glow) {
                 meta.setEnchantmentGlintOverride(true);
             }
             if (hideTooltip) {
@@ -386,11 +410,7 @@ public final class CompiledItemTemplate {
             if (itemModel != null) {
                 meta.setItemModel(itemModel);
             }
-            if (customModelData != null) {
-                CustomModelDataComponent cmd = meta.getCustomModelDataComponent();
-                cmd.setFloats(List.of(customModelData.floatValue()));
-                meta.setCustomModelDataComponent(cmd);
-            }
+            GuiItems.applyModernComponents(meta, sourceSpec);
             if (color != null) {
                 if (meta instanceof LeatherArmorMeta leather) {
                     leather.setColor(color);

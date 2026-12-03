@@ -1,4 +1,4 @@
-package com.aether.runtime.loop;
+package com.aether.loop;
 
 import org.jetbrains.annotations.Nullable;
 
@@ -79,9 +79,6 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
         return best;
     }
 
-    /**
-     * Assigns a sticky least-loaded shard to {@code ownerId}, reusing any existing binding.
-     */
     public ShardedEventLoop assignShard(UUID ownerId) {
         ShardedEventLoop existing = shardBindings.get(ownerId);
         if (existing != null) {
@@ -99,9 +96,6 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
         }
     }
 
-    /**
-     * Releases any sticky shard binding for {@code ownerId} and decrements the shard's assigned load.
-     */
     public void releaseShard(UUID ownerId) {
         ShardedEventLoop removed = shardBindings.remove(ownerId);
         if (removed != null) {

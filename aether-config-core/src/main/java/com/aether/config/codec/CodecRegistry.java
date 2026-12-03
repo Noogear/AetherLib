@@ -42,7 +42,7 @@ import java.util.regex.PatternSyntaxException;
 public final class CodecRegistry {
 
     private static final Pattern DURATION_TOKEN = Pattern.compile(
-            "^([+-]?\\d+(?:\\.\\d+)?)\\s*(ms|millis?|s|sec|seconds?|m|min|minutes?|h|hr|hours?|d|days?|t|ticks?)$",
+            "([+-]?\\d+(?:\\.\\d+)?)\\s*(ms|millis?|s|sec|seconds?|m|min|minutes?|h|hr|hours?|d|days?|t|ticks?)",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -531,11 +531,23 @@ public final class CodecRegistry {
                 throw new ConfigDecodeException("invalid ISO-8601 duration '" + text + "'", ex);
             }
         }
-        Matcher matcher = DURATION_TOKEN.matcher(text);
-        if (matcher.matches()) {
+        // Supports both single ("5m", "20t") and compound ("1h30m", "2m 30s", "-1h 15m") durations
+        boolean leadingNeg = text.startsWith("-");
+        String body = (leadingNeg || text.startsWith("+")) ? text.substring(1).trim() : text;
+        Matcher matcher = DURATION_TOKEN.matcher(body);
+        long totalMillis = 0L;
+        int matchedCount = 0;
+        int cursor = 0;
+        boolean validCompound = true;
+        while (matcher.find()) {
+            String gap = body.substring(cursor, matcher.start());
+            if (!gap.isBlank()) {
+                validCompound = false;
+                break;
+            }
             double amount = Double.parseDouble(matcher.group(1));
             String unit = matcher.group(2).toLowerCase(Locale.ROOT);
-            long millis = switch (unit) {
+            long partMillis = switch (unit) {
                 case "ms", "milli", "millis" -> Math.round(amount);
                 case "s", "sec", "second", "seconds" -> Math.round(amount * 1_000.0);
                 case "m", "min", "minute", "minutes" -> Math.round(amount * 60_000.0);
@@ -544,12 +556,17 @@ public final class CodecRegistry {
                 case "t", "tick", "ticks" -> Math.round(amount * 50.0);
                 default -> throw new ConfigDecodeException("unsupported duration unit '" + unit + "'");
             };
-            return Duration.ofMillis(millis);
+            totalMillis += partMillis;
+            matchedCount++;
+            cursor = matcher.end();
+        }
+        if (validCompound && matchedCount > 0 && body.substring(cursor).isBlank()) {
+            return Duration.ofMillis(leadingNeg ? -totalMillis : totalMillis);
         }
         try {
             return Duration.ofMillis(Long.parseLong(text));
         } catch (NumberFormatException ex) {
-            throw new ConfigDecodeException("invalid duration '" + text + "' (e.g. 500ms, 10s, 5m, 20t, PT10S)");
+            throw new ConfigDecodeException("invalid duration '" + text + "' (e.g. 500ms, 10s, 1h30m, 2m 30s, 20t, PT10S)");
         }
     }
 

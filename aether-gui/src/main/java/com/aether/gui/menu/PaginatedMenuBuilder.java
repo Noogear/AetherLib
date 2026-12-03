@@ -22,9 +22,11 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -183,6 +185,8 @@ public final class PaginatedMenuBuilder {
         private @Nullable List<String> fallbackRows;
         private Component backLabel = GuiItems.plain("Back", NamedTextColor.YELLOW);
         private Component closeLabel = GuiItems.plain("Close", NamedTextColor.RED);
+        private boolean customBackLabel;
+        private boolean customCloseLabel;
         private @Nullable Consumer<NormalWindow.Builder> windowCustomizer;
         private final Map<Character, Item> customItems = new LinkedHashMap<>();
         private final Map<Character, ItemBuilder> customBuilders = new LinkedHashMap<>();
@@ -319,11 +323,13 @@ public final class PaginatedMenuBuilder {
 
         public Builder backLabel(Component backLabel) {
             this.backLabel = backLabel;
+            this.customBackLabel = true;
             return this;
         }
 
         public Builder closeLabel(Component closeLabel) {
             this.closeLabel = closeLabel;
+            this.customCloseLabel = true;
             return this;
         }
 
@@ -472,11 +478,23 @@ public final class PaginatedMenuBuilder {
                     })
                     .build();
 
+            Component effectiveBackLabel = backLabel;
+            Component effectiveCloseLabel = closeLabel;
+            if (registry != null && registry.messages() != null) {
+                Locale viewerLocale = registry.resolveLocale(player);
+                if (!customBackLabel && registry.messages().hasKey(viewerLocale, "gui.back")) {
+                    effectiveBackLabel = registry.messages().render(viewerLocale, "gui.back");
+                }
+                if (!customCloseLabel && registry.messages().hasKey(viewerLocale, "gui.close")) {
+                    effectiveCloseLabel = registry.messages().render(viewerLocale, "gui.close");
+                }
+            }
+
             Item backOrCloseBtn = Item.builder()
                     .setItemProviderConstant(GuiItems.fromSpec(
                             backCfg,
                             onBack != null || parent != null ? Material.BARRIER : Material.OAK_DOOR,
-                            onBack != null || parent != null ? backLabel : closeLabel,
+                            onBack != null || parent != null ? effectiveBackLabel : effectiveCloseLabel,
                             List.of(),
                             false,
                             player
@@ -590,6 +608,26 @@ public final class PaginatedMenuBuilder {
             pane.addIngredient('.', (Page<T>) rawPage, (Function<? super T, ? extends Element>) rawMapper);
         }
 
+        private static List<String> collectClickActionLines(
+                MenuIconSpec icon,
+                net.momirealms.sparrow.ui.item.click.ItemClick click
+        ) {
+            List<String> lines = new ArrayList<>();
+            List<String> all = icon.actions().get("all");
+            if (all != null) {
+                lines.addAll(all);
+            }
+            if (click.clickType() != null) {
+                for (Map.Entry<String, List<String>> entry : icon.actions().entrySet()) {
+                    if ("all".equalsIgnoreCase(entry.getKey())) continue;
+                    if (MenuAction.mapClickTypes(entry.getKey()).contains(click.clickType())) {
+                        lines.addAll(entry.getValue());
+                    }
+                }
+            }
+            return lines;
+        }
+
         private static void playNavActions(
                 MenuIconSpec icon,
                 net.momirealms.sparrow.ui.item.click.ItemClick click,
@@ -597,16 +635,17 @@ public final class PaginatedMenuBuilder {
                 @Nullable MenuRegistry registry,
                 Runnable pageMove
         ) {
+            GuiItems.playClickSound(click.player(), icon.display());
             boolean moved = false;
-            List<String> all = icon.actions().getOrDefault("all", List.of());
-            for (String line : all) {
+            MenuRegistry reg = registry != null ? registry : new MenuRegistry();
+            for (String line : collectClickActionLines(icon, click)) {
                 if (line == null) continue;
-                String lower = line.trim().toLowerCase(java.util.Locale.ROOT);
+                String lower = line.trim().toLowerCase(Locale.ROOT);
                 if (lower.startsWith("page:")) {
                     pageMove.run();
                     moved = true;
                 } else {
-                    MenuAction.compile(line, registry).execute(click, session, registry != null ? registry : new MenuRegistry());
+                    MenuAction.compile(line, reg).execute(click, session, reg);
                 }
             }
             if (!moved) {
@@ -621,11 +660,12 @@ public final class PaginatedMenuBuilder {
                 @Nullable MenuRegistry registry,
                 @Nullable Runnable onBack
         ) {
+            GuiItems.playClickSound(click.player(), icon.display());
             boolean navigated = false;
-            List<String> all = icon.actions().getOrDefault("all", List.of());
-            for (String line : all) {
+            MenuRegistry reg = registry != null ? registry : new MenuRegistry();
+            for (String line : collectClickActionLines(icon, click)) {
                 if (line == null) continue;
-                String lower = line.trim().toLowerCase(java.util.Locale.ROOT);
+                String lower = line.trim().toLowerCase(Locale.ROOT);
                 if ("back".equals(lower)) {
                     if (onBack != null) {
                         onBack.run();
@@ -634,7 +674,7 @@ public final class PaginatedMenuBuilder {
                     }
                     navigated = true;
                 } else {
-                    MenuAction.compile(line, registry).execute(click, session, registry != null ? registry : new MenuRegistry());
+                    MenuAction.compile(line, reg).execute(click, session, reg);
                 }
             }
             if (!navigated) {

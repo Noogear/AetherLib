@@ -28,16 +28,60 @@ public final class SkinService {
         }
     }
 
-    private static final int MAX_CACHE = 1024;
+    public static final int DEFAULT_MAX_CACHE = 1024;
+    public static final long DEFAULT_CACHE_TTL_MS = 30L * 60_000L;
+    public static final long DEFAULT_NEGATIVE_CACHE_TTL_MS = 60_000L;
+
+    private record CacheEntry(@Nullable ResolvedSkin skin, long expiresAtMs) {
+        boolean isExpired(long now) {
+            return expiresAtMs > 0L && now >= expiresAtMs;
+        }
+    }
 
     private final SkinsRestorerBridge skinsRestorer;
     private final Executor ioExecutor;
-    private final ConcurrentHashMap<UUID, ResolvedSkin> playerCache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, ResolvedSkin> namedCache = new ConcurrentHashMap<>();
+    private volatile int maxCacheSize;
+    private volatile long cacheTtlMs;
+    private volatile long negativeCacheTtlMs;
+    private final ConcurrentHashMap<UUID, CacheEntry> playerCache = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, CacheEntry> namedCache = new ConcurrentHashMap<>();
 
     public SkinService(SkinsRestorerBridge skinsRestorer, Executor ioExecutor) {
+        this(skinsRestorer, ioExecutor, DEFAULT_MAX_CACHE, DEFAULT_CACHE_TTL_MS, DEFAULT_NEGATIVE_CACHE_TTL_MS);
+    }
+
+    public SkinService(
+            SkinsRestorerBridge skinsRestorer,
+            Executor ioExecutor,
+            int maxCacheSize,
+            long cacheTtlMs,
+            long negativeCacheTtlMs
+    ) {
         this.skinsRestorer = Objects.requireNonNull(skinsRestorer, "skinsRestorer");
         this.ioExecutor = Objects.requireNonNull(ioExecutor, "ioExecutor");
+        this.maxCacheSize = Math.max(16, maxCacheSize);
+        this.cacheTtlMs = Math.max(0L, cacheTtlMs);
+        this.negativeCacheTtlMs = Math.max(0L, negativeCacheTtlMs);
+    }
+
+    public void configureCache(int maxCacheSize, long cacheTtlMs, long negativeCacheTtlMs) {
+        this.maxCacheSize = Math.max(16, maxCacheSize);
+        this.cacheTtlMs = Math.max(0L, cacheTtlMs);
+        this.negativeCacheTtlMs = Math.max(0L, negativeCacheTtlMs);
+        evictIfNeeded(playerCache);
+        evictIfNeeded(namedCache);
+    }
+
+    public int maxCacheSize() {
+        return maxCacheSize;
+    }
+
+    public long cacheTtlMs() {
+        return cacheTtlMs;
+    }
+
+    public long negativeCacheTtlMs() {
+        return negativeCacheTtlMs;
     }
 
     public boolean isSkinsRestorerActive() {
@@ -58,14 +102,16 @@ public final class SkinService {
     }
 
     public Optional<ResolvedSkin> getCachedPlayer(UUID playerId) {
-        return Optional.ofNullable(playerCache.get(playerId));
+        CacheEntry entry = getLiveEntry(playerCache, playerId);
+        return entry != null ? Optional.ofNullable(entry.skin()) : Optional.empty();
     }
 
     public Optional<ResolvedSkin> getCachedNamed(@Nullable String identifier) {
         if (identifier == null || identifier.isBlank()) {
             return Optional.empty();
         }
-        return Optional.ofNullable(namedCache.get(identifier.trim().toLowerCase(Locale.ROOT)));
+        CacheEntry entry = getLiveEntry(namedCache, identifier.trim().toLowerCase(Locale.ROOT));
+        return entry != null ? Optional.ofNullable(entry.skin()) : Optional.empty();
     }
 
     public Optional<ResolvedSkin> resolveMirror(@Nullable Player owner) {
@@ -76,9 +122,9 @@ public final class SkinService {
     }
 
     public Optional<ResolvedSkin> resolveMirror(UUID ownerId, @Nullable String ownerName) {
-        ResolvedSkin cached = playerCache.get(ownerId);
+        CacheEntry cached = getLiveEntry(playerCache, ownerId);
         if (cached != null) {
-            return Optional.of(cached);
+            return Optional.ofNullable(cached.skin());
         }
         if (Bukkit.getServer() != null) {
             Player online = Bukkit.getPlayer(ownerId);
@@ -156,9 +202,9 @@ public final class SkinService {
     }
 
     public CompletableFuture<Optional<ResolvedSkin>> resolvePlayerAsync(UUID playerId, String playerName) {
-        ResolvedSkin cached = playerCache.get(playerId);
+        CacheEntry cached = getLiveEntry(playerCache, playerId);
         if (cached != null) {
-            return CompletableFuture.completedFuture(Optional.of(cached));
+            return CompletableFuture.completedFuture(Optional.ofNullable(cached.skin()));
         }
         return CompletableFuture.supplyAsync(() -> {
             Optional<SkinsRestorerBridge.RawProperty> sr = skinsRestorer.getPlayerSkin(playerId, playerName);
@@ -172,12 +218,15 @@ public final class SkinService {
                     PlayerProfile profile = Bukkit.createProfile(playerId, playerName);
                     if (profile.complete(true)) {
                         Optional<ResolvedSkin> resolved = extractFromProfile(profile);
-                        resolved.ifPresent(s -> putPlayer(playerId, playerName, s));
-                        return resolved;
+                        if (resolved.isPresent()) {
+                            putPlayer(playerId, playerName, resolved.get());
+                            return resolved;
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
             }
+            putNegative(playerCache, playerId);
             return Optional.empty();
         }, ioExecutor);
     }
@@ -187,14 +236,14 @@ public final class SkinService {
             return CompletableFuture.completedFuture(Optional.empty());
         }
         String key = skinNameOrUrl.trim().toLowerCase(Locale.ROOT);
-        ResolvedSkin cached = namedCache.get(key);
+        CacheEntry cached = getLiveEntry(namedCache, key);
         if (cached != null) {
-            return CompletableFuture.completedFuture(Optional.of(cached));
+            return CompletableFuture.completedFuture(Optional.ofNullable(cached.skin()));
         }
         return CompletableFuture.supplyAsync(() -> {
-            ResolvedSkin rechecked = namedCache.get(key);
+            CacheEntry rechecked = getLiveEntry(namedCache, key);
             if (rechecked != null) {
-                return Optional.of(rechecked);
+                return Optional.ofNullable(rechecked.skin());
             }
             String input = stripPrefix(skinNameOrUrl.trim());
             Optional<SkinsRestorerBridge.RawProperty> sr = skinsRestorer.findOrCreateSkin(input);
@@ -208,12 +257,15 @@ public final class SkinService {
                     PlayerProfile profile = Bukkit.createProfile(input);
                     if (profile.complete(true)) {
                         Optional<ResolvedSkin> resolved = extractFromProfile(profile);
-                        resolved.ifPresent(s -> putNamed(key, s));
-                        return resolved;
+                        if (resolved.isPresent()) {
+                            putNamed(key, resolved.get());
+                            return resolved;
+                        }
                     }
                 } catch (Throwable ignored) {
                 }
             }
+            putNegative(namedCache, key);
             return Optional.empty();
         }, ioExecutor);
     }
@@ -223,9 +275,22 @@ public final class SkinService {
         namedCache.clear();
     }
 
+    private <K> @Nullable CacheEntry getLiveEntry(ConcurrentHashMap<K, CacheEntry> map, K key) {
+        CacheEntry entry = map.get(key);
+        if (entry == null) {
+            return null;
+        }
+        if (entry.isExpired(System.currentTimeMillis())) {
+            map.remove(key, entry);
+            return null;
+        }
+        return entry;
+    }
+
     private void putPlayer(UUID uuid, @Nullable String name, ResolvedSkin skin) {
         evictIfNeeded(playerCache);
-        playerCache.put(uuid, skin);
+        long exp = cacheTtlMs > 0L ? System.currentTimeMillis() + cacheTtlMs : 0L;
+        playerCache.put(uuid, new CacheEntry(skin, exp));
         if (name != null && !name.isBlank()) {
             putNamed(name.trim().toLowerCase(Locale.ROOT), skin);
         }
@@ -233,7 +298,17 @@ public final class SkinService {
 
     private void putNamed(String key, ResolvedSkin skin) {
         evictIfNeeded(namedCache);
-        namedCache.put(key, skin);
+        long exp = cacheTtlMs > 0L ? System.currentTimeMillis() + cacheTtlMs : 0L;
+        namedCache.put(key, new CacheEntry(skin, exp));
+    }
+
+    private <K> void putNegative(ConcurrentHashMap<K, CacheEntry> map, K key) {
+        long negTtl = this.negativeCacheTtlMs;
+        if (negTtl <= 0L) {
+            return;
+        }
+        evictIfNeeded(map);
+        map.put(key, new CacheEntry(null, System.currentTimeMillis() + negTtl));
     }
 
     private static String stripPrefix(String raw) {
@@ -258,8 +333,13 @@ public final class SkinService {
         return Optional.empty();
     }
 
-    private static void evictIfNeeded(ConcurrentHashMap<?, ?> map) {
-        if (map.size() >= MAX_CACHE) {
+    private void evictIfNeeded(ConcurrentHashMap<?, CacheEntry> map) {
+        if (map.size() < maxCacheSize) {
+            return;
+        }
+        long now = System.currentTimeMillis();
+        map.entrySet().removeIf(e -> e.getValue().isExpired(now));
+        if (map.size() >= maxCacheSize) {
             map.clear();
         }
     }

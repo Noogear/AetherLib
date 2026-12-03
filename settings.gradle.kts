@@ -8,6 +8,7 @@ include(
     "aether-protection",
     "aether-common",
     "aether-math",
+    "aether-loop",
     "aether-runtime",
     "aether-database",
     "aether-command",

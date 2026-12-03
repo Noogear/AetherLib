@@ -7,6 +7,7 @@ import org.jetbrains.annotations.Nullable;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
@@ -25,8 +26,53 @@ public record MenuSpec(
         List<String> closeActions,
         List<String> layout,
         Map<Character, MenuIconSpec> icons,
-        Map<String, Object> extra
+        Map<String, Object> extra,
+        MenuType type
 ) {
+    public enum MenuType {
+        CHEST(9, 1, 6),
+        HOPPER(5, 1, 1),
+        DISPENSER(3, 3, 3),
+        DROPPER(3, 3, 3);
+
+        private final int expectedWidth;
+        private final int minRows;
+        private final int maxRows;
+
+        MenuType(int expectedWidth, int minRows, int maxRows) {
+            this.expectedWidth = expectedWidth;
+            this.minRows = minRows;
+            this.maxRows = maxRows;
+        }
+
+        public int expectedWidth() {
+            return expectedWidth;
+        }
+
+        public int minRows() {
+            return minRows;
+        }
+
+        public int maxRows() {
+            return maxRows;
+        }
+
+        public static MenuType parse(@Nullable String raw, MenuType fallback) {
+            MenuType def = fallback != null ? fallback : CHEST;
+            if (raw == null || raw.isBlank()) {
+                return def;
+            }
+            String norm = raw.trim().toUpperCase(Locale.ROOT).replace('-', '_');
+            return switch (norm) {
+                case "CHEST", "NORMAL", "GENERIC" -> CHEST;
+                case "HOPPER" -> HOPPER;
+                case "DISPENSER" -> DISPENSER;
+                case "DROPPER" -> DROPPER;
+                default -> def;
+            };
+        }
+    }
+
     public MenuSpec {
         titles = (titles != null && !titles.isEmpty()) ? List.copyOf(titles) : List.of(id);
         titleUpdateTicks = Math.max(0, titleUpdateTicks);
@@ -36,6 +82,24 @@ public record MenuSpec(
         layout = layout != null ? List.copyOf(layout) : List.of();
         icons = icons != null ? Collections.unmodifiableMap(new LinkedHashMap<>(icons)) : Map.of();
         extra = extra != null ? Collections.unmodifiableMap(new LinkedHashMap<>(extra)) : Map.of();
+        type = type != null ? type : MenuType.CHEST;
+    }
+
+    public MenuSpec(
+            String id,
+            List<String> titles,
+            int titleUpdateTicks,
+            long minClickDelayMs,
+            boolean backOnClose,
+            boolean sharedPane,
+            List<String> openActions,
+            List<String> closeActions,
+            List<String> layout,
+            Map<Character, MenuIconSpec> icons,
+            Map<String, Object> extra
+    ) {
+        this(id, titles, titleUpdateTicks, minClickDelayMs, backOnClose, sharedPane,
+                openActions, closeActions, layout, icons, extra, MenuType.CHEST);
     }
 
     public String primaryTitle() {
@@ -110,8 +174,10 @@ public record MenuSpec(
     }
 
     public List<String> sanitizedLayoutList(List<String> fallback) {
-        if (!layout.isEmpty() && layout.size() <= 6
-                && layout.stream().allMatch(r -> r != null && r.length() == 9)) {
+        if (!layout.isEmpty()
+                && layout.size() >= type.minRows()
+                && layout.size() <= type.maxRows()
+                && layout.stream().allMatch(r -> r != null && r.length() == type.expectedWidth())) {
             return layout;
         }
         return fallback;

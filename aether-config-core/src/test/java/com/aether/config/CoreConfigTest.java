@@ -69,6 +69,8 @@ class CoreConfigTest {
         assertEquals(Mode.STORAGE_UNIT, root.decode("mode", Mode.class, null));
         assertEquals(Duration.ofSeconds(10), root.getDuration("timeout", null));
         assertEquals(Duration.ofMillis(1000), root.getDuration("ticks", null));
+        ConfigSection durSec = ConfigSection.ofMap("test.yml", Map.of("d", "1h30m15t"), diag, codecs);
+        assertEquals(Duration.ofMinutes(90).plusMillis(750), durSec.getDuration("d", null));
         assertEquals(new RangeSpec(7, 7, 7), root.decode("scalar-range", RangeSpec.class, null));
         assertEquals(new RangeSpec(3, 64, 3), root.decode("box-range", RangeSpec.class, null));
         assertEquals("supported", root.valueExact("1.21.4").asString(null));
@@ -162,5 +164,24 @@ class CoreConfigTest {
         assertEquals(List.of("Minecraft 1.21.4 support"), entry.keyComments().block());
         assertEquals(true, ((ConfigNode.MapNode) entry.value()).child("enabled").rawValue());
         assertEquals(ScalarStyle.PLAIN, ((ConfigNode.ScalarNode) ((ConfigNode.MapNode) entry.value()).child("enabled")).style());
+    }
+
+    @Test
+    void configBackupPrunesWithoutSiblingPrefixCollision(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) throws Exception {
+        java.nio.file.Path cfgFile = tempDir.resolve("config.yml");
+        java.nio.file.Path siblingFile = tempDir.resolve("config_extra.yml");
+        java.nio.file.Files.writeString(cfgFile, "workers: 4\n");
+        java.nio.file.Files.writeString(siblingFile, "workers: 1\n");
+
+        java.nio.file.Path siblingBackup = com.aether.config.migration.ConfigBackup.backup(siblingFile, "v1", 1);
+        assertNotNull(siblingBackup);
+        for (int i = 0; i < 3; i++) {
+            com.aether.config.migration.ConfigBackup.backup(cfgFile, "v" + i, 2);
+        }
+        assertTrue(java.nio.file.Files.exists(siblingBackup));
+        try (var list = java.nio.file.Files.list(tempDir.resolve("backups"))) {
+            long configBackups = list.filter(p -> p.getFileName().toString().startsWith("config_v")).count();
+            assertEquals(2L, configBackups);
+        }
     }
 }

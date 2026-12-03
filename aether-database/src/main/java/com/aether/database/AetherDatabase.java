@@ -1,9 +1,8 @@
 package com.aether.database;
 
-import com.zaxxer.hikari.HikariConfig;
-import com.zaxxer.hikari.HikariDataSource;
 import org.jetbrains.annotations.Nullable;
 
+import javax.sql.DataSource;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -18,7 +17,7 @@ import java.util.concurrent.Executor;
 
 /**
  * Unified SQL persistence engine supporting SQLite (WAL mode with synchronized single connection)
- * and MySQL/MariaDB/PostgreSQL (HikariCP connection pool), with sync &amp; async transaction helpers.
+ * and MySQL/MariaDB/PostgreSQL (lazy HikariCP connection pool), with sync &amp; async transaction helpers.
  */
 public final class AetherDatabase implements AutoCloseable {
 
@@ -34,18 +33,22 @@ public final class AetherDatabase implements AutoCloseable {
 
     private final Path dataDirectory;
     private final DatabaseConfig config;
+    private final DatabaseType databaseType;
     private final SqlDialect dialect;
+    private final String sanitizedPrefix;
     private final String poolName;
     private final Object sqliteLock = new Object();
 
     private volatile boolean initialized;
     private @Nullable Connection sqliteConnection;
-    private @Nullable HikariDataSource hikariDataSource;
+    private @Nullable HikariPoolSupport.PoolHandle poolHandle;
 
     public AetherDatabase(Path dataDirectory, DatabaseConfig config, String poolName) {
         this.dataDirectory = Objects.requireNonNull(dataDirectory, "dataDirectory");
         this.config = Objects.requireNonNull(config, "config");
-        this.dialect = SqlDialect.from(config.type());
+        this.databaseType = config.databaseType();
+        this.dialect = SqlDialect.from(this.databaseType);
+        this.sanitizedPrefix = config.sanitizedTablePrefix();
         this.poolName = (poolName == null || poolName.isBlank()) ? "AetherDB" : poolName;
     }
 
@@ -58,19 +61,20 @@ public final class AetherDatabase implements AutoCloseable {
     }
 
     public String tablePrefix() {
-        return config.tablePrefix();
+        return sanitizedPrefix;
     }
 
     public String table(String baseName) {
-        return config.tablePrefix() + baseName;
+        return sanitizedPrefix + baseName;
     }
 
     public boolean isInitialized() {
         return initialized;
     }
 
-    public @Nullable HikariDataSource hikariDataSource() {
-        return hikariDataSource;
+    public @Nullable DataSource dataSource() {
+        HikariPoolSupport.PoolHandle handle = this.poolHandle;
+        return handle != null ? handle.dataSource() : null;
     }
 
     /**
@@ -79,7 +83,7 @@ public final class AetherDatabase implements AutoCloseable {
      */
     public Connection borrowConnection() throws SQLException {
         ensureInitialized();
-        if (config.type() == DatabaseType.SQLITE) {
+        if (databaseType == DatabaseType.SQLITE) {
             Connection conn = this.sqliteConnection;
             if (conn == null || conn.isClosed()) {
                 throw new SQLException("SQLite connection is closed");
@@ -104,11 +108,11 @@ public final class AetherDatabase implements AutoCloseable {
                     }
             );
         }
-        HikariDataSource ds = this.hikariDataSource;
-        if (ds == null || ds.isClosed()) {
-            throw new SQLException("HikariDataSource is closed");
+        HikariPoolSupport.PoolHandle pool = this.poolHandle;
+        if (pool == null || pool.isClosed()) {
+            throw new SQLException("Connection pool is closed");
         }
-        return ds.getConnection();
+        return pool.getConnection();
     }
 
     public synchronized void initialize() throws SQLException {
@@ -121,8 +125,8 @@ public final class AetherDatabase implements AutoCloseable {
             throw new SQLException("Failed to create data directory: " + dataDirectory, ex);
         }
 
-        if (config.type() == DatabaseType.SQLITE) {
-            Path dbPath = dataDirectory.resolve(config.file());
+        if (databaseType == DatabaseType.SQLITE) {
+            Path dbPath = config.resolvedSqlitePath(dataDirectory);
             if (dbPath.getParent() != null) {
                 try {
                     Files.createDirectories(dbPath.getParent());
@@ -130,37 +134,31 @@ public final class AetherDatabase implements AutoCloseable {
                     throw new SQLException("Failed to create SQLite parent directory", ex);
                 }
             }
-            Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath.toAbsolutePath());
+            Connection conn = DriverManager.getConnection("jdbc:sqlite:" + dbPath);
             try (Statement st = conn.createStatement()) {
-                st.execute("PRAGMA journal_mode=WAL");
+                st.execute("PRAGMA journal_mode=" + config.sqliteJournalMode());
                 st.execute("PRAGMA synchronous=NORMAL");
                 st.execute("PRAGMA foreign_keys=ON");
-                st.execute("PRAGMA busy_timeout=5000");
+                st.execute("PRAGMA busy_timeout=" + config.sqliteBusyTimeoutMs());
             }
             this.sqliteConnection = conn;
         } else {
-            HikariConfig hc = new HikariConfig();
-            hc.setPoolName(poolName);
-            hc.setJdbcUrl(buildJdbcUrl(config));
-            hc.setUsername(config.username());
-            hc.setPassword(config.password());
-            hc.setMaximumPoolSize(config.maxPoolSize());
-            hc.setConnectionTimeout(config.connectionTimeoutMs());
-            hc.setLeakDetectionThreshold(30_000L);
-            if (config.type() == DatabaseType.MYSQL || config.type() == DatabaseType.MARIADB) {
-                hc.addDataSourceProperty("cachePrepStmts", "true");
-                hc.addDataSourceProperty("prepStmtCacheSize", "250");
-                hc.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
-                hc.addDataSourceProperty("useServerPrepStmts", "true");
+            try {
+                this.poolHandle = HikariPoolSupport.open(config, poolName, buildJdbcUrl(config));
+            } catch (NoClassDefFoundError err) {
+                throw new SQLException(
+                        "HikariCP is required for " + databaseType
+                                + " connections. Include com.zaxxer:HikariCP in your plugin dependencies or loader.",
+                        err
+                );
             }
-            this.hikariDataSource = new HikariDataSource(hc);
         }
         this.initialized = true;
     }
 
     public <T> T withConnection(SqlFunction<T> work) throws SQLException {
         ensureInitialized();
-        if (config.type() == DatabaseType.SQLITE) {
+        if (databaseType == DatabaseType.SQLITE) {
             synchronized (sqliteLock) {
                 if (sqliteConnection == null || sqliteConnection.isClosed()) {
                     throw new SQLException("SQLite connection is closed");
@@ -168,11 +166,11 @@ public final class AetherDatabase implements AutoCloseable {
                 return work.apply(sqliteConnection);
             }
         }
-        HikariDataSource ds = this.hikariDataSource;
-        if (ds == null || ds.isClosed()) {
-            throw new SQLException("HikariDataSource is closed");
+        HikariPoolSupport.PoolHandle pool = this.poolHandle;
+        if (pool == null || pool.isClosed()) {
+            throw new SQLException("Connection pool is closed");
         }
-        try (Connection conn = ds.getConnection()) {
+        try (Connection conn = pool.getConnection()) {
             return work.apply(conn);
         }
     }
@@ -266,9 +264,9 @@ public final class AetherDatabase implements AutoCloseable {
                 sqliteConnection = null;
             }
         }
-        if (hikariDataSource != null) {
-            hikariDataSource.close();
-            hikariDataSource = null;
+        if (poolHandle != null) {
+            poolHandle.close();
+            poolHandle = null;
         }
     }
 
@@ -279,14 +277,15 @@ public final class AetherDatabase implements AutoCloseable {
     }
 
     private static String buildJdbcUrl(DatabaseConfig cfg) {
-        String extra = (cfg.extraParams() != null && !cfg.extraParams().isBlank())
-                ? (cfg.extraParams().startsWith("?") ? cfg.extraParams() : "?" + cfg.extraParams())
+        String rawExtra = cfg.jdbcExtraParams();
+        String extra = (rawExtra != null && !rawExtra.isBlank())
+                ? (rawExtra.startsWith("?") ? rawExtra : "?" + rawExtra)
                 : "";
-        return switch (cfg.type()) {
-            case MYSQL -> "jdbc:mysql://" + cfg.host() + ":" + cfg.port() + "/" + cfg.database()
+        return switch (cfg.databaseType()) {
+            case MYSQL -> "jdbc:mysql://" + cfg.host() + ":" + cfg.effectivePort() + "/" + cfg.database()
                     + (extra.isEmpty() ? "?useSSL=false&allowPublicKeyRetrieval=true&characterEncoding=utf8" : extra);
-            case MARIADB -> "jdbc:mariadb://" + cfg.host() + ":" + cfg.port() + "/" + cfg.database() + extra;
-            case POSTGRESQL -> "jdbc:postgresql://" + cfg.host() + ":" + cfg.port() + "/" + cfg.database() + extra;
+            case MARIADB -> "jdbc:mariadb://" + cfg.host() + ":" + cfg.effectivePort() + "/" + cfg.database() + extra;
+            case POSTGRESQL -> "jdbc:postgresql://" + cfg.host() + ":" + cfg.effectivePort() + "/" + cfg.database() + extra;
             case SQLITE -> "jdbc:sqlite:" + cfg.file();
         };
     }

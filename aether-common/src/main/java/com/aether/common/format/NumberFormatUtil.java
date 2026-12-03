@@ -80,6 +80,18 @@ public final class NumberFormatUtil {
         return sign + stripTrailing(abs.setScale(2, RoundingMode.DOWN)) + SUFFIXES[index];
     }
 
+    public static String format(double value, NumberFormatConfig config) {
+        return NumberFormatter.of(config != null ? config : NumberFormatConfig.DEFAULT).format(value);
+    }
+
+    public static String format(BigDecimal value, NumberFormatConfig config) {
+        return NumberFormatter.of(config != null ? config : NumberFormatConfig.DEFAULT).format(value);
+    }
+
+    public static String formatCurrency(double value, NumberFormatConfig config) {
+        return NumberFormatter.of(config != null ? config : NumberFormatConfig.DEFAULT).formatCurrency(value);
+    }
+
     public static String formatExact(BigInteger value) {
         if (value == null) {
             return "0";

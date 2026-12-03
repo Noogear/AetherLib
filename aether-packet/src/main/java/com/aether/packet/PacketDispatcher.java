@@ -1,6 +1,6 @@
 package com.aether.packet;
 
-import com.aether.runtime.loop.FrameFlusher;
+import com.aether.loop.FrameFlusher;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper;
 import com.github.retrooper.packetevents.protocol.player.ClientVersion;

@@ -1,4 +1,4 @@
-package com.aether.common.item;
+package com.aether.item;
 
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.Nullable;

@@ -21,7 +21,9 @@ public record HologramDisplayOptions(
         float viewRange,
         int brightness,
         int interpolationDuration,
-        int teleportDuration
+        int teleportDuration,
+        float yaw,
+        float pitch
 ) {
     public static final int FULL_BRIGHT = (15 << 4) | (15 << 20);
     public static final int DEFAULT_BACKGROUND = 0x40000000;
@@ -39,8 +41,35 @@ public record HologramDisplayOptions(
             1.0f,
             FULL_BRIGHT,
             0,
-            0
+            0,
+            0.0f,
+            0.0f
     );
+
+    public HologramDisplayOptions(
+            byte billboard,
+            float scaleX,
+            float scaleY,
+            float scaleZ,
+            int lineWidth,
+            int backgroundColor,
+            byte textOpacity,
+            boolean shadow,
+            boolean seeThrough,
+            boolean defaultBackground,
+            byte alignment,
+            float viewRange,
+            int brightness,
+            int interpolationDuration,
+            int teleportDuration
+    ) {
+        this(
+                billboard, scaleX, scaleY, scaleZ, lineWidth, backgroundColor,
+                textOpacity, shadow, seeThrough, defaultBackground, alignment,
+                viewRange, brightness, interpolationDuration, teleportDuration,
+                0.0f, 0.0f
+        );
+    }
 
     public byte textStyleFlags() {
         byte flags = 0;
@@ -56,7 +85,15 @@ public record HologramDisplayOptions(
         return new HologramDisplayOptions(
                 billboard, uniform, uniform, uniform, lineWidth, backgroundColor,
                 textOpacity, shadow, seeThrough, defaultBackground, alignment,
-                viewRange, brightness, interpolationDuration, teleportDuration
+                viewRange, brightness, interpolationDuration, teleportDuration, yaw, pitch
+        );
+    }
+
+    public HologramDisplayOptions withScale(float sx, float sy, float sz) {
+        return new HologramDisplayOptions(
+                billboard, sx, sy, sz, lineWidth, backgroundColor,
+                textOpacity, shadow, seeThrough, defaultBackground, alignment,
+                viewRange, brightness, interpolationDuration, teleportDuration, yaw, pitch
         );
     }
 
@@ -64,7 +101,7 @@ public record HologramDisplayOptions(
         return new HologramDisplayOptions(
                 newBillboard, scaleX, scaleY, scaleZ, lineWidth, backgroundColor,
                 textOpacity, shadow, seeThrough, defaultBackground, alignment,
-                viewRange, brightness, interpolationDuration, teleportDuration
+                viewRange, brightness, interpolationDuration, teleportDuration, yaw, pitch
         );
     }
 
@@ -72,7 +109,15 @@ public record HologramDisplayOptions(
         return new HologramDisplayOptions(
                 billboard, scaleX, scaleY, scaleZ, lineWidth, argb,
                 textOpacity, shadow, seeThrough, defaultBackground, alignment,
-                viewRange, brightness, interpolationDuration, teleportDuration
+                viewRange, brightness, interpolationDuration, teleportDuration, yaw, pitch
+        );
+    }
+
+    public HologramDisplayOptions withBrightness(int newBrightness) {
+        return new HologramDisplayOptions(
+                billboard, scaleX, scaleY, scaleZ, lineWidth, backgroundColor,
+                textOpacity, shadow, seeThrough, defaultBackground, alignment,
+                viewRange, newBrightness, interpolationDuration, teleportDuration, yaw, pitch
         );
     }
 
@@ -80,7 +125,15 @@ public record HologramDisplayOptions(
         return new HologramDisplayOptions(
                 billboard, scaleX, scaleY, scaleZ, lineWidth, backgroundColor,
                 textOpacity, shadow, seeThrough, defaultBackground, alignment,
-                viewRange, brightness, Math.max(0, interpolationTicks), Math.max(0, teleportTicks)
+                viewRange, brightness, Math.max(0, interpolationTicks), Math.max(0, teleportTicks), yaw, pitch
+        );
+    }
+
+    public HologramDisplayOptions withRotation(float newYaw, float newPitch) {
+        return new HologramDisplayOptions(
+                billboard, scaleX, scaleY, scaleZ, lineWidth, backgroundColor,
+                textOpacity, shadow, seeThrough, defaultBackground, alignment,
+                viewRange, brightness, interpolationDuration, teleportDuration, newYaw, newPitch
         );
     }
 }

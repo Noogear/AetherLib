@@ -231,12 +231,13 @@ public abstract class AetherHologram {
     }
 
     public void appendSpawnPackets(@Nullable Player viewer, List<PacketWrapper<?>> out) {
+        HologramDisplayOptions opt = this.options;
         out.add(new WrapperPlayServerSpawnEntity(
                 entityId,
                 Optional.of(entityUuid),
                 entityType(),
                 new Vector3d(x, y, z),
-                0f, 0f, 0f,
+                opt.pitch(), opt.yaw(), opt.yaw(),
                 0,
                 ZERO_VELOCITY
         ));
@@ -299,10 +300,11 @@ public abstract class AetherHologram {
         this.chunkKey = new ChunkKey(newWorldName, ((int) Math.floor(newX)) >> 4, ((int) Math.floor(newZ)) >> 4);
         Collection<User> users = resolveActiveViewerUsers();
         if (!users.isEmpty()) {
+            HologramDisplayOptions opt = this.options;
             PacketWrapper<?> tp = new WrapperPlayServerEntityTeleport(
                     entityId,
                     new Vector3d(newX, newY, newZ),
-                    0f, 0f,
+                    opt.yaw(), opt.pitch(),
                     false
             );
             dispatcher.broadcastSharedPacket(users, tp);

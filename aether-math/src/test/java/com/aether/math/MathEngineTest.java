@@ -170,4 +170,24 @@ class MathEngineTest {
         assertEquals(Math.sin(0.25 * Math.PI * 4.0) * -18.0 * 0.5 + Math.cos(0.25 * Math.PI),
                 upperConst.eval(0.0, 0.25, 0.5), 1e-9);
     }
+
+    public record FormulaHolder(FormulaSpec heal) {
+    }
+
+    @Test
+    void formulaCodecsValidateAtLoadTimeAndEvaluate(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) throws Exception {
+        java.nio.file.Path file = tempDir.resolve("formula.yml");
+        java.nio.file.Files.writeString(file, "heal: '2 + (level - 1) * 1.5'\n");
+        var cm = com.aether.config.core.ConfigManager.builder()
+                .format(com.aether.config.yaml.YamlFormat.create())
+                .codecs(r -> r.register(FormulaSpec.class, FormulaCodecs.forVariables("level")))
+                .strictMode(true)
+                .build();
+        var loaded = cm.load(FormulaHolder.class, file).get();
+        assertEquals(5.0, loaded.heal().evaluate(3.0), 1e-9);
+
+        java.nio.file.Path badFile = tempDir.resolve("bad_formula.yml");
+        java.nio.file.Files.writeString(badFile, "heal: '2 + (unknownVar * 3'\n");
+        assertThrows(com.aether.config.diagnostic.ConfigException.class, () -> cm.load(FormulaHolder.class, badFile));
+    }
 }

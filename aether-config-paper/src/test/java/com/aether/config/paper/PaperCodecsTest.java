@@ -86,4 +86,68 @@ class PaperCodecsTest {
         assertEquals(0x800A141E, PaperCodecs.decodeArgbColor("128,10,20,30", 1));
         assertEquals(99, PaperCodecs.decodeArgbColor("invalid", 99));
     }
+
+    public record ExtendedPaperHolder(
+            SoundSpec sound,
+            ParticleSpec particle,
+            RichMessageSpec notice,
+            com.aether.common.format.NumberFormatConfig numberFormat,
+            PaperCodecs.ArgbColor bgColor
+    ) {
+    }
+
+    @Test
+    void decodesSoundParticleRichBossbarNumberFormatAndGenericActions(@TempDir Path tempDir) throws Exception {
+        Path file = tempDir.resolve("extended.yml");
+        Files.writeString(file, """
+                sound: 'minecraft:entity.experience_orb.pickup;players;0.75;1.4'
+                particle:
+                  type: DUST
+                  count: 8
+                  offset-x: 0.25
+                  long-distance: true
+                  dust-color: '#FF3366'
+                  dust-size: 1.5
+                notice:
+                  actionbar: '<green>Saved'
+                  bossbar: '<gold>Progress {pct}%'
+                  bossbar-color: YELLOW
+                  bossbar-overlay: NOTCHED_10
+                  bossbar-progress: 0.5
+                number-format:
+                  locale: zh_CN
+                  compact: true
+                  precision: 2
+                  compact-step: 10000
+                  currency-symbol: '¥'
+                bg-color: '#80224466'
+                """, StandardCharsets.UTF_8);
+
+        ConfigManager cm = ConfigManager.builder()
+                .format(YamlFormat.create())
+                .codecs(PaperCodecs::registerDefaults)
+                .build();
+        ExtendedPaperHolder cfg = cm.load(ExtendedPaperHolder.class, file).get();
+        assertEquals("minecraft:entity.experience_orb.pickup", cfg.sound().key());
+        assertEquals(0.75f, cfg.sound().volume(), 0.001f);
+        assertEquals("DUST", cfg.particle().type());
+        assertTrue(cfg.particle().longDistance());
+        assertEquals(1.5f, cfg.particle().dustSize(), 0.001f);
+        assertEquals("<gold>Progress {pct}%", cfg.notice().bossbar());
+        assertEquals(net.kyori.adventure.bossbar.BossBar.Color.YELLOW, cfg.notice().bossbarColor());
+        assertEquals("1.5万", com.aether.common.format.NumberFormatter.of(cfg.numberFormat()).format(15_000L));
+        assertEquals(0x80224466, cfg.bgColor().argb());
+
+        var cond = com.aether.config.paper.action.ConditionExpr.compile("{level} >= 5 && {mode} in skyblock,oneblock");
+        assertTrue(cond.test(null, java.util.Map.of("level", "6", "mode", "skyblock")));
+        assertFalse(cond.test(null, java.util.Map.of("level", "3", "mode", "skyblock")));
+
+        var reg = new com.aether.config.paper.action.ScriptAction.Registry();
+        var hit = new java.util.concurrent.atomic.AtomicReference<String>();
+        reg.registerPrefix("menu", (ctx, payload) -> hit.set(payload));
+        reg.compile("[IF {ok} == true] [MENU] shop_{tier}")
+                .execute(new com.aether.config.paper.action.ScriptAction.ActionContext(
+                        null, null, java.util.Map.of("ok", "true", "tier", "vip"), null));
+        assertEquals("shop_vip", hit.get());
+    }
 }

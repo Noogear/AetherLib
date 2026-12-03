@@ -14,8 +14,9 @@ class AetherDataLayoutTest {
         AetherDataLayout layout = AetherDataLayout.of(root);
 
         assertEquals(root.resolve("config.yml"), layout.configFile());
-        assertEquals(root.resolve("lang/zh_CN.yml"), layout.langFile(null));
+        assertEquals(root.resolve("lang/en_US.yml"), layout.langFile(null));
         assertEquals(root.resolve("lang/en_US.yml"), layout.langFile("en-US"));
+        assertEquals("zh_CN", AetherDataLayout.normalizeLocale(null, "zh_CN"));
         assertEquals("lang/en_US.yml", layout.langResource("en_US.yml"));
         assertEquals(root.resolve("menus/main.yml"), layout.menuFile("main"));
         assertEquals("menus/main.yml", layout.menuResource("main.yml"));
