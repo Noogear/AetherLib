@@ -8,6 +8,7 @@ import com.aether.command.annotation.Perm;
 import com.aether.command.annotation.RichText;
 import com.aether.command.annotation.Sub;
 import com.aether.command.argument.ArgumentTypeAdapter;
+import com.aether.command.argument.SuggestionSource;
 import com.aether.command.bridge.AetherCommandBridge;
 import com.aether.command.dsl.CommandSpec;
 import com.aether.command.spi.CommandAbortException;
@@ -28,6 +29,7 @@ import com.mojang.brigadier.tree.LiteralCommandNode;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
+import org.bukkit.NamespacedKey;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
@@ -44,7 +46,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -150,35 +151,6 @@ class AetherCommandV2Test {
         }
         return component.children().stream().map(AetherCommandV2Test::findClick)
                 .filter(java.util.Objects::nonNull).findFirst().orElse(null);
-    }
-
-    @Test
-    void nativeConfirmationUsesUnprefixedFragmentsAndSharesTheRepeatCommandToken() {
-        Plugin plugin = (Plugin) Proxy.newProxyInstance(Plugin.class.getClassLoader(),
-                new Class<?>[]{Plugin.class}, (proxy, method, args) -> null);
-        var bundle = MessageBundle.inMemory(Map.of("command.confirm-delete", "永久删除当前空岛"), "[Sky] ");
-        List<Component> inbox = new ArrayList<>();
-        CommandSender sender = fakeSender("Chinese", Set.of(), inbox, Locale.SIMPLIFIED_CHINESE);
-        var callback = new AtomicReference<Runnable>();
-        var confirmed = new AtomicInteger();
-        var commands = AetherCommands.builder(plugin).messages(AetherCommandBridge.messages(bundle))
-                .confirmUi((owner, player, title, body, yes, no, timeout, action) -> {
-                    assertEquals(List.of("高危操作确认", "永久删除当前空岛", "确认执行", "取消"),
-                            List.of(title, body, yes, no).stream().map(SafeMiniMessage::plainText).toList());
-                    callback.set(action);
-                    return true;
-                }).build();
-
-        assertFalse(commands.confirmOrPrompt(sender, "is delete", 15, true, "command.confirm-delete", confirmed::incrementAndGet));
-        assertTrue(inbox.isEmpty());
-        assertTrue(commands.confirmOrPrompt(sender, "is delete", 15, true, "command.confirm-delete", confirmed::incrementAndGet));
-        callback.get().run();
-        assertEquals(1, confirmed.get());
-
-        assertFalse(commands.confirmOrPrompt(sender, "is delete", 15, true, "command.confirm-delete", confirmed::incrementAndGet));
-        callback.get().run();
-        callback.get().run();
-        assertEquals(2, confirmed.get());
     }
 
     @Command(name = "${cmd.primary}", aliases = {"${cmd.aliases}"}, autoHelp = true)
@@ -383,6 +355,138 @@ class AetherCommandV2Test {
         assertEquals(1, dispatcher.execute("asky radius 128", op));
         assertEquals(1, dispatcher.execute("asky rad 64", op));
         assertEquals(List.of("rad:128", "rad:64"), out);
+    }
+
+    @Perm({"test.first", "test.second"})
+    static final class OptionalCommands {
+        final List<String> calls = new ArrayList<>();
+
+        @Sub("toggle")
+        void toggle(@Arg(optional = true) String mode) {
+            calls.add(mode == null ? "toggle" : mode);
+        }
+
+        @Sub(value = "inspect <key>", hidden = true)
+        void inspect(CommandContext ctx, NamespacedKey key) {
+            ctx.confirm(15, "command.confirm-delete", true, () -> calls.add(key.asString()));
+        }
+    }
+
+    @Test
+    void hiddenBranchesKeepTheirPermissionsAndOptionalArgumentsCompileToBothTerminals() throws Exception {
+        var commands = AetherCommands.create(null);
+        commands.defineRootSlot("demo", "demo", List.of(), null, null, true, 8, "core", Map.of());
+        var group = new OptionalCommands();
+        commands.attachToSlot("demo", "example", group);
+        var root = commands.buildRootNode("demo").orElseThrow();
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        dispatcher.getRoot().addChild(root);
+
+        var denied = fakeSource(fakeSender("Denied", Set.of(), new ArrayList<>()));
+        assertFalse(root.canUse(denied));
+        assertTrue(commands.helpEntries("demo", denied.getSender(), null).isEmpty());
+        var allowed = fakeSource(fakeSender("Allowed", Set.of("test.second"), new ArrayList<>()));
+        assertTrue(root.canUse(allowed));
+        assertEquals(List.of("toggle"), commands.helpEntries("demo", allowed.getSender(), null)
+                .stream().map(meta -> meta.literal()).toList());
+        dispatcher.execute("demo toggle", allowed);
+        dispatcher.execute("demo toggle on", allowed);
+        dispatcher.execute("demo inspect minecraft:plains", allowed);
+        assertEquals(List.of("toggle", "on"), group.calls);
+        dispatcher.execute("demo inspect minecraft:plains", allowed);
+        dispatcher.execute("demo inspect plains", allowed);
+        dispatcher.execute("demo inspect plains", allowed);
+        assertEquals(List.of("toggle", "on", "minecraft:plains", "minecraft:plains"), group.calls);
+        assertThrows(IllegalArgumentException.class, () -> CommandSpec.route("bad [optional] <required>"));
+    }
+
+    @Test
+    void sharedSuggestionsUseAnActiveBranchAndOwnerCleanupInvalidatesHelpAndDependencies() throws Exception {
+        var commands = AetherCommands.create(null);
+        commands.defineRootSlot("demo", "demo", List.of(), null, null, true, 8, "core", Map.of());
+        commands.registerType("first", PetItem.class, ArgumentTypeAdapter.wordBuilder(PetItem.class)
+                .parse(name -> new PetItem(name, name)).build());
+        commands.registerSuggester("first", "first", SuggestionSource.staticStrings("first"));
+        commands.registerContext("first", GameModeCtx.class, ctx -> new GameModeCtx("first"));
+        commands.attachSpec("demo", CommandSpec.route("shared <name> one").owner("first")
+                .suggest("name", commands.types().suggester("first")).exec(ctx -> 1));
+        commands.attachSpec("demo", CommandSpec.route("shared <name> two").owner("second")
+                .suggest("name", SuggestionSource.staticStrings("second"))
+                .exec(ctx -> ctx.context(GameModeCtx.class) == null ? 2 : 1));
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        dispatcher.getRoot().addChild(commands.buildRootNode("demo").orElseThrow());
+        var source = fakeSource(fakeSender("Player", Set.of(), new ArrayList<>()));
+
+        assertEquals(2, commands.helpPage("demo", source.getSender(), 1, 8, null).totalEntries());
+        assertEquals(List.of("first"), completions(dispatcher, source, "demo shared "));
+        assertEquals(1, dispatcher.execute("demo shared test two", source));
+        assertEquals(4, commands.unregisterOwner("first"));
+        assertNull(commands.types().suggester("first"));
+        assertThrows(IllegalArgumentException.class, () -> commands.types().resolve(PetItem.class, null, null));
+        assertThrows(CommandSyntaxException.class, () -> dispatcher.execute("demo shared test one", source));
+        assertEquals(2, dispatcher.execute("demo shared test two", source));
+        assertEquals(List.of("second"), completions(dispatcher, source, "demo shared "));
+        assertEquals(1, commands.helpPage("demo", source.getSender(), 1, 8, null).totalEntries());
+
+        commands.attachSpec("demo", CommandSpec.route("shared <name> one").owner("first")
+                .category("reloaded").suggest("name", SuggestionSource.staticStrings("new")).exec(ctx -> 3));
+        assertEquals(3, dispatcher.execute("demo shared test one", source));
+        assertEquals(List.of("new"), completions(dispatcher, source, "demo shared "));
+        assertEquals(2, commands.helpPage("demo", source.getSender(), 1, 8, null).totalEntries());
+        assertEquals(1, commands.helpPage("demo", source.getSender(), 1, 8, "reloaded").totalEntries());
+
+        // Late suggester registration after command tree build rebinds matching proxies live
+        commands.attachToSlot("demo", "late", new Object() {
+            @Sub("late <item>")
+            void late(@Arg(suggest = "late:items") String item) {}
+        });
+        var lateDispatcher = new CommandDispatcher<CommandSourceStack>();
+        lateDispatcher.getRoot().addChild(commands.buildRootNode("demo").orElseThrow());
+        assertEquals(List.of(), completions(lateDispatcher, source, "demo late "));
+        var lateHandle = commands.registerSuggester("late", "late:items", SuggestionSource.staticStrings("alpha", "beta"));
+        assertEquals(List.of("alpha", "beta"), completions(lateDispatcher, source, "demo late "));
+        lateHandle.close();
+        assertEquals(List.of(), completions(lateDispatcher, source, "demo late "));
+    }
+
+    @Test
+    void nativeConfirmationUsesLocalizedFragmentsAndReleasesPendingActionsOnUnload() throws Exception {
+        Plugin plugin = (Plugin) Proxy.newProxyInstance(Plugin.class.getClassLoader(),
+                new Class<?>[]{Plugin.class}, (proxy, method, args) -> null);
+        var bundle = MessageBundle.inMemory(Map.of("command.confirm-delete", "永久删除当前空岛"), "[Sky] ");
+        List<Component> inbox = new ArrayList<>();
+        var sender = fakeSender("Chinese", Set.of("test.first"), inbox, Locale.SIMPLIFIED_CHINESE);
+        var callback = new AtomicReference<Runnable>();
+        var commands = AetherCommands.builder(plugin).messages(AetherCommandBridge.messages(bundle))
+                .confirmUi((owner, player, title, body, yes, no, timeout, action) -> {
+                    assertEquals(List.of("高危操作确认", "永久删除当前空岛", "确认执行", "取消"),
+                            List.of(title, body, yes, no).stream().map(SafeMiniMessage::plainText).toList());
+                    callback.set(action);
+                    return true;
+                }).build();
+        commands.defineRootSlot("demo", "demo", List.of(), null, null, true, 8, "core", Map.of());
+        var group = new OptionalCommands();
+        commands.attachToSlot("demo", "example", group);
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        dispatcher.getRoot().addChild(commands.buildRootNode("demo").orElseThrow());
+        var source = fakeSource(sender);
+
+        dispatcher.execute("demo inspect plains", source);
+        dispatcher.execute("demo inspect plains", source);
+        callback.get().run();
+        assertEquals(List.of("minecraft:plains"), group.calls);
+        assertTrue(inbox.isEmpty());
+
+        dispatcher.execute("demo inspect forest", source);
+        commands.unregisterOwner("example");
+        callback.get().run();
+        assertEquals(List.of("minecraft:plains"), group.calls);
+    }
+
+    private static List<String> completions(CommandDispatcher<CommandSourceStack> dispatcher,
+                                            CommandSourceStack source, String input) {
+        return dispatcher.getCompletionSuggestions(dispatcher.parse(input, source)).join()
+                .getList().stream().map(suggestion -> suggestion.getText()).toList();
     }
 
     private static CommandSourceStack fakeSource(CommandSender sender) {

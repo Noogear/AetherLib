@@ -28,6 +28,28 @@ import java.util.Objects;
  */
 public final class AetherCommandBridge {
 
+    private static final Map<String, String> SHORT_KEYS = Map.ofEntries(
+            Map.entry(CommandMessages.KEY_PLAYER_ONLY, "command.player-only"),
+            Map.entry(CommandMessages.KEY_NO_PERMISSION, "command.no-permission"),
+            Map.entry(CommandMessages.KEY_COOLDOWN, "command.cooldown"),
+            Map.entry(CommandMessages.KEY_CONFIRM_PROMPT, "command.confirm-prompt"),
+            Map.entry(CommandMessages.KEY_CONFIRM_DIALOG_TITLE, "command.confirm-dialog-title"),
+            Map.entry(CommandMessages.KEY_CONFIRM_DIALOG_BODY, "command.confirm-dialog-body"),
+            Map.entry(CommandMessages.KEY_CONFIRM_DIALOG_YES, "command.confirm-dialog-yes"),
+            Map.entry(CommandMessages.KEY_CONFIRM_DIALOG_NO, "command.confirm-dialog-no"),
+            Map.entry(CommandMessages.KEY_DISABLED, "command.disabled"),
+            Map.entry(CommandMessages.KEY_INVALID_ARG, "command.invalid-arg"),
+            Map.entry(CommandMessages.KEY_RICHTEXT_RAW_TOO_LONG, "command.richtext-raw-too-long"),
+            Map.entry(CommandMessages.KEY_RICHTEXT_TOO_SHORT, "command.richtext-too-short"),
+            Map.entry(CommandMessages.KEY_RICHTEXT_TOO_LONG, "command.richtext-too-long"),
+            Map.entry(CommandMessages.KEY_INTERNAL_ERROR, "command.internal-error"),
+            Map.entry(CommandMessages.KEY_HELP_HEADER, "command.help-header"),
+            Map.entry(CommandMessages.KEY_HELP_ENTRY, "command.help-entry"),
+            Map.entry(CommandMessages.KEY_HELP_EMPTY, "command.help-empty"),
+            Map.entry(CommandMessages.KEY_HELP_PREV, "command.help-prev"),
+            Map.entry(CommandMessages.KEY_HELP_NEXT, "command.help-next")
+    );
+
     private AetherCommandBridge() {
     }
 
@@ -94,14 +116,11 @@ public final class AetherCommandBridge {
                 if (bundle.hasKey(locale, key)) {
                     return key;
                 }
-                String namespace = "aether.cmd.";
-                if (key.startsWith(namespace)) {
-                    String shortKey = "command." + key.substring(namespace.length());
-                    if (bundle.hasKey(locale, shortKey)) {
-                        return shortKey;
-                    }
+                String shortKey = SHORT_KEYS.get(key);
+                if (shortKey == null && key.startsWith("aether.cmd.category.")) {
+                    shortKey = "command." + key.substring("aether.cmd.".length());
                 }
-                return null;
+                return shortKey != null && bundle.hasKey(locale, shortKey) ? shortKey : null;
             }
         };
     }

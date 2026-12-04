@@ -23,9 +23,38 @@ import java.util.concurrent.CompletableFuture;
  */
 public final class Suggest {
 
-    public record Item(String value, @Nullable Component tooltip) {
-        public Item {
-            Objects.requireNonNull(value, "value");
+    public static final class Item {
+        private final String value;
+        private final String lowerValue;
+        private final @Nullable Component tooltip;
+        private volatile @Nullable Message cachedMessage;
+
+        public Item(String value, @Nullable Component tooltip) {
+            this.value = Objects.requireNonNull(value, "value");
+            this.lowerValue = value.toLowerCase(Locale.ROOT);
+            this.tooltip = tooltip;
+        }
+
+        public String value() { return value; }
+        public @Nullable Component tooltip() { return tooltip; }
+
+        private @Nullable Message message() {
+            if (tooltip == null || tooltip.equals(Component.empty())) {
+                return null;
+            }
+            Message message = cachedMessage;
+            if (message == null) {
+                message = toBrigadierMessage(tooltip);
+                cachedMessage = message;
+            }
+            return message;
+        }
+    }
+
+    public static void prefix(SuggestionsBuilder builder, String value) {
+        String remaining = builder.getRemainingLowerCase();
+        if (value.regionMatches(true, 0, remaining, 0, remaining.length())) {
+            builder.suggest(value);
         }
     }
 
@@ -49,10 +78,10 @@ public final class Suggest {
         String rem = builder.getRemainingLowerCase();
         List<Item> secondary = null;
         for (Item item : items) {
-            if (item == null || item.value() == null) {
+            if (item == null) {
                 continue;
             }
-            String lower = item.value().toLowerCase(Locale.ROOT);
+            String lower = item.lowerValue;
             if (rem.isEmpty() || lower.startsWith(rem)) {
                 addSuggestion(builder, item);
             } else if (lower.contains(rem)) {
@@ -99,12 +128,8 @@ public final class Suggest {
         if (Bukkit.getServer() == null) {
             return builder.buildFuture();
         }
-        String rem = builder.getRemainingLowerCase();
         for (Player player : Bukkit.getOnlinePlayers()) {
-            String name = player.getName();
-            if (rem.isEmpty() || name.toLowerCase(Locale.ROOT).startsWith(rem)) {
-                builder.suggest(name);
-            }
+            prefix(builder, player.getName());
         }
         return builder.buildFuture();
     }
@@ -130,8 +155,9 @@ public final class Suggest {
     }
 
     private static void addSuggestion(SuggestionsBuilder builder, Item item) {
-        if (item.tooltip() != null && !item.tooltip().equals(Component.empty())) {
-            builder.suggest(item.value(), toBrigadierMessage(item.tooltip()));
+        Message message = item.message();
+        if (message != null) {
+            builder.suggest(item.value(), message);
         } else {
             builder.suggest(item.value());
         }

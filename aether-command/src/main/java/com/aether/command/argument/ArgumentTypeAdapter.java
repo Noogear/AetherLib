@@ -9,7 +9,6 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import com.mojang.brigadier.exceptions.SimpleCommandExceptionType;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
-import io.papermc.paper.command.brigadier.argument.CustomArgumentType;
 import net.kyori.adventure.text.Component;
 import org.jetbrains.annotations.Nullable;
 
@@ -22,7 +21,7 @@ import java.util.function.Supplier;
 
 /**
  * Strongly-typed argument adapter backed by Paper Brigadier native {@link ArgumentType}s or
- * client-compatible {@link CustomArgumentType.Converted} parsers with colored localized error
+ * native string arguments with typed extraction with colored localized error
  * messages and rich Tooltip suggestions.
  */
 public final class ArgumentTypeAdapter<T> {
@@ -43,7 +42,7 @@ public final class ArgumentTypeAdapter<T> {
     }
 
     private final ArgumentType<?> brigadierType;
-    private final @Nullable Function<Supplier<CommandMessages>, ArgumentType<?>> localizedType;
+    private final @Nullable Function<Supplier<CommandMessages>, Extractor<T>> localizedExtractor;
     private final Extractor<T> extractor;
     private final @Nullable SuggestionSource defaultSuggester;
 
@@ -51,18 +50,18 @@ public final class ArgumentTypeAdapter<T> {
             ArgumentType<?> brigadierType,
             Extractor<T> extractor,
             @Nullable SuggestionSource defaultSuggester,
-            @Nullable Function<Supplier<CommandMessages>, ArgumentType<?>> localizedType
+            @Nullable Function<Supplier<CommandMessages>, Extractor<T>> localizedExtractor
     ) {
         this.brigadierType = Objects.requireNonNull(brigadierType, "brigadierType");
         this.extractor = Objects.requireNonNull(extractor, "extractor");
         this.defaultSuggester = defaultSuggester;
-        this.localizedType = localizedType;
+        this.localizedExtractor = localizedExtractor;
     }
 
     ArgumentTypeAdapter<T> withMessages(Supplier<CommandMessages> messages) {
-        return localizedType == null
+        return localizedExtractor == null
                 ? this
-                : new ArgumentTypeAdapter<>(localizedType.apply(messages), extractor, defaultSuggester, localizedType);
+                : new ArgumentTypeAdapter<>(brigadierType, localizedExtractor.apply(messages), defaultSuggester, localizedExtractor);
     }
 
     public ArgumentType<?> brigadierType() {
@@ -120,40 +119,21 @@ public final class ArgumentTypeAdapter<T> {
             @Nullable LocalizedErrorFactory errorFactory
     ) {
         String typeName = targetClass.getSimpleName();
-        Function<Supplier<CommandMessages>, ArgumentType<?>> factory =
-                messagesSupplier -> new CustomArgumentType.Converted<T, String>() {
-                    @Override
-                    public T convert(String nativeValue) throws CommandSyntaxException {
-                        return convert(nativeValue, null);
-                    }
-
-                    @Override
-                    public <S> T convert(String nativeValue, S source) throws CommandSyntaxException {
-                        Optional<T> resolved = parser.parse(nativeValue);
-                        if (resolved.isPresent()) {
-                            return resolved.get();
-                        }
-                        CommandMessages messages = messagesSupplier.get();
-                        Locale locale = source instanceof CommandSourceStack stack
-                                ? messages.resolveLocale(stack.getSender()) : Locale.US;
-                        Component error = errorFactory != null
-                                ? errorFactory.render(messages, locale, nativeValue)
-                                : messages.render(locale, CommandMessages.KEY_INVALID_ARG,
-                                        TagArgs.of("arg", typeName, "value", nativeValue));
-                        throw new SimpleCommandExceptionType(Suggest.toBrigadierMessage(error)).create();
-                    }
-
-                    @Override
-                    public ArgumentType<String> getNativeType() {
-                        return nativeType;
-                    }
-                };
+        Function<Supplier<CommandMessages>, Extractor<T>> factory = messagesSupplier -> (ctx, name) -> {
+            String raw = StringArgumentType.getString(ctx, name);
+            Optional<T> resolved = parser.parse(raw);
+            if (resolved.isPresent()) {
+                return resolved.get();
+            }
+            CommandMessages messages = messagesSupplier.get();
+            Locale locale = messages.resolveLocale(ctx.getSource().getSender());
+            Component error = errorFactory != null
+                    ? errorFactory.render(messages, locale, raw)
+                    : messages.render(locale, CommandMessages.KEY_INVALID_ARG, TagArgs.of("arg", typeName, "value", raw));
+            throw new SimpleCommandExceptionType(Suggest.toBrigadierMessage(error)).create();
+        };
         return new ArgumentTypeAdapter<>(
-                factory.apply(() -> DefaultCommandMessages.INSTANCE),
-                (ctx, name) -> ctx.getArgument(name, targetClass),
-                suggester,
-                factory
-        );
+                nativeType, factory.apply(() -> DefaultCommandMessages.INSTANCE), suggester, factory);
     }
 
     public static <T> WordBuilder<T> wordBuilder(Class<T> targetClass) {

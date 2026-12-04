@@ -54,9 +54,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.function.Function;
 import java.util.function.Predicate;
-import java.util.function.Supplier;
 
 /**
  * Unified Paper 1.21.4+ / Folia command framework entry point.
@@ -73,18 +71,8 @@ import java.util.function.Supplier;
  */
 public final class AetherCommands {
 
+    private static final Object[] EMPTY_ARGS = {};
     private static final UUID CONSOLE_UUID = new UUID(0L, 0L);
-
-    public record RawCommandRegistration(
-            String ownerId,
-            LiteralCommandNode<CommandSourceStack> node,
-            @Nullable String description,
-            List<String> aliases
-    ) {
-        public RawCommandRegistration {
-            aliases = aliases != null ? List.copyOf(aliases) : List.of();
-        }
-    }
 
     private record RootSlotDef(
             String slotId,
@@ -95,8 +83,7 @@ public final class AetherCommands {
             boolean autoHelp,
             int helpPageSize,
             String ownerId,
-            Map<Class<?>, Object> slotAttributes,
-            @Nullable Supplier<LiteralArgumentBuilder<CommandSourceStack>> rawBaseBuilder
+            Map<Class<?>, Object> slotAttributes
     ) {
     }
 
@@ -107,12 +94,13 @@ public final class AetherCommands {
     ) {
     }
 
-    private record RawSlotAttachment(
-            Predicate<String> slotFilter,
-            CommandMeta meta,
-            Function<String, @Nullable LiteralArgumentBuilder<CommandSourceStack>> factory,
-            String ownerId
-    ) {
+    private record IndexedHelp(String branchKey, CommandMeta meta) {
+    }
+
+    private record SlotHelpIndex(List<IndexedHelp> entries, Map<String, List<IndexedHelp>> categories) {
+    }
+
+    private record CompiledArg(String name, ArgumentTypeAdapter<?> adapter, @Nullable SuggestionSource suggester) {
     }
 
     private final @Nullable Plugin plugin;
@@ -124,8 +112,8 @@ public final class AetherCommands {
 
     private final Map<String, RootSlotDef> rootSlots = new ConcurrentHashMap<>();
     private final List<SlotAttachment> attachments = new CopyOnWriteArrayList<>();
-    private final List<RawSlotAttachment> rawAttachments = new CopyOnWriteArrayList<>();
-    private final List<RawCommandRegistration> rawRegistrations = new CopyOnWriteArrayList<>();
+    private volatile Map<String, SlotHelpIndex> helpCache = new ConcurrentHashMap<>();
+    private final Map<String, List<RegistrationHandle>> ownerRegistrations = new java.util.HashMap<>();
     private final Map<String, DynamicBranchProxy> activeProxies = new ConcurrentHashMap<>();
 
     private final CooldownManager cooldowns;
@@ -167,10 +155,76 @@ public final class AetherCommands {
     }
 
     public <T> RegistrationHandle registerContext(Class<T> type, ContextResolver<T> resolver) {
+        return registerContext("core", type, resolver);
+    }
+
+    public synchronized <T> RegistrationHandle registerContext(String ownerId, Class<T> type, ContextResolver<T> resolver) {
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(resolver, "resolver");
         contextResolvers.put(type, resolver);
-        return () -> contextResolvers.remove(type, resolver);
+        return own(ownerId, () -> contextResolvers.remove(type, resolver), null);
+    }
+
+    public synchronized <T> RegistrationHandle registerType(String ownerId, Class<T> type, ArgumentTypeAdapter<T> adapter) {
+        Predicate<SlotAttachment> affected = attachment -> usesType(attachment.spec(), type);
+        RegistrationHandle handle = own(ownerId, argumentRegistry.register(type, adapter), affected);
+        if (!activeProxies.isEmpty()) {
+            refreshBranches(affected);
+        }
+        return handle;
+    }
+
+    public synchronized RegistrationHandle registerSuggester(String ownerId, String key, SuggestionSource source) {
+        String normKey = Objects.requireNonNull(key, "key").trim().toLowerCase(Locale.ROOT);
+        Predicate<SlotAttachment> affected = attachment -> usesSuggester(attachment.spec(), normKey);
+        RegistrationHandle handle = own(ownerId, argumentRegistry.registerSuggester(key, source), affected);
+        if (!activeProxies.isEmpty()) {
+            refreshBranches(affected);
+        }
+        return handle;
+    }
+
+    private RegistrationHandle own(
+            String ownerId,
+            RegistrationHandle handle,
+            @Nullable Predicate<SlotAttachment> affected
+    ) {
+        var registrations = ownerRegistrations.computeIfAbsent(ownerId, ignored -> new ArrayList<>());
+        registrations.add(handle);
+        return () -> {
+            synchronized (this) {
+                if (registrations.remove(handle)) {
+                    handle.close();
+                    if (registrations.isEmpty()) {
+                        ownerRegistrations.remove(ownerId, registrations);
+                    }
+                    if (affected != null && !activeProxies.isEmpty()) {
+                        refreshBranches(affected);
+                        refreshOnlinePlayers();
+                    }
+                }
+            }
+        };
+    }
+
+    private static boolean usesType(CommandSpec spec, Class<?> type) {
+        for (CommandSpec.Segment segment : spec.segments()) {
+            if (segment instanceof CommandSpec.ArgSegment arg && arg.type() == type) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean usesSuggester(CommandSpec spec, String normKey) {
+        for (CommandSpec.Segment segment : spec.segments()) {
+            if (segment instanceof CommandSpec.ArgSegment arg
+                    && arg.suggesterKey() != null
+                    && normKey.equals(arg.suggesterKey().trim().toLowerCase(Locale.ROOT))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public AetherCommands property(String key, @Nullable String value) {
@@ -254,7 +308,7 @@ public final class AetherCommands {
     /**
      * Defines an extensible named root command slot (e.g. {@code "admin"}, {@code "gm:classic"}).
      */
-    public RegistrationHandle defineRootSlot(
+    public synchronized RegistrationHandle defineRootSlot(
             String slotId,
             String primaryLabel,
             Collection<String> aliases,
@@ -282,100 +336,22 @@ public final class AetherCommands {
                 autoHelp,
                 Math.max(1, helpPageSize),
                 ownerId != null && !ownerId.isBlank() ? ownerId.trim() : "core",
-                slotAttributes != null ? Map.copyOf(slotAttributes) : Map.of(),
-                null
+                slotAttributes != null ? Map.copyOf(slotAttributes) : Map.of()
         );
         rootSlots.put(normSlot, def);
-        return () -> {
-            if (rootSlots.remove(normSlot, def)) {
-                detachSlotProxies(normSlot);
-                refreshOnlinePlayers();
+        for (DynamicBranchProxy proxy : activeProxies.values()) {
+            if (proxy.slotId().equals(normSlot)) {
+                rebind(proxy);
             }
-        };
-    }
-
-    /**
-     * Escape hatch for registering a pre-built Brigadier {@link LiteralCommandNode} through the same
-     * lifecycle registrar.
-     */
-    public RegistrationHandle registerRawNode(
-            String ownerId,
-            LiteralCommandNode<CommandSourceStack> node,
-            @Nullable String description,
-            Collection<String> aliases
-    ) {
-        Objects.requireNonNull(node, "node");
-        String normOwner = ownerId != null && !ownerId.isBlank() ? ownerId.trim() : "core";
-        RawCommandRegistration reg = new RawCommandRegistration(normOwner, node, description, aliases != null ? List.copyOf(aliases) : List.of());
-        rawRegistrations.add(reg);
-        return () -> rawRegistrations.remove(reg);
-    }
-
-    public List<RawCommandRegistration> rawRegistrations() {
-        return List.copyOf(rawRegistrations);
-    }
-
-    /**
-     * Defines an extensible root slot backed by a raw Brigadier {@link LiteralArgumentBuilder} factory.
-     * Both annotated {@code @Sub} handlers, {@link CommandSpec} routes, and raw Brigadier branches can
-     * attach into this slot interchangeably.
-     */
-    public RegistrationHandle defineRawRootSlot(
-            String slotId,
-            Supplier<LiteralArgumentBuilder<CommandSourceStack>> baseBuilder,
-            @Nullable String description,
-            Collection<String> aliases,
-            String ownerId,
-            Map<Class<?>, Object> slotAttributes
-    ) {
-        String normSlot = normalizeSlot(slotId);
-        Objects.requireNonNull(baseBuilder, "baseBuilder");
-        LiteralArgumentBuilder<CommandSourceStack> probe = Objects.requireNonNull(baseBuilder.get(), "baseBuilder.get()");
-        String label = probe.getLiteral().trim().toLowerCase(Locale.ROOT);
-        List<String> normAliases = aliases == null ? List.of() : aliases.stream()
-                .filter(s -> s != null && !s.isBlank())
-                .map(s -> s.trim().toLowerCase(Locale.ROOT))
-                .filter(s -> !s.equals(label))
-                .distinct()
-                .toList();
-        RootSlotDef def = new RootSlotDef(
-                normSlot,
-                label,
-                normAliases,
-                description,
-                null,
-                false,
-                8,
-                ownerId != null && !ownerId.isBlank() ? ownerId.trim() : "core",
-                slotAttributes != null ? Map.copyOf(slotAttributes) : Map.of(),
-                baseBuilder
-        );
-        rootSlots.put(normSlot, def);
+        }
+        helpCache = new ConcurrentHashMap<>();
         return () -> {
-            if (rootSlots.remove(normSlot, def)) {
-                detachSlotProxies(normSlot);
-                refreshOnlinePlayers();
-            }
-        };
-    }
-
-    /**
-     * Attaches a raw Brigadier subcommand branch to all root slots matching {@code slotFilter},
-     * registering its {@link CommandMeta} into the unified paginated help index.
-     */
-    public RegistrationHandle attachRawBranch(
-            Predicate<String> slotFilter,
-            CommandMeta meta,
-            Function<String, @Nullable LiteralArgumentBuilder<CommandSourceStack>> branchFactory
-    ) {
-        Objects.requireNonNull(slotFilter, "slotFilter");
-        Objects.requireNonNull(meta, "meta");
-        Objects.requireNonNull(branchFactory, "branchFactory");
-        RawSlotAttachment att = new RawSlotAttachment(slotFilter, meta, branchFactory, meta.ownerId());
-        rawAttachments.add(att);
-        return () -> {
-            if (rawAttachments.remove(att)) {
-                refreshOnlinePlayers();
+            synchronized (this) {
+                if (rootSlots.remove(normSlot, def)) {
+                    detachSlotProxies(normSlot);
+                    helpCache = new ConcurrentHashMap<>();
+                    refreshOnlinePlayers();
+                }
             }
         };
     }
@@ -396,10 +372,15 @@ public final class AetherCommands {
                 this::resolveProperty
         );
         List<RegistrationHandle> handles = new ArrayList<>(specs.size());
-        for (CommandSpec spec : specs) {
-            handles.add(attachSpec(slotFilter, spec));
+        try {
+            for (CommandSpec spec : specs) {
+                handles.add(attachSpec(slotFilter, spec));
+            }
+            return RegistrationHandle.composite(handles);
+        } catch (RuntimeException ex) {
+            RegistrationHandle.composite(handles).close();
+            throw ex;
         }
-        return RegistrationHandle.composite(handles);
     }
 
     public RegistrationHandle attachSpec(String slotId, CommandSpec spec) {
@@ -407,42 +388,32 @@ public final class AetherCommands {
         return attachSpec(norm::equals, spec);
     }
 
-    public RegistrationHandle attachSpec(Predicate<String> slotFilter, CommandSpec spec) {
+    public synchronized RegistrationHandle attachSpec(Predicate<String> slotFilter, CommandSpec spec) {
         Objects.requireNonNull(slotFilter, "slotFilter");
         Objects.requireNonNull(spec, "spec");
         SlotAttachment att = new SlotAttachment(slotFilter, spec, spec.ownerId());
-        attachments.add(att);
-
-        // Live hot-reload swap: if a proxy for this (slot, branchKey) already exists in Brigadier, swap target atomically!
-        String branchKey = canonicalBranchKey(spec);
-        boolean swappedAny = false;
+        String branchKey = spec.branchKey();
+        Map<DynamicBranchProxy, DynamicBranchProxy.BranchTarget> swaps = new LinkedHashMap<>();
         for (RootSlotDef slot : rootSlots.values()) {
-            if (slotFilter.test(slot.slotId())) {
-                String proxyKey = proxyKey(slot.slotId(), branchKey);
-                DynamicBranchProxy existing = activeProxies.get(proxyKey);
-                if (existing != null) {
-                    existing.swap(createBranchTarget(slot, spec));
-                    swappedAny = true;
-                }
+            DynamicBranchProxy existing = activeProxies.get(proxyKey(slot.slotId(), branchKey));
+            if (existing != null && slotFilter.test(slot.slotId())) {
+                swaps.put(existing, createBranchTarget(slot, att));
             }
         }
-        if (swappedAny) {
+        attachments.add(att);
+        helpCache = new ConcurrentHashMap<>();
+        swaps.forEach(DynamicBranchProxy::swap);
+        if (!swaps.isEmpty()) {
             refreshOnlinePlayers();
         }
-
         return () -> {
-            attachments.remove(att);
-            boolean detachedAny = false;
-            for (RootSlotDef slot : rootSlots.values()) {
-                if (slotFilter.test(slot.slotId())) {
-                    DynamicBranchProxy proxy = activeProxies.get(proxyKey(slot.slotId(), branchKey));
-                    if (proxy != null && proxy.detachIfOwner(att.ownerId())) {
-                        detachedAny = true;
-                    }
+            synchronized (this) {
+                if (attachments.removeIf(candidate -> candidate == att)) {
+                    helpCache = new ConcurrentHashMap<>();
+                    refreshBranches(attachment -> attachment == att);
+                    confirms.clearOwner(spec.ownerId());
+                    refreshOnlinePlayers();
                 }
-            }
-            if (detachedAny) {
-                refreshOnlinePlayers();
             }
         };
     }
@@ -452,7 +423,7 @@ public final class AetherCommands {
      * {@link DynamicBranchProxy} reference immediately (preventing addon ClassLoader leaks), and
      * refreshes online players' Brigadier command trees.
      */
-    public int unregisterOwner(String ownerId) {
+    public synchronized int unregisterOwner(String ownerId) {
         if (ownerId == null || ownerId.isBlank()) {
             return 0;
         }
@@ -467,24 +438,48 @@ public final class AetherCommands {
         attachments.removeIf(a -> ownerId.equals(a.ownerId()));
         removed += (before - attachments.size());
 
-        int beforeRaw = rawAttachments.size();
-        rawAttachments.removeIf(a -> ownerId.equals(a.ownerId()));
-        removed += (beforeRaw - rawAttachments.size());
-
-        int beforeRawRoots = rawRegistrations.size();
-        rawRegistrations.removeIf(r -> ownerId.equals(r.ownerId()));
-        removed += (beforeRawRoots - rawRegistrations.size());
-
-        boolean detached = false;
-        for (DynamicBranchProxy proxy : activeProxies.values()) {
-            if (proxy.detachIfOwner(ownerId)) {
-                detached = true;
-            }
+        var registrations = ownerRegistrations.remove(ownerId);
+        if (registrations != null) {
+            RegistrationHandle.composite(registrations).close();
+            removed += registrations.size();
         }
-        if (detached || removed > 0) {
+        confirms.clearOwner(ownerId);
+        if (removed > 0) {
+            helpCache = new ConcurrentHashMap<>();
+            refreshBranches(attachment -> ownerId.equals(attachment.ownerId()) || registrations != null);
             refreshOnlinePlayers();
         }
         return removed;
+    }
+
+    private void refreshBranches(Predicate<SlotAttachment> changed) {
+        for (DynamicBranchProxy proxy : activeProxies.values()) {
+            var target = proxy.target();
+            if (!(target instanceof BoundBranch bound) || !changed.test(bound.attachment())) {
+                continue;
+            }
+            rebind(proxy);
+        }
+    }
+
+    private void rebind(DynamicBranchProxy proxy) {
+        RootSlotDef slot = rootSlots.get(proxy.slotId());
+        if (slot != null) {
+            for (SlotAttachment attachment : attachments.reversed()) {
+                if (attachment.spec().branchKey().equals(proxy.subPath()) && attachment.slotFilter().test(proxy.slotId())) {
+                    try {
+                        proxy.swap(createBranchTarget(slot, attachment));
+                        return;
+                    } catch (IllegalArgumentException ex) {
+                        if (plugin != null) {
+                            plugin.getLogger().warning("Unable to rebind " + proxy.subPath() + ": " + ex.getMessage());
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        proxy.detach();
     }
 
     public List<CommandMeta> helpEntries(String slotId, @Nullable CommandSender viewer, @Nullable String categoryFilter) {
@@ -499,30 +494,37 @@ public final class AetherCommands {
             @Nullable String categoryFilter
     ) {
         String normSlot = normalizeSlot(slotId);
-        List<CommandMeta> all = new ArrayList<>();
-        for (SlotAttachment att : attachments) {
-            if (!att.slotFilter().test(normSlot)) {
-                continue;
+        var index = helpIndex(normSlot);
+        var entries = categoryFilter == null || categoryFilter.isBlank()
+                ? index.entries()
+                : index.categories().getOrDefault(categoryFilter.strip().toLowerCase(Locale.ROOT), List.of());
+        List<CommandMeta> visible = new ArrayList<>(entries.size());
+        for (IndexedHelp entry : entries) {
+            if (!policy.isSubcommandDisabled(normSlot, entry.branchKey())) {
+                visible.add(entry.meta());
             }
-            if (att.spec().segments().isEmpty()) {
-                continue;
-            }
-            String subPath = canonicalBranchKey(att.spec());
-            if (policy.isSubcommandDisabled(normSlot, subPath)) {
-                continue;
-            }
-            all.add(att.spec().toMeta(normSlot));
         }
-        for (RawSlotAttachment rawAtt : rawAttachments) {
-            if (!rawAtt.slotFilter().test(normSlot)) {
-                continue;
+        return HelpRenderer.paginate(visible, viewer, permissions, page, pageSize, null);
+    }
+
+    private SlotHelpIndex helpIndex(String slotId) {
+        return helpCache.computeIfAbsent(slotId, id -> {
+            Map<String, CommandSpec> routes = new LinkedHashMap<>();
+            for (SlotAttachment attachment : attachments) {
+                if (attachment.slotFilter().test(id)) {
+                    routes.put(attachment.spec().branchKey(), attachment.spec());
+                }
             }
-            if (policy.isSubcommandDisabled(normSlot, rawAtt.meta().literal())) {
-                continue;
-            }
-            all.add(rawAtt.meta());
-        }
-        return HelpRenderer.paginate(all, viewer, permissions, page, pageSize, categoryFilter);
+            var entries = routes.values().stream()
+                    .filter(spec -> !spec.hidden() && !spec.segments().isEmpty())
+                    .map(spec -> new IndexedHelp(spec.branchKey(), spec.toMeta(id)))
+                    .sorted(java.util.Comparator.comparing(IndexedHelp::meta, HelpRenderer.ENTRY_ORDER))
+                    .toList();
+            var categories = entries.stream().collect(java.util.stream.Collectors.groupingBy(
+                    entry -> entry.meta().category(), LinkedHashMap::new,
+                    java.util.stream.Collectors.toUnmodifiableList()));
+            return new SlotHelpIndex(entries, java.util.Collections.unmodifiableMap(categories));
+        });
     }
 
     public void renderHelp(String slotId, CommandSender sender, int page, @Nullable String categoryFilter) {
@@ -539,32 +541,13 @@ public final class AetherCommands {
         HelpRenderer.renderTo(sender, rootLabel, hp, categoryFilter, messages);
     }
 
-    /**
-     * Reusable high-risk confirmation gate for hybrid/raw Brigadier branches: returns {@code true}
-     * immediately when already armed within {@code timeoutSeconds}; otherwise shows a native Paper
-     * confirmation dialog (when {@code preferDialog} is enabled and available) or sends a chat
-     * prompt and returns {@code false}.
-     */
-    public boolean confirmOrPrompt(
-            CommandSender sender,
-            String fullInput,
-            int timeoutSeconds,
-            boolean preferDialog,
-            @Nullable String promptMessageKey,
-            Runnable onConfirm
-    ) {
+    boolean promptConfirmation(CommandContext context, String ownerId, int timeoutSeconds, boolean preferDialog,
+                               @Nullable String messageKey, Runnable onConfirm) {
+        CommandSender sender = context.sender();
+        String fullInput = context.fullInput();
         int timeout = Math.max(1, timeoutSeconds);
-        if (!promptConfirmation(sender, fullInput, timeout, preferDialog, promptMessageKey, onConfirm)) {
-            onConfirm.run();
-            return true;
-        }
-        return false;
-    }
-
-    private boolean promptConfirmation(CommandSender sender, String fullInput, int timeout, boolean preferDialog,
-                                       @Nullable String messageKey, Runnable onConfirm) {
         UUID senderId = sender instanceof Player p ? p.getUniqueId() : CONSOLE_UUID;
-        ConfirmManager.Confirmation token = confirms.checkOrArm(senderId, fullInput, timeout);
+        ConfirmManager.Confirmation token = confirms.checkOrArm(ownerId, senderId, fullInput, timeout);
         if (token == null) {
             return false;
         }
@@ -578,13 +561,14 @@ public final class AetherCommands {
             Component body = catalog.render(locale, custom ? messageKey : CommandMessages.KEY_CONFIRM_DIALOG_BODY, args);
             Component yes = catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_YES, args);
             Component no = catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_NO, args);
-            if (ui.showConfirm(plugin, player, title, body, yes, no, timeout, () -> {
-                if (token.consume()) {
-                    onConfirm.run();
+            token.onConfirm(onConfirm);
+            if (ui.showConfirm(plugin, player, title, body, yes, no, timeout, token::run)) {
+                if (Bukkit.getServer() != null) {
+                    Bukkit.getGlobalRegionScheduler().runDelayed(plugin, task -> token.expire(), timeout * 20L);
                 }
-            })) {
                 return true;
             }
+            token.onConfirm(null);
         }
         String chatKey = custom ? messageKey + "-chat" : CommandMessages.KEY_CONFIRM_PROMPT;
         if (custom && !catalog.hasKey(locale, chatKey)) {
@@ -595,22 +579,28 @@ public final class AetherCommands {
         return true;
     }
 
-    public Optional<LiteralCommandNode<CommandSourceStack>> buildRootNode(String slotId) {
+    public boolean hasRootSlot(String slotId) {
+        return rootSlots.containsKey(normalizeSlot(slotId));
+    }
+
+    public synchronized Optional<LiteralCommandNode<CommandSourceStack>> buildRootNode(String slotId) {
         RootSlotDef slot = rootSlots.get(normalizeSlot(slotId));
         if (slot == null) {
             return Optional.empty();
         }
         List<CommandTreeCompiler.CompiledBranchEntry> entries = new ArrayList<>();
         DynamicBranchProxy rootProxy = null;
-
-        for (SlotAttachment att : attachments) {
-            if (!att.slotFilter().test(slot.slotId())) {
-                continue;
+        Map<String, SlotAttachment> routes = new LinkedHashMap<>();
+        for (SlotAttachment attachment : attachments) {
+            if (attachment.slotFilter().test(slot.slotId())) {
+                routes.put(attachment.spec().branchKey(), attachment);
             }
+        }
+        for (SlotAttachment att : routes.values()) {
             CommandSpec spec = att.spec();
-            String branchKey = canonicalBranchKey(spec);
+            String branchKey = spec.branchKey();
             String pKey = proxyKey(slot.slotId(), branchKey);
-            DynamicBranchProxy.BranchTarget target = createBranchTarget(slot, spec);
+            DynamicBranchProxy.BranchTarget target = createBranchTarget(slot, att);
             DynamicBranchProxy proxy = activeProxies.compute(pKey, (k, prev) -> {
                 if (prev != null) {
                     prev.swap(target);
@@ -625,58 +615,24 @@ public final class AetherCommands {
             }
         }
 
-        LiteralArgumentBuilder<CommandSourceStack> root;
-        if (slot.rawBaseBuilder() != null) {
-            root = Objects.requireNonNull(slot.rawBaseBuilder().get(), "rawBaseBuilder.get()");
-            if (!entries.isEmpty()) {
-                LiteralCommandNode<CommandSourceStack> compiled = CommandTreeCompiler.compileRoot(
-                        slot.primaryLabel(),
-                        null,
-                        null,
-                        entries,
-                        argumentRegistry
-                ).build();
-                for (var child : compiled.getChildren()) {
-                    root.then(child);
-                }
-            }
-        } else {
-            Predicate<CommandSourceStack> explicitRootReq = slot.explicitPermission() != null
-                    ? src -> permissions.hasPermission(src.getSender(), slot.explicitPermission())
-                    : null;
+        String id = slot.slotId();
+        String permission = slot.explicitPermission();
+        Predicate<CommandSourceStack> rootRequires = permission != null
+                ? src -> permissions.hasPermission(src.getSender(), permission)
+                : null;
+        LiteralArgumentBuilder<CommandSourceStack> root = CommandTreeCompiler.compileRoot(
+                slot.primaryLabel(), rootRequires, rootProxy, entries, argumentRegistry);
+        root.requires(root.getRequirement().and(src -> rootSlots.containsKey(id)));
 
-            root = CommandTreeCompiler.compileRoot(
-                    slot.primaryLabel(),
-                    explicitRootReq,
-                    rootProxy,
-                    entries,
-                    argumentRegistry
-            );
-        }
-
-        for (RawSlotAttachment rawAtt : rawAttachments) {
-            if (!rawAtt.slotFilter().test(slot.slotId())) {
-                continue;
-            }
-            if (policy.isSubcommandDisabled(slot.slotId(), rawAtt.meta().literal())) {
-                continue;
-            }
-            LiteralArgumentBuilder<CommandSourceStack> branch = rawAtt.factory().apply(slot.slotId());
-            if (branch != null) {
-                root.then(branch);
-            }
-        }
-
-        // Auto-fallback root execution to help page without weakening root permission aggregation
-        if (slot.autoHelp() && rootProxy == null && slot.rawBaseBuilder() == null) {
+        if (slot.autoHelp() && root.getCommand() == null) {
             root.executes(ctx -> {
-                renderHelp(slot.slotId(), ctx.getSource().getSender(), 1, null);
+                renderHelp(id, ctx.getSource().getSender(), 1, null);
                 return 1;
             });
         }
 
-        if (slot.autoHelp() && slot.rawBaseBuilder() == null && !hasHelpSubcommand(entries)) {
-            attachAutoHelpBranch(root, slot);
+        if (slot.autoHelp() && !hasHelpSubcommand(entries)) {
+            attachAutoHelpBranch(root, id);
         }
 
         return Optional.of(root.build());
@@ -697,9 +653,6 @@ public final class AetherCommands {
         lifecycleAttached = true;
         targetPlugin.getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> {
             var registrar = event.registrar();
-            for (RawCommandRegistration raw : rawRegistrations) {
-                registrar.register(raw.node(), raw.description(), raw.aliases());
-            }
             for (RootSlotDef slot : rootSlots.values()) {
                 buildRootNode(slot.slotId()).ifPresent(node ->
                         registrar.register(node, slot.description(), slot.aliases()));
@@ -734,41 +687,49 @@ public final class AetherCommands {
         }
     }
 
-    private void attachAutoHelpBranch(LiteralArgumentBuilder<CommandSourceStack> root, RootSlotDef slot) {
+    private void attachAutoHelpBranch(LiteralArgumentBuilder<CommandSourceStack> root, String slotId) {
         root.then(Commands.literal("help")
                 .executes(ctx -> {
-                    renderHelp(slot.slotId(), ctx.getSource().getSender(), 1, null);
+                    renderHelp(slotId, ctx.getSource().getSender(), 1, null);
                     return 1;
                 })
                 .then(Commands.argument("page", IntegerArgumentType.integer(1, 999))
                         .executes(ctx -> {
-                            renderHelp(slot.slotId(), ctx.getSource().getSender(),
+                            renderHelp(slotId, ctx.getSource().getSender(),
                                     IntegerArgumentType.getInteger(ctx, "page"), null);
                             return 1;
                         })
                         .then(Commands.argument("category", StringArgumentType.word())
-                                .suggests((ctx, builder) -> Suggest.matchStrings(collectCategories(slot.slotId(), ctx.getSource().getSender()), builder))
+                                .suggests((ctx, builder) -> Suggest.matchStrings(collectCategories(slotId, ctx.getSource().getSender()), builder))
                                 .executes(ctx -> {
-                                    renderHelp(slot.slotId(), ctx.getSource().getSender(),
+                                    renderHelp(slotId, ctx.getSource().getSender(),
                                             IntegerArgumentType.getInteger(ctx, "page"),
                                             StringArgumentType.getString(ctx, "category"));
                                     return 1;
                                 })))
                 .then(Commands.argument("category", StringArgumentType.word())
-                        .suggests((ctx, builder) -> Suggest.matchStrings(collectCategories(slot.slotId(), ctx.getSource().getSender()), builder))
+                        .suggests((ctx, builder) -> Suggest.matchStrings(collectCategories(slotId, ctx.getSource().getSender()), builder))
                         .executes(ctx -> {
-                            renderHelp(slot.slotId(), ctx.getSource().getSender(),
+                            renderHelp(slotId, ctx.getSource().getSender(),
                                     1, StringArgumentType.getString(ctx, "category"));
                             return 1;
                         })));
     }
 
     private List<String> collectCategories(String slotId, CommandSender viewer) {
-        return helpEntries(slotId, viewer, null).stream()
-                .map(CommandMeta::category)
-                .distinct()
-                .sorted()
-                .toList();
+        List<String> visible = new ArrayList<>();
+        var permissionResults = new java.util.HashMap<String, Boolean>();
+        helpIndex(slotId).categories().forEach((category, entries) -> {
+            for (IndexedHelp entry : entries) {
+                if (!policy.isSubcommandDisabled(slotId, entry.branchKey())
+                        && DynamicBranchProxy.allows(entry.meta().permissions(), permission ->
+                        permissionResults.computeIfAbsent(permission, node -> permissions.hasPermission(viewer, node)))) {
+                    visible.add(category);
+                    break;
+                }
+            }
+        });
+        return visible;
     }
 
     private boolean hasHelpSubcommand(List<CommandTreeCompiler.CompiledBranchEntry> entries) {
@@ -780,36 +741,68 @@ public final class AetherCommands {
         return false;
     }
 
-    private DynamicBranchProxy.BranchTarget createBranchTarget(RootSlotDef slot, CommandSpec spec) {
-        String subPath = canonicalBranchKey(spec);
+    private interface BoundBranch extends DynamicBranchProxy.BranchTarget {
+        SlotAttachment attachment();
+    }
+
+    private DynamicBranchProxy.BranchTarget createBranchTarget(RootSlotDef slot, SlotAttachment attachment) {
+        CommandSpec spec = attachment.spec();
+        String subPath = spec.branchKey();
         CommandMeta meta = spec.toMeta(slot.slotId());
-        Map<String, CommandSpec.ArgSegment> argSegments = new LinkedHashMap<>();
-        for (CommandSpec.Segment seg : spec.segments()) {
-            if (seg instanceof CommandSpec.ArgSegment a) {
-                argSegments.put(a.name(), a);
+        List<CompiledArg> args = new ArrayList<>();
+        Map<String, Integer> indices = new LinkedHashMap<>();
+        for (CommandSpec.Segment segment : spec.segments()) {
+            if (segment instanceof CommandSpec.ArgSegment arg) {
+                ArgumentTypeAdapter<?> adapter = argumentRegistry.resolve(arg.type(), arg.genericElementType(), arg.argMeta());
+                SuggestionSource suggester = arg.suggesterOverride();
+                if (suggester == null && arg.suggesterKey() != null) {
+                    suggester = argumentRegistry.suggester(arg.suggesterKey());
+                }
+                if (suggester == null && arg.richText() == null) {
+                    suggester = adapter.defaultSuggester();
+                }
+                indices.put(arg.name(), args.size());
+                args.add(new CompiledArg(arg.name(), adapter, suggester));
             }
         }
+        CompiledArg[] compiled = args.toArray(CompiledArg[]::new);
+        Map<String, Integer> nameToIndex = Map.copyOf(indices);
+        String commandKey = slot.slotId() + ":" + subPath;
 
-        return new DynamicBranchProxy.BranchTarget() {
+        return new BoundBranch() {
+            @Override
+            public SlotAttachment attachment() {
+                return attachment;
+            }
+
             @Override
             public String ownerId() {
-                return spec.ownerId();
+                return attachment.ownerId();
             }
 
             @Override
-            public boolean testRequires(CommandSourceStack source) {
-                if (policy.isSubcommandDisabled(slot.slotId(), subPath)) {
-                    return false;
-                }
-                if (spec.isPlayerOnly() && !(source.getSender() instanceof Player)) {
-                    return false;
-                }
-                String perm = spec.permission();
-                return perm == null || permissions.hasPermission(source.getSender(), perm);
+            public boolean isAvailable(CommandSourceStack source) {
+                return !policy.isSubcommandDisabled(slot.slotId(), subPath)
+                        && (!spec.isPlayerOnly() || source.getSender() instanceof Player);
             }
 
             @Override
-            public int execute(com.mojang.brigadier.context.CommandContext<CommandSourceStack> brigCtx) throws CommandSyntaxException {
+            public List<String> permissions() {
+                return spec.permissions();
+            }
+
+            @Override
+            public boolean hasPermission(CommandSender sender, String permission) {
+                return permissions.hasPermission(sender, permission);
+            }
+
+            @Override
+            public boolean hasSuggester(int argIndex) {
+                return compiled[argIndex].suggester() != null;
+            }
+
+            @Override
+            public int execute(com.mojang.brigadier.context.CommandContext<CommandSourceStack> brigCtx, int presentArgCount) throws CommandSyntaxException {
                 CommandSourceStack src = brigCtx.getSource();
                 CommandSender sender = src.getSender();
 
@@ -821,19 +814,13 @@ public final class AetherCommands {
                     messages.send(sender, CommandMessages.KEY_PLAYER_ONLY, TagArgs.of("root", slot.primaryLabel()));
                     return 0;
                 }
-                if (spec.permission() != null && !permissions.hasPermission(sender, spec.permission())) {
-                    messages.send(sender, CommandMessages.KEY_NO_PERMISSION, TagArgs.of("permission", spec.permission()));
+                if (!DynamicBranchProxy.allows(spec.permissions(), permission -> permissions.hasPermission(sender, permission))) {
+                    messages.send(sender, CommandMessages.KEY_NO_PERMISSION, TagArgs.of("permission", String.join(" | ", spec.permissions())));
                     return 0;
                 }
 
-                Map<String, Object> extracted = extractArguments(brigCtx, argSegments);
-                CommandContext cmdCtx = new CommandContext(
-                        src, brigCtx, slot.slotId(), slot.primaryLabel(),
-                        messages, extracted, slot.slotAttributes(), contextResolvers
-                );
+                CommandContext cmdCtx = context(brigCtx, presentArgCount, false);
 
-                // 1. Cooldown check
-                String commandKey = slot.slotId() + ":" + subPath;
                 long effCd = policy.overrideCooldownMillis(commandKey, spec.cooldownMillis());
                 if (effCd > 0L) {
                     boolean bypassed = spec.cooldownBypass() != null && permissions.hasPermission(sender, spec.cooldownBypass());
@@ -853,7 +840,7 @@ public final class AetherCommands {
                 }
 
                 // 2. High-risk confirmation gate
-                if (spec.confirmTimeoutSeconds() > 0 && promptConfirmation(sender, cmdCtx.fullInput(),
+                if (spec.confirmTimeoutSeconds() > 0 && promptConfirmation(cmdCtx, ownerId(),
                         spec.confirmTimeoutSeconds(), spec.confirmPreferDialog(), spec.confirmMessageKey(),
                         () -> invokeWithThreadPolicy(spec, meta, cmdCtx))) {
                     return 1;
@@ -864,36 +851,33 @@ public final class AetherCommands {
 
             @Override
             public CompletableFuture<Suggestions> suggest(
-                    String argName,
+                    int argIndex,
                     com.mojang.brigadier.context.CommandContext<CommandSourceStack> brigCtx,
                     SuggestionsBuilder builder
             ) {
-                CommandSpec.ArgSegment seg = argSegments.get(argName);
-                if (seg == null) {
+                try {
+                    return compiled[argIndex].suggester().complete(context(brigCtx, argIndex, true), builder)
+                            .exceptionally(ex -> builder.build());
+                } catch (CommandSyntaxException | RuntimeException ex) {
                     return builder.buildFuture();
                 }
-                SuggestionSource source = seg.suggesterOverride();
-                if (source == null && seg.suggesterKey() != null) {
-                    source = argumentRegistry.suggester(seg.suggesterKey());
-                }
-                if (source == null && seg.richText() == null) {
+            }
+
+            private CommandContext context(com.mojang.brigadier.context.CommandContext<CommandSourceStack> brigCtx,
+                                           int presentArgCount, boolean partial) throws CommandSyntaxException {
+                Object[] slots = presentArgCount == 0 ? EMPTY_ARGS : new Object[presentArgCount];
+                for (int i = 0; i < presentArgCount; i++) {
+                    CompiledArg arg = compiled[i];
                     try {
-                        ArgumentTypeAdapter<?> adapter = argumentRegistry.resolve(seg.type(), seg.genericElementType(), seg.argMeta());
-                        source = adapter.defaultSuggester();
-                    } catch (Throwable ignored) {
+                        slots[i] = arg.adapter().extract(brigCtx, arg.name());
+                    } catch (CommandSyntaxException ex) {
+                        if (!partial) {
+                            throw ex;
+                        }
                     }
                 }
-                if (source == null) {
-                    return builder.buildFuture();
-                }
-                Map<String, Object> partialArgs = extractArgumentsSafe(brigCtx, argSegments);
-                CommandContext cmdCtx = new CommandContext(
-                        brigCtx.getSource(), brigCtx, slot.slotId(), slot.primaryLabel(),
-                        messages, partialArgs, slot.slotAttributes(), contextResolvers
-                );
-                return source.suggest(cmdCtx, builder.getRemainingLowerCase())
-                        .thenCompose(items -> Suggest.match(items != null ? items : List.of(), builder))
-                        .exceptionally(ex -> builder.build());
+                return new CommandContext(brigCtx.getSource(), brigCtx, slot.slotId(), slot.primaryLabel(),
+                        messages, AetherCommands.this, ownerId(), slots, nameToIndex, slot.slotAttributes(), contextResolvers);
             }
         };
     }
@@ -997,63 +981,6 @@ public final class AetherCommands {
         return 1;
     }
 
-    private Map<String, Object> extractArguments(
-            com.mojang.brigadier.context.CommandContext<CommandSourceStack> brigCtx,
-            Map<String, CommandSpec.ArgSegment> argSegments
-    ) throws CommandSyntaxException {
-        if (argSegments.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, Object> out = new LinkedHashMap<>(argSegments.size());
-        for (CommandSpec.ArgSegment seg : argSegments.values()) {
-            if (!hasBrigadierArg(brigCtx, seg.name())) {
-                continue;
-            }
-            ArgumentTypeAdapter<?> adapter = argumentRegistry.resolve(seg.type(), seg.genericElementType(), seg.argMeta());
-            Object val = adapter.extract(brigCtx, seg.name());
-            if (val != null) {
-                out.put(seg.name(), val);
-            }
-        }
-        return out;
-    }
-
-    private Map<String, Object> extractArgumentsSafe(
-            com.mojang.brigadier.context.CommandContext<CommandSourceStack> brigCtx,
-            Map<String, CommandSpec.ArgSegment> argSegments
-    ) {
-        if (argSegments.isEmpty()) {
-            return Map.of();
-        }
-        Map<String, Object> out = new LinkedHashMap<>(argSegments.size());
-        for (CommandSpec.ArgSegment seg : argSegments.values()) {
-            if (!hasBrigadierArg(brigCtx, seg.name())) {
-                continue;
-            }
-            try {
-                ArgumentTypeAdapter<?> adapter = argumentRegistry.resolve(seg.type(), seg.genericElementType(), seg.argMeta());
-                Object val = adapter.extract(brigCtx, seg.name());
-                if (val != null) {
-                    out.put(seg.name(), val);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-        return out;
-    }
-
-    private static boolean hasBrigadierArg(
-            com.mojang.brigadier.context.CommandContext<CommandSourceStack> ctx,
-            String name
-    ) {
-        try {
-            ctx.getArgument(name, Object.class);
-            return true;
-        } catch (IllegalArgumentException ex) {
-            return false;
-        }
-    }
-
     private void detachSlotProxies(String normSlot) {
         String prefix = normSlot + "::";
         for (Map.Entry<String, DynamicBranchProxy> e : activeProxies.entrySet()) {
@@ -1121,23 +1048,6 @@ public final class AetherCommands {
 
     private static String normalizeSlot(String slotId) {
         return Objects.requireNonNull(slotId, "slotId").trim().toLowerCase(Locale.ROOT);
-    }
-
-    private static String canonicalBranchKey(CommandSpec spec) {
-        if (spec.segments().isEmpty()) {
-            return "";
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < spec.segments().size(); i++) {
-            if (i > 0) sb.append('/');
-            CommandSpec.Segment s = spec.segments().get(i);
-            if (s instanceof CommandSpec.LiteralSegment lit) {
-                sb.append(lit.literal().toLowerCase(Locale.ROOT));
-            } else if (s instanceof CommandSpec.ArgSegment arg) {
-                sb.append('{').append(arg.name()).append('}');
-            }
-        }
-        return sb.toString();
     }
 
     private static String proxyKey(String slotId, String branchKey) {

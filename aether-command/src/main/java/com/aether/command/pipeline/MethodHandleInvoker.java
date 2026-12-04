@@ -25,6 +25,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
 import java.lang.reflect.ParameterizedType;
@@ -123,10 +124,16 @@ public final class MethodHandleInvoker {
                 routeArgIndices.put(a.name(), i);
             }
         }
-        boolean routeHasArgs = !routeArgIndices.isEmpty();
 
         Parameter[] params = method.getParameters();
         ParamBinder[] binders = new ParamBinder[params.length];
+        int[] slots = new int[routeSegments.size() + params.length];
+        int nextSlot = 0;
+        for (int i = 0; i < routeSegments.size(); i++) {
+            if (routeSegments.get(i) instanceof CommandSpec.ArgSegment) {
+                slots[i] = nextSlot++;
+            }
+        }
         boolean inferredPlayerOnly = classPlayerOnly || method.isAnnotationPresent(PlayerOnly.class);
 
         for (int i = 0; i < params.length; i++) {
@@ -153,7 +160,7 @@ public final class MethodHandleInvoker {
 
             String argName = resolveArgName(p, argAnn);
             boolean hasDefault = argAnn != null && !Arg.UNSET.equals(argAnn.def());
-            boolean optional = isOptionalWrapper || hasDefault;
+            boolean optional = isOptionalWrapper || hasDefault || (argAnn != null && argAnn.optional());
             String defaultRaw = hasDefault ? propertyResolver.apply(argAnn.def()) : null;
             String suggesterKey = (argAnn != null && !argAnn.suggest().isBlank()) ? argAnn.suggest().trim() : null;
 
@@ -174,38 +181,35 @@ public final class MethodHandleInvoker {
                 ));
                 optional = mergedOptional;
                 defaultRaw = mergedDefault;
-            } else if (!routeHasArgs) {
-                routeSegments.add(new CommandSpec.ArgSegment(
-                        argName, brigadierTargetType, elemType, optional, defaultRaw,
-                        argAnn, richAnn, null, null, greedy, null, suggesterKey
-                ));
             } else {
-                // Parameter not named in route template: append as trailing argument
+                existingIdx = routeSegments.size();
+                slots[existingIdx] = nextSlot++;
                 routeSegments.add(new CommandSpec.ArgSegment(
                         argName, brigadierTargetType, elemType, optional, defaultRaw,
                         argAnn, richAnn, null, null, greedy, null, suggesterKey
                 ));
             }
 
-            binders[i] = createArgBinder(argName, rawType, unwrappedType, isOptionalWrapper, defaultRaw, richAnn, permissions);
+            binders[i] = createArgBinder(slots[existingIdx], rawType, unwrappedType, isOptionalWrapper, defaultRaw, richAnn, permissions);
         }
 
         MethodHandle handle = unreflectBound(instance, method);
         int arity = params.length;
-        MethodHandle spread = handle.asSpreader(Object[].class, arity);
+        MethodHandle generic = handle.asType(MethodType.genericMethodType(arity));
+        MethodHandle invoker = arity <= 6 ? generic : generic.asSpreader(Object[].class, arity);
 
         CommandSpec spec = new CommandSpec(routeSegments)
                 .owner(ownerId)
                 .playerOnly(inferredPlayerOnly)
+                .hidden(sub.hidden())
                 .category(sub.category())
                 .desc(propertyResolver.apply(sub.desc()))
                 .usage(propertyResolver.apply(sub.usage()));
 
         Perm methodPerm = method.getAnnotation(Perm.class);
-        if (methodPerm != null) {
-            spec.perm(propertyResolver.apply(methodPerm.value()));
-        } else if (classPerm != null) {
-            spec.perm(propertyResolver.apply(classPerm.value()));
+        Perm permission = methodPerm != null ? methodPerm : classPerm;
+        if (permission != null) {
+            spec.perm(Arrays.stream(permission.value()).map(propertyResolver).toArray(String[]::new));
         }
 
         Cooldown cd = method.getAnnotation(Cooldown.class);
@@ -223,15 +227,21 @@ public final class MethodHandleInvoker {
             spec.thread(execThread.value());
         }
 
-        spec.exec(ctx -> {
-            if (arity == 0) {
-                return handle.invoke();
+        spec.exec(ctx -> switch (arity) {
+            case 0 -> (Object) invoker.invokeExact();
+            case 1 -> (Object) invoker.invokeExact(binders[0].bind(ctx));
+            case 2 -> (Object) invoker.invokeExact(binders[0].bind(ctx), binders[1].bind(ctx));
+            case 3 -> (Object) invoker.invokeExact(binders[0].bind(ctx), binders[1].bind(ctx), binders[2].bind(ctx));
+            case 4 -> (Object) invoker.invokeExact(binders[0].bind(ctx), binders[1].bind(ctx), binders[2].bind(ctx), binders[3].bind(ctx));
+            case 5 -> (Object) invoker.invokeExact(binders[0].bind(ctx), binders[1].bind(ctx), binders[2].bind(ctx), binders[3].bind(ctx), binders[4].bind(ctx));
+            case 6 -> (Object) invoker.invokeExact(binders[0].bind(ctx), binders[1].bind(ctx), binders[2].bind(ctx), binders[3].bind(ctx), binders[4].bind(ctx), binders[5].bind(ctx));
+            default -> {
+                Object[] invokeArgs = new Object[arity];
+                for (int i = 0; i < arity; i++) {
+                    invokeArgs[i] = binders[i].bind(ctx);
+                }
+                yield (Object) invoker.invokeExact(invokeArgs);
             }
-            Object[] invokeArgs = new Object[arity];
-            for (int i = 0; i < arity; i++) {
-                invokeArgs[i] = binders[i].bind(ctx);
-            }
-            return spread.invoke(invokeArgs);
         });
         return spec;
     }
@@ -256,7 +266,7 @@ public final class MethodHandleInvoker {
     }
 
     private static ParamBinder createArgBinder(
-            String argName,
+            int slot,
             Class<?> declaredType,
             Class<?> unwrappedType,
             boolean isOptionalWrapper,
@@ -273,7 +283,7 @@ public final class MethodHandleInvoker {
             boolean wantsComponent = unwrappedType == Component.class;
 
             return ctx -> {
-                String raw = ctx.arg(argName);
+                String raw = ctx.argAt(slot);
                 if (raw == null) {
                     raw = defaultRaw;
                 }
@@ -302,7 +312,7 @@ public final class MethodHandleInvoker {
 
         Object preParsedDefault = defaultRaw != null ? parseDefaultValue(unwrappedType, defaultRaw) : primitiveZero(declaredType);
         return ctx -> {
-            Object present = ctx.arg(argName);
+            Object present = ctx.argAt(slot);
             if (present != null) {
                 return isOptionalWrapper ? Optional.of(present) : present;
             }

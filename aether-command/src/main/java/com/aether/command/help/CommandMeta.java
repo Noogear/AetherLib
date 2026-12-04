@@ -1,7 +1,5 @@
 package com.aether.command.help;
 
-import org.jetbrains.annotations.Nullable;
-
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -16,7 +14,7 @@ public record CommandMeta(
         List<String> aliases,
         String usage,
         String descriptionKey,
-        @Nullable String permission,
+        List<String> permissions,
         String category,
         String ownerId
 ) {
@@ -26,9 +24,7 @@ public record CommandMeta(
         aliases = aliases != null ? List.copyOf(aliases) : List.of();
         usage = (usage == null || usage.isBlank()) ? literal : usage.trim();
         descriptionKey = descriptionKey != null ? descriptionKey.trim() : "";
-        if (permission != null && permission.isBlank()) {
-            permission = null;
-        }
+        permissions = List.copyOf(permissions);
         category = (category == null || category.isBlank()) ? "general" : category.trim().toLowerCase(Locale.ROOT);
         ownerId = (ownerId == null || ownerId.isBlank()) ? "core" : ownerId.trim();
     }

@@ -6,6 +6,10 @@ import com.mojang.brigadier.suggestion.Suggestions;
 import com.mojang.brigadier.suggestion.SuggestionsBuilder;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import org.jetbrains.annotations.Nullable;
+import org.bukkit.command.CommandSender;
+
+import java.util.List;
+import java.util.function.Predicate;
 
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
@@ -23,10 +27,13 @@ public final class DynamicBranchProxy {
 
     public interface BranchTarget {
         String ownerId();
-        boolean testRequires(CommandSourceStack source);
-        int execute(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException;
+        boolean isAvailable(CommandSourceStack source);
+        List<String> permissions();
+        boolean hasPermission(CommandSender sender, String permission);
+        boolean hasSuggester(int argIndex);
+        int execute(CommandContext<CommandSourceStack> ctx, int presentArgCount) throws CommandSyntaxException;
         CompletableFuture<Suggestions> suggest(
-                String argName,
+                int argIndex,
                 CommandContext<CommandSourceStack> ctx,
                 SuggestionsBuilder builder
         );
@@ -79,27 +86,38 @@ public final class DynamicBranchProxy {
     }
 
     public boolean testRequires(CommandSourceStack source) {
-        BranchTarget t = targetRef.get();
-        return t != null && t.testRequires(source);
+        BranchTarget target = targetRef.get();
+        return target != null && target.isAvailable(source) && allows(target.permissions(),
+                permission -> target.hasPermission(source.getSender(), permission));
     }
 
-    public int execute(CommandContext<CommandSourceStack> ctx) throws CommandSyntaxException {
-        BranchTarget t = targetRef.get();
-        if (t == null) {
-            return 0;
+    public static boolean allows(List<String> permissions, Predicate<String> check) {
+        if (permissions.isEmpty()) {
+            return true;
         }
-        return t.execute(ctx);
+        for (String permission : permissions) {
+            if (check.test(permission)) {
+                return true;
+            }
+        }
+        return false;
     }
 
-    public CompletableFuture<Suggestions> suggest(
-            String argName,
+    public int execute(CommandContext<CommandSourceStack> ctx, int presentArgCount) throws CommandSyntaxException {
+        BranchTarget target = targetRef.get();
+        return target != null ? target.execute(ctx, presentArgCount) : 0;
+    }
+
+    public @Nullable CompletableFuture<Suggestions> suggest(
+            int argIndex,
             CommandContext<CommandSourceStack> ctx,
             SuggestionsBuilder builder
     ) {
-        BranchTarget t = targetRef.get();
-        if (t == null) {
-            return builder.buildFuture();
+        BranchTarget target = targetRef.get();
+        if (target == null || !target.hasSuggester(argIndex) || !target.isAvailable(ctx.getSource())
+                || !allows(target.permissions(), permission -> target.hasPermission(ctx.getSource().getSender(), permission))) {
+            return null;
         }
-        return t.suggest(argName, ctx, builder);
+        return target.suggest(argIndex, ctx, builder);
     }
 }

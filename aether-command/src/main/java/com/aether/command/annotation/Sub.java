@@ -16,6 +16,7 @@ import java.lang.annotation.Target;
 @Target(ElementType.METHOD)
 @Retention(RetentionPolicy.RUNTIME)
 public @interface Sub {
+    boolean hidden() default false;
     String value() default "";
     String[] aliases() default {};
     String desc() default "";

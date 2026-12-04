@@ -12,14 +12,20 @@ import com.mojang.brigadier.arguments.StringArgumentType;
 import com.mojang.brigadier.builder.ArgumentBuilder;
 import com.mojang.brigadier.builder.LiteralArgumentBuilder;
 import com.mojang.brigadier.builder.RequiredArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
+import com.mojang.brigadier.suggestion.Suggestions;
+import com.mojang.brigadier.suggestion.SuggestionsBuilder;
+import com.mojang.brigadier.tree.LiteralCommandNode;
 import io.papermc.paper.command.brigadier.CommandSourceStack;
 import io.papermc.paper.command.brigadier.Commands;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.function.Predicate;
 
 /**
@@ -40,10 +46,33 @@ public final class CommandTreeCompiler {
         final Map<String, ArgChild> argChildren = new LinkedHashMap<>();
         final List<DynamicBranchProxy> subtreeProxies = new ArrayList<>();
         @Nullable DynamicBranchProxy terminalProxy;
-        @Nullable CommandSpec.ArgSegment argSpec;
     }
 
     private record ArgChild(CommandSpec.ArgSegment segment, TrieNode node) {
+    }
+
+    private static final class AvailableLiteralBuilder extends LiteralArgumentBuilder<CommandSourceStack> {
+        AvailableLiteralBuilder(String literal) {
+            super(literal);
+        }
+
+        @Override
+        public LiteralCommandNode<CommandSourceStack> build() {
+            var node = new LiteralCommandNode<CommandSourceStack>(
+                    getLiteral(), getCommand(), getRequirement(), getRedirect(), getRedirectModifier(), isFork()) {
+                @Override
+                public CompletableFuture<Suggestions> listSuggestions(
+                        CommandContext<CommandSourceStack> ctx, SuggestionsBuilder builder
+                ) {
+                    // Brigadier calls listSuggestions on every child, including unusable literals.
+                    return canUse(ctx.getSource()) ? super.listSuggestions(ctx, builder) : builder.buildFuture();
+                }
+            };
+            for (var child : getArguments()) {
+                node.addChild(child);
+            }
+            return node;
+        }
     }
 
     private CommandTreeCompiler() {
@@ -66,20 +95,28 @@ public final class CommandTreeCompiler {
             insertRoute(rootTrie, entry.spec(), entry.proxy());
         }
 
-        LiteralArgumentBuilder<CommandSourceStack> root = Commands.literal(rootLiteral);
+        LiteralArgumentBuilder<CommandSourceStack> root = new AvailableLiteralBuilder(rootLiteral);
         if (explicitRootRequires != null) {
             root.requires(explicitRootRequires);
         } else if (!rootTrie.subtreeProxies.isEmpty()) {
-            List<DynamicBranchProxy> all = List.copyOf(rootTrie.subtreeProxies);
-            root.requires(src -> anyActiveRequires(all, src));
+            root.requires(requirements(rootTrie.subtreeProxies));
         }
 
         if (rootTrie.terminalProxy != null) {
             DynamicBranchProxy p = rootTrie.terminalProxy;
-            root.executes(p::execute);
+            root.executes(ctx -> p.execute(ctx, 0));
         }
 
-        attachChildren(root, rootTrie, argRegistry);
+        if (rootTrie.terminalProxy == null && !rootTrie.argChildren.isEmpty()) {
+            for (ArgChild arg : rootTrie.argChildren.values()) {
+                if (arg.segment().optional() && arg.node().terminalProxy != null) {
+                    DynamicBranchProxy terminal = arg.node().terminalProxy;
+                    root.executes(ctx -> terminal.execute(ctx, 0));
+                    break;
+                }
+            }
+        }
+        attachChildren(root, rootTrie, argRegistry, 0);
         return root;
     }
 
@@ -120,7 +157,6 @@ public final class CommandTreeCompiler {
             String key = arg.name() + "|" + arg.type().getName() + "|" + arg.inlineGreedy();
             ArgChild holder = parent.argChildren.computeIfAbsent(key, k -> {
                 TrieNode n = new TrieNode();
-                n.argSpec = arg;
                 return new ArgChild(arg, n);
             });
             TrieNode child = holder.node();
@@ -137,19 +173,19 @@ public final class CommandTreeCompiler {
     private static void attachChildren(
             ArgumentBuilder<CommandSourceStack, ?> parentBuilder,
             TrieNode trie,
-            ArgumentRegistry argRegistry
+            ArgumentRegistry argRegistry,
+            int argDepth
     ) {
         for (Map.Entry<String, TrieNode> e : trie.literalChildren.entrySet()) {
             String literal = e.getKey();
             TrieNode child = e.getValue();
-            LiteralArgumentBuilder<CommandSourceStack> litBuilder = Commands.literal(literal);
-            List<DynamicBranchProxy> childProxies = List.copyOf(child.subtreeProxies);
-            litBuilder.requires(src -> anyActiveRequires(childProxies, src));
+            LiteralArgumentBuilder<CommandSourceStack> litBuilder = new AvailableLiteralBuilder(literal);
+            litBuilder.requires(requirements(child.subtreeProxies));
             if (child.terminalProxy != null) {
                 DynamicBranchProxy terminal = child.terminalProxy;
-                litBuilder.executes(terminal::execute);
+                litBuilder.executes(ctx -> terminal.execute(ctx, argDepth));
             }
-            attachChildren(litBuilder, child, argRegistry);
+            attachChildren(litBuilder, child, argRegistry, argDepth);
             parentBuilder.then(litBuilder);
         }
 
@@ -160,17 +196,22 @@ public final class CommandTreeCompiler {
             RequiredArgumentBuilder<CommandSourceStack, ?> argBuilder = Commands.argument(seg.name(), brigadierType);
 
             List<DynamicBranchProxy> childProxies = List.copyOf(child.subtreeProxies);
-            argBuilder.requires(src -> anyActiveRequires(childProxies, src));
+            argBuilder.requires(requirements(childProxies));
             if (child.terminalProxy != null) {
                 DynamicBranchProxy terminal = child.terminalProxy;
-                argBuilder.executes(terminal::execute);
+                argBuilder.executes(ctx -> terminal.execute(ctx, argDepth + 1));
             }
-            if (!childProxies.isEmpty()) {
-                DynamicBranchProxy first = childProxies.getFirst();
-                String argName = seg.name();
-                argBuilder.suggests((ctx, builder) -> first.suggest(argName, ctx, builder));
-            }
-            attachChildren(argBuilder, child, argRegistry);
+            argBuilder.suggests((ctx, builder) -> {
+                for (DynamicBranchProxy proxy : childProxies) {
+                    var suggestions = proxy.suggest(argDepth, ctx, builder);
+                    if (suggestions != null) {
+                        return suggestions;
+                    }
+                }
+                return requirementsAllow(childProxies, ctx.getSource())
+                        ? brigadierType.listSuggestions(ctx, builder) : builder.buildFuture();
+            });
+            attachChildren(argBuilder, child, argRegistry, argDepth + 1);
             parentBuilder.then(argBuilder);
         }
     }
@@ -229,10 +270,43 @@ public final class CommandTreeCompiler {
         return fallback;
     }
 
-    private static boolean anyActiveRequires(List<DynamicBranchProxy> proxies, CommandSourceStack src) {
-        for (int i = 0, n = proxies.size(); i < n; i++) {
-            if (proxies.get(i).testRequires(src)) {
+    private static Predicate<CommandSourceStack> requirements(List<DynamicBranchProxy> proxies) {
+        if (proxies.size() == 1) {
+            return proxies.getFirst()::testRequires;
+        }
+        var frozen = List.copyOf(proxies);
+        return source -> requirementsAllow(frozen, source);
+    }
+
+    private static boolean requirementsAllow(List<DynamicBranchProxy> proxies, CommandSourceStack source) {
+        if (proxies.size() == 1) {
+            return proxies.getFirst().testRequires(source);
+        }
+        String firstDenied = null;
+        HashSet<String> denied = null;
+        for (DynamicBranchProxy proxy : proxies) {
+            var target = proxy.target();
+            if (target == null || !target.isAvailable(source)) {
+                continue;
+            }
+            if (target.permissions().isEmpty()) {
                 return true;
+            }
+            for (String permission : target.permissions()) {
+                if (permission.equals(firstDenied) || (denied != null && denied.contains(permission))) {
+                    continue;
+                }
+                if (target.hasPermission(source.getSender(), permission)) {
+                    return true;
+                }
+                if (firstDenied == null) {
+                    firstDenied = permission;
+                    continue;
+                }
+                if (denied == null) {
+                    denied = new HashSet<>();
+                }
+                denied.add(permission);
             }
         }
         return false;

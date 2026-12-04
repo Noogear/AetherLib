@@ -29,7 +29,7 @@ public final class HelpRenderer {
         }
     }
 
-    private static final Comparator<CommandMeta> ENTRY_ORDER =
+    public static final Comparator<CommandMeta> ENTRY_ORDER =
             Comparator.comparing(CommandMeta::category).thenComparing(CommandMeta::literal);
 
     private HelpRenderer() {
@@ -51,13 +51,12 @@ public final class HelpRenderer {
             if (normCat != null && !normCat.equals(meta.category())) {
                 continue;
             }
-            if (viewer != null && meta.permission() != null && !permissionResults.computeIfAbsent(
-                    meta.permission(), permission -> permissions.hasPermission(viewer, permission))) {
+            if (viewer != null && !meta.permissions().isEmpty() && meta.permissions().stream().noneMatch(permission ->
+                    permissionResults.computeIfAbsent(permission, node -> permissions.hasPermission(viewer, node)))) {
                 continue;
             }
             filtered.add(meta);
         }
-        filtered.sort(ENTRY_ORDER);
         int safeSize = Math.max(1, pageSize);
         int totalPages = Math.max(1, Math.ceilDiv(filtered.size(), safeSize));
         int safePage = Math.max(1, Math.min(page, totalPages));

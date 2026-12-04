@@ -30,7 +30,10 @@ public final class CommandContext {
     private final String slotId;
     private final String rootLabel;
     private final CommandMessages messages;
-    private final Map<String, Object> parsedArgs;
+    private final AetherCommands commands;
+    private final String ownerId;
+    private final Object[] argSlots;
+    private final Map<String, Integer> nameToIndex;
     private final Map<Class<?>, Object> attachedValues;
     private final Map<Class<?>, ContextResolver<?>> contextResolvers;
 
@@ -40,7 +43,10 @@ public final class CommandContext {
             String slotId,
             String rootLabel,
             CommandMessages messages,
-            Map<String, Object> parsedArgs,
+            AetherCommands commands,
+            String ownerId,
+            Object[] argSlots,
+            Map<String, Integer> nameToIndex,
             Map<Class<?>, Object> attachedValues,
             Map<Class<?>, ContextResolver<?>> contextResolvers
     ) {
@@ -49,7 +55,10 @@ public final class CommandContext {
         this.slotId = slotId != null ? slotId : rootLabel;
         this.rootLabel = rootLabel != null ? rootLabel : "";
         this.messages = Objects.requireNonNull(messages, "messages");
-        this.parsedArgs = parsedArgs != null ? parsedArgs : Map.of();
+        this.commands = commands;
+        this.ownerId = ownerId;
+        this.argSlots = argSlots;
+        this.nameToIndex = nameToIndex;
         this.attachedValues = attachedValues != null ? attachedValues : Map.of();
         this.contextResolvers = contextResolvers != null ? contextResolvers : Map.of();
     }
@@ -99,9 +108,22 @@ public final class CommandContext {
         return messages;
     }
 
-    @SuppressWarnings("unchecked")
     public <T> @Nullable T arg(String name) {
-        return (T) parsedArgs.get(name);
+        Integer slot = nameToIndex.get(name);
+        return slot != null ? argAt(slot) : null;
+    }
+
+    @SuppressWarnings("unchecked")
+    public <T> @Nullable T argAt(int slot) {
+        return slot < argSlots.length ? (T) argSlots[slot] : null;
+    }
+
+    public boolean confirm(int timeoutSeconds, String messageKey, boolean preferDialog, Runnable action) {
+        if (commands.promptConfirmation(this, ownerId, timeoutSeconds, preferDialog, messageKey, action)) {
+            return false;
+        }
+        action.run();
+        return true;
     }
 
     public <T> T arg(String name, T defaultValue) {

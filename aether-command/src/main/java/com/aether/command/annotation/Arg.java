@@ -6,7 +6,7 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 
 /**
- * Configures a command parameter's Brigadier name, default value (implicitly marking it optional),
+ * Configures a command parameter's Brigadier name, optionality, default value,
  * numeric bounds (enforced client-side by Brigadier), string parsing mode, or named suggester key.
  */
 @Target(ElementType.PARAMETER)
@@ -18,6 +18,7 @@ public @interface Arg {
     String def() default UNSET;
     double min() default Double.NEGATIVE_INFINITY;
     double max() default Double.POSITIVE_INFINITY;
+    boolean optional() default false;
     boolean greedy() default false;
     boolean quoted() default false;
     String suggest() default "";

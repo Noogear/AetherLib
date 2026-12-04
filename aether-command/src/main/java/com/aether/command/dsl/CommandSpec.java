@@ -8,6 +8,7 @@ import com.aether.command.argument.SuggestionSource;
 import com.aether.command.help.CommandMeta;
 import com.aether.text.AetherTagPack;
 import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.World;
 import org.bukkit.block.Biome;
@@ -74,8 +75,11 @@ public final class CommandSpec {
         @Nullable Object handle(CommandContext ctx) throws Throwable;
     }
 
-    private final List<Segment> segments;
-    private @Nullable String permission;
+    private List<Segment> segments;
+    private final String branchKey;
+    private final String derivedUsage;
+    private List<String> permissions = List.of();
+    private boolean hidden;
     private boolean playerOnly;
     private String category = "general";
     private String descriptionKey = "";
@@ -91,7 +95,28 @@ public final class CommandSpec {
     private @Nullable Handler handler;
 
     public CommandSpec(List<Segment> segments) {
-        this.segments = new ArrayList<>(Objects.requireNonNull(segments, "segments"));
+        this.segments = List.copyOf(segments);
+        var keys = new java.util.StringJoiner("/");
+        var names = new java.util.HashSet<String>();
+        boolean optionalTail = false;
+        boolean greedyTail = false;
+        for (Segment segment : this.segments) {
+            if (greedyTail || (optionalTail && !(segment instanceof ArgSegment arg && arg.optional()))) {
+                throw new IllegalArgumentException("Required segment after optional or greedy argument: " + segments);
+            }
+            if (segment instanceof LiteralSegment literal) {
+                keys.add(literal.literal().toLowerCase(Locale.ROOT));
+            } else if (segment instanceof ArgSegment arg) {
+                if (!names.add(arg.name())) {
+                    throw new IllegalArgumentException("Duplicate argument " + arg.name());
+                }
+                keys.add("{" + arg.name() + "}");
+                optionalTail = arg.optional();
+                greedyTail = arg.inlineGreedy();
+            }
+        }
+        branchKey = keys.toString();
+        derivedUsage = buildUsage();
     }
 
     /**
@@ -165,6 +190,7 @@ public final class CommandSpec {
                         case "offline", "offlineplayer" -> type = OfflinePlayer.class;
                         case "duration", "time" -> type = Duration.class;
                         case "world" -> type = World.class;
+                        case "key", "namespacedkey" -> type = NamespacedKey.class;
                         case "biome" -> type = Biome.class;
                         case "material", "mat" -> type = Material.class;
                         case "greedy", "text" -> {
@@ -194,13 +220,22 @@ public final class CommandSpec {
     }
 
     public List<Segment> segments() {
-        return List.copyOf(segments);
+        return segments;
     }
 
-    public CommandSpec perm(@Nullable String permission) {
-        this.permission = (permission == null || permission.isBlank()) ? null : permission.trim();
+    public CommandSpec perm(String... permissions) {
+        this.permissions = Arrays.stream(permissions).filter(Objects::nonNull)
+                .map(String::trim).filter(s -> !s.isEmpty()).distinct().toList();
         return this;
     }
+
+    public CommandSpec hidden(boolean hidden) {
+        this.hidden = hidden;
+        return this;
+    }
+
+    public boolean hidden() { return hidden; }
+    public String branchKey() { return branchKey; }
 
     public CommandSpec playerOnly() {
         this.playerOnly = true;
@@ -265,11 +300,13 @@ public final class CommandSpec {
     public CommandSpec suggest(String argName, SuggestionSource source) {
         for (int i = 0; i < segments.size(); i++) {
             if (segments.get(i) instanceof ArgSegment a && a.name().equals(argName)) {
-                segments.set(i, new ArgSegment(
+                List<Segment> updated = new ArrayList<>(segments);
+                updated.set(i, new ArgSegment(
                         a.name(), a.type(), a.genericElementType(), a.optional(), a.defaultValue(),
                         a.argMeta(), a.richText(), a.inlineMin(), a.inlineMax(), a.inlineGreedy(),
                         source, a.suggesterKey()
                 ));
+                segments = List.copyOf(updated);
                 break;
             }
         }
@@ -302,7 +339,7 @@ public final class CommandSpec {
         return execVoid(consumer);
     }
 
-    public @Nullable String permission() { return permission; }
+    public List<String> permissions() { return permissions; }
     public boolean isPlayerOnly() { return playerOnly; }
     public String category() { return category; }
     public String descriptionKey() { return descriptionKey; }
@@ -335,9 +372,10 @@ public final class CommandSpec {
     }
 
     public String deriveUsage() {
-        if (usageOverride != null) {
-            return usageOverride;
-        }
+        return usageOverride != null ? usageOverride : derivedUsage;
+    }
+
+    private String buildUsage() {
         if (segments.isEmpty()) {
             return "";
         }
@@ -363,7 +401,7 @@ public final class CommandSpec {
                 primaryAliases(),
                 deriveUsage(),
                 descriptionKey,
-                permission,
+                permissions,
                 category,
                 ownerId
         );

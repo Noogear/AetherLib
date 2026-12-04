@@ -1,5 +1,6 @@
 package com.aether.command.argument;
 
+import com.aether.command.RegistrationHandle;
 import com.aether.command.annotation.Arg;
 import com.aether.command.spi.CommandMessages;
 import com.aether.command.spi.DefaultCommandMessages;
@@ -29,6 +30,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
@@ -42,6 +44,26 @@ import java.util.function.Supplier;
  */
 public final class ArgumentRegistry {
 
+    private static final SuggestionSource ONLINE_PLAYERS = SuggestionSource.direct((ctx, builder) -> {
+        if (Bukkit.getServer() != null) {
+            for (Player player : Bukkit.getOnlinePlayers()) {
+                Suggest.prefix(builder, player.getName());
+            }
+        }
+    });
+    private static final ClassValue<ArgumentTypeAdapter<?>> ENUM_ADAPTERS = new ClassValue<>() {
+        @Override
+        protected ArgumentTypeAdapter<?> computeValue(Class<?> type) {
+            return createEnumAdapter(type);
+        }
+    };
+    private static final class MaterialSuggestions {
+        static final SuggestionSource SOURCE = SuggestionSource.fixed(Arrays.stream(Material.values())
+                .filter(material -> !material.isLegacy())
+                .map(material -> Suggest.item(material.name().toLowerCase(Locale.ROOT)))
+                .toList());
+    }
+    private volatile @Nullable List<Suggest.Item> biomeSuggestions;
     private final Map<Class<?>, ArgumentTypeAdapter<?>> adapters = new ConcurrentHashMap<>();
     private final Map<String, SuggestionSource> namedSuggesters = new ConcurrentHashMap<>();
 
@@ -63,9 +85,7 @@ public final class ArgumentRegistry {
         register(OfflinePlayer.class, ArgumentTypeAdapter.word(
                 OfflinePlayer.class,
                 ArgumentRegistry::resolveOfflinePlayer,
-                SuggestionSource.strings(ctx -> Bukkit.getServer() != null
-                        ? Bukkit.getOnlinePlayers().stream().map(Player::getName).toList()
-                        : List.of()),
+                ONLINE_PLAYERS,
                 null
         ));
 
@@ -82,34 +102,34 @@ public final class ArgumentRegistry {
         register(World.class, ArgumentTypeAdapter.word(
                 World.class,
                 raw -> Bukkit.getServer() != null ? Optional.ofNullable(Bukkit.getWorld(raw)) : Optional.empty(),
-                SuggestionSource.strings(ctx -> Bukkit.getServer() != null
-                        ? Bukkit.getWorlds().stream().map(World::getName).toList()
-                        : List.of()),
+                SuggestionSource.direct((ctx, builder) -> {
+                    if (Bukkit.getServer() != null) {
+                        for (World world : Bukkit.getWorlds()) {
+                            Suggest.prefix(builder, world.getName());
+                        }
+                    }
+                }),
                 null
         ));
 
         register(Material.class, ArgumentTypeAdapter.word(
                 Material.class,
                 raw -> Optional.ofNullable(Material.matchMaterial(raw)),
-                SuggestionSource.strings(ctx -> Arrays.stream(Material.values())
-                        .filter(m -> !m.isLegacy())
-                        .map(m -> m.name().toLowerCase(Locale.ROOT))
-                        .toList()),
+                (ctx, remaining) -> MaterialSuggestions.SOURCE.suggest(ctx, remaining),
                 null
         ));
 
         register(Biome.class, ArgumentTypeAdapter.word(
                 Biome.class,
                 ArgumentRegistry::resolveBiome,
-                SuggestionSource.strings(ctx -> listBiomeKeys()),
+                SuggestionSource.sync(ctx -> biomeItems()),
                 null
         ));
 
-        namedSuggesters.put("online_players", SuggestionSource.strings(ctx ->
-                Bukkit.getServer() != null ? Bukkit.getOnlinePlayers().stream().map(Player::getName).toList() : List.of()));
+        namedSuggesters.put("online_players", ONLINE_PLAYERS);
     }
 
-    public <T> AutoCloseable register(Class<T> type, ArgumentTypeAdapter<T> adapter) {
+    public <T> RegistrationHandle register(Class<T> type, ArgumentTypeAdapter<T> adapter) {
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(adapter, "adapter");
         ArgumentTypeAdapter<T> bound = adapter.withMessages(messages);
@@ -125,7 +145,7 @@ public final class ArgumentRegistry {
         return register(type, ArgumentTypeAdapter.word(type, raw -> Optional.ofNullable(parser.apply(raw)), suggester, null));
     }
 
-    public AutoCloseable registerSuggester(String key, SuggestionSource source) {
+    public RegistrationHandle registerSuggester(String key, SuggestionSource source) {
         String norm = key.trim().toLowerCase(Locale.ROOT);
         Objects.requireNonNull(source, "source");
         namedSuggesters.put(norm, source);
@@ -170,6 +190,9 @@ public final class ArgumentRegistry {
             float max = (argMeta != null && Double.isFinite(argMeta.max())) ? (float) argMeta.max() : Float.MAX_VALUE;
             return ArgumentTypeAdapter.nativeType(FloatArgumentType.floatArg(min, max), FloatArgumentType::getFloat, null);
         }
+        if (type == NamespacedKey.class) {
+            return adapters.computeIfAbsent(type, ignored -> createKeyAdapter());
+        }
         if (type == Player.class) {
             ArgumentTypeAdapter<?> custom = adapters.get(Player.class);
             if (custom != null) {
@@ -185,9 +208,44 @@ public final class ArgumentRegistry {
             return direct;
         }
         if (type.isEnum()) {
-            return adapters.computeIfAbsent(type, k -> createEnumAdapter(k).withMessages(messages));
+            return ENUM_ADAPTERS.get(type).withMessages(messages);
         }
         throw new IllegalArgumentException("No ArgumentTypeAdapter registered for type: " + type.getName());
+    }
+
+    private ArgumentTypeAdapter<NamespacedKey> createKeyAdapter() {
+        try {
+            return ArgumentTypeAdapter.nativeType(ArgumentTypes.namespacedKey(),
+                    (ctx, name) -> ctx.getArgument(name, NamespacedKey.class), null);
+        } catch (IllegalStateException | NoSuchElementException | LinkageError ignored) {
+            var keyType = new io.papermc.paper.command.brigadier.argument.CustomArgumentType<String, String>() {
+                @Override
+                public String parse(com.mojang.brigadier.StringReader reader) {
+                    int start = reader.getCursor();
+                    while (reader.canRead() && !Character.isWhitespace(reader.peek())) {
+                        reader.skip();
+                    }
+                    return reader.getString().substring(start, reader.getCursor());
+                }
+
+                @Override
+                public com.mojang.brigadier.arguments.ArgumentType<String> getNativeType() {
+                    return StringArgumentType.word();
+                }
+            };
+            return ArgumentTypeAdapter.nativeType(keyType, (ctx, name) -> {
+                String raw = StringArgumentType.getString(ctx, name);
+                NamespacedKey key = NamespacedKey.fromString(raw);
+                if (key == null) {
+                    CommandMessages catalog = messages.get();
+                    var error = catalog.render(catalog.resolveLocale(ctx.getSource().getSender()),
+                            CommandMessages.KEY_INVALID_ARG, com.aether.text.TagArgs.of("arg", name, "value", raw));
+                    throw new com.mojang.brigadier.exceptions.SimpleCommandExceptionType(
+                            Suggest.toBrigadierMessage(error)).create();
+                }
+                return key;
+            }, null);
+        }
     }
 
     private static ArgumentTypeAdapter<Player> createPlayerAdapter() {
@@ -206,8 +264,7 @@ public final class ArgumentRegistry {
             return ArgumentTypeAdapter.word(
                     Player.class,
                     raw -> Bukkit.getServer() != null ? Optional.ofNullable(Bukkit.getPlayerExact(raw)) : Optional.empty(),
-                    SuggestionSource.strings(ctx -> Bukkit.getServer() != null
-                            ? Bukkit.getOnlinePlayers().stream().map(Player::getName).toList() : List.of()),
+                    ONLINE_PLAYERS,
                     null
             );
         }
@@ -231,8 +288,7 @@ public final class ArgumentRegistry {
                         Player p = Bukkit.getServer() != null ? Bukkit.getPlayerExact(raw) : null;
                         return p != null ? List.of(p) : List.of();
                     },
-                    SuggestionSource.strings(ctx -> Bukkit.getServer() != null
-                            ? Bukkit.getOnlinePlayers().stream().map(Player::getName).toList() : List.of())
+                    ONLINE_PLAYERS
             );
         }
     }
@@ -255,7 +311,7 @@ public final class ArgumentRegistry {
                     }
                     return Optional.empty();
                 },
-                (ctx, rem) -> java.util.concurrent.CompletableFuture.completedFuture(items),
+                SuggestionSource.fixed(items),
                 null
         );
     }
@@ -296,17 +352,21 @@ public final class ArgumentRegistry {
         return Optional.empty();
     }
 
-    private static List<String> listBiomeKeys() {
-        List<String> keys = new ArrayList<>();
-        try {
-            var reg = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);
-            if (reg != null) {
-                for (Biome b : reg) {
-                    keys.add(b.key().value());
-                }
-            }
-        } catch (Throwable ignored) {
+    private List<Suggest.Item> biomeItems() {
+        var cached = biomeSuggestions;
+        if (cached != null) {
+            return cached;
         }
-        return keys;
+        try {
+            var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);
+            var items = new ArrayList<Suggest.Item>();
+            for (Biome biome : registry) {
+                items.add(Suggest.item(biome.key().asString()));
+            }
+            biomeSuggestions = List.copyOf(items);
+            return biomeSuggestions;
+        } catch (IllegalStateException | NoSuchElementException | LinkageError ignored) {
+            return List.of();
+        }
     }
 }
