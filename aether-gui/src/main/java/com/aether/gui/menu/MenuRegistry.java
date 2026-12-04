@@ -58,6 +58,7 @@ public final class MenuRegistry {
     private volatile @Nullable MessageBundle messages;
     private volatile Function<Player, Locale> localeResolver = Player::locale;
     private volatile MenuParser.MenuDefaults menuDefaults = MenuParser.MenuDefaults.DEFAULT;
+    private volatile @Nullable BiPredicate<Player, String> soundPresetPlayer;
 
     public MenuRegistry() {
     }
@@ -113,6 +114,19 @@ public final class MenuRegistry {
         return menuDefaults;
     }
 
+    public MenuRegistry setSoundPresetPlayer(@Nullable BiPredicate<Player, String> soundPresetPlayer) {
+        this.soundPresetPlayer = soundPresetPlayer;
+        return this;
+    }
+
+    public boolean playSoundPreset(@Nullable Player player, @Nullable String presetKey) {
+        BiPredicate<Player, String> handler = this.soundPresetPlayer;
+        if (handler == null || player == null || presetKey == null || presetKey.isBlank()) {
+            return false;
+        }
+        return handler.test(player, presetKey.trim());
+    }
+
     public MenuRegistry registerActionPrefix(
             String prefix,
             BiFunction<String, MenuRegistry, MenuAction> compiler
@@ -156,34 +170,6 @@ public final class MenuRegistry {
                 if (module != null) {
                     module.register(this);
                 }
-            }
-        }
-        return this;
-    }
-
-    public MenuRegistry registerActionAliases(
-            Collection<String> ids,
-            Consumer<ActionContext> handler,
-            ContextKey<?>... requiredKeys
-    ) {
-        Objects.requireNonNull(ids, "ids");
-        Objects.requireNonNull(handler, "handler");
-        return registerActionAliases(ids, ctx -> {
-            handler.accept(ctx);
-            return ActionResult.OK;
-        }, requiredKeys);
-    }
-
-    public MenuRegistry registerActionAliases(
-            Collection<String> ids,
-            Function<ActionContext, ActionResult> handler,
-            ContextKey<?>... requiredKeys
-    ) {
-        Objects.requireNonNull(ids, "ids");
-        Objects.requireNonNull(handler, "handler");
-        for (String id : ids) {
-            if (id != null && !id.isBlank()) {
-                registerAction(id, handler, requiredKeys);
             }
         }
         return this;

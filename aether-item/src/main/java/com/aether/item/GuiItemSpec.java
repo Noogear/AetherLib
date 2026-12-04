@@ -59,75 +59,20 @@ public record GuiItemSpec(
         bannerPatterns = bannerPatterns != null ? List.copyOf(bannerPatterns) : List.of();
     }
 
-    public GuiItemSpec(
-            @Nullable String material,
-            int amount,
-            @Nullable String name,
-            @Nullable List<String> lore,
-            boolean glow,
-            boolean hideTooltip,
-            @Nullable String itemModel,
-            @Nullable Integer customModelData,
-            @Nullable String head,
-            @Nullable String color,
-            @Nullable List<String> itemFlags,
-            @Nullable String clickSound,
-            @Nullable Map<String, Integer> enchantments,
-            @Nullable String trimMaterial,
-            @Nullable String trimPattern,
-            @Nullable Boolean glintOverride,
-            @Nullable String tooltipStyle,
-            @Nullable String rarity,
-            boolean unbreakable,
-            @Nullable Integer maxStackSize,
-            @Nullable Integer damage,
-            @Nullable String potionType,
-            @Nullable List<Float> customModelFloats,
-            @Nullable List<Boolean> customModelFlags,
-            @Nullable List<String> customModelStrings,
-            @Nullable List<String> customModelColors
-    ) {
-        this(
-                material, amount, name, lore, glow, hideTooltip,
-                itemModel, customModelData, head, color, itemFlags, clickSound,
-                enchantments, trimMaterial, trimPattern,
-                glintOverride, tooltipStyle, rarity, unbreakable, maxStackSize, damage, potionType,
-                customModelFloats, customModelFlags, customModelStrings, customModelColors, List.of()
-        );
-    }
-
-    public GuiItemSpec(
-            @Nullable String material,
-            int amount,
-            @Nullable String name,
-            @Nullable List<String> lore,
-            boolean glow,
-            boolean hideTooltip,
-            @Nullable String itemModel,
-            @Nullable Integer customModelData,
-            @Nullable String head,
-            @Nullable String color,
-            @Nullable List<String> itemFlags,
-            @Nullable String clickSound,
-            @Nullable Map<String, Integer> enchantments,
-            @Nullable String trimMaterial,
-            @Nullable String trimPattern
-    ) {
-        this(
-                material, amount, name, lore, glow, hideTooltip,
-                itemModel, customModelData, head, color, itemFlags, clickSound,
-                enchantments, trimMaterial, trimPattern,
-                null, null, null, false, null, null, null,
-                List.of(), List.of(), List.of(), List.of()
-        );
-    }
-
     public static GuiItemSpec simple(String material) {
-        return new GuiItemSpec(material, 1, null, List.of(), false, false, null, null, null, null, List.of(), null, Map.of(), null, null);
+        return new GuiItemSpec(
+                material, 1, null, List.of(), false, false, null, null, null, null, List.of(), null,
+                Map.of(), null, null, null, null, null, false, null, null, null,
+                List.of(), List.of(), List.of(), List.of(), List.of()
+        );
     }
 
     public static GuiItemSpec filler(String material) {
-        return new GuiItemSpec(material, 1, " ", List.of(), false, true, null, null, null, null, List.of(), null, Map.of(), null, null);
+        return new GuiItemSpec(
+                material, 1, " ", List.of(), false, true, null, null, null, null, List.of(), null,
+                Map.of(), null, null, null, null, null, false, null, null, null,
+                List.of(), List.of(), List.of(), List.of(), List.of()
+        );
     }
 
     public boolean hasFullCustomModelData() {
@@ -164,6 +109,10 @@ public record GuiItemSpec(
     }
 
     public static GuiItemSpec named(String material, @Nullable String name, List<String> lore, boolean glow) {
-        return new GuiItemSpec(material, 1, name, lore, glow, false, null, null, null, null, List.of(), null, Map.of(), null, null);
+        return new GuiItemSpec(
+                material, 1, name, lore, glow, false, null, null, null, null, List.of(), null,
+                Map.of(), null, null, null, null, null, false, null, null, null,
+                List.of(), List.of(), List.of(), List.of(), List.of()
+        );
     }
 }

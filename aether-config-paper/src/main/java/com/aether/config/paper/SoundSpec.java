@@ -84,7 +84,6 @@ public record SoundSpec(
      *   <li>{@code none} / {@code off} / {@code silent} -> {@link #NONE}</li>
      *   <li>{@code key;volume;pitch;source} (semicolon-delimited; trailing fields optional)</li>
      *   <li>{@code key:volume:pitch} or {@code key:volume:pitch:source}</li>
-     *   <li>{@code ENTITY_EXPERIENCE_ORB_PICKUP} (legacy enum underscore syntax normalized to dots)</li>
      * </ul>
      */
     public static SoundSpec parse(@Nullable String raw) {
@@ -182,11 +181,7 @@ public record SoundSpec(
     }
 
     private static String normalizeSoundKey(String raw) {
-        String normalized = raw.trim().toLowerCase(Locale.ROOT);
-        if (!normalized.contains(":") && !normalized.contains(".")) {
-            normalized = normalized.replace('_', '.');
-        }
-        return normalized;
+        return raw.trim().toLowerCase(Locale.ROOT);
     }
 
     private static @Nullable Float tryFloat(String token) {

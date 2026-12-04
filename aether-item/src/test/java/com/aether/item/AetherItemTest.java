@@ -34,9 +34,9 @@ class AetherItemTest {
         assertEquals(0.7f, semi.volume(), 0.001f);
         assertEquals(1.3f, semi.pitch(), 0.001f);
 
-        Sound legacyEnum = GuiItems.parseSound("UI_BUTTON_CLICK:0.5:1.2");
-        assertNotNull(legacyEnum);
-        assertEquals("minecraft:ui.button.click", legacyEnum.name().asString());
+        Sound unnamespaced = GuiItems.parseSound("ui.button.click:0.5:1.2");
+        assertNotNull(unnamespaced);
+        assertEquals("minecraft:ui.button.click", unnamespaced.name().asString());
     }
 
     @Test
@@ -104,7 +104,9 @@ class AetherItemTest {
         assertFalse(GuiItems.isDisplayStatic(GuiItemSpec.simple("{status_material}")));
         assertFalse(GuiItems.isDisplayStatic(new GuiItemSpec(
                 "PLAYER_HEAD", 1, "<aqua>Head", List.of(), false, false, null, null,
-                "{player_head}", null, List.of(), null, Map.of(), null, null
+                "{player_head}", null, List.of(), null, Map.of(), null, null,
+                null, null, null, false, null, null, null,
+                List.of(), List.of(), List.of(), List.of(), List.of()
         )));
         assertFalse(GuiItems.isDisplayStatic(GuiItemSpec.named("STONE", "<aqua>{name}", List.of(), false)));
     }
@@ -113,7 +115,9 @@ class AetherItemTest {
     void compiledItemTemplateMarksDynamicMaterialNonStatic() {
         CompiledItemTemplate tpl = CompiledItemTemplate.compile(
                 new GuiItemSpec("{mat}", 1, "<green>OK", List.of("<gray>Static"), false, false,
-                        null, null, null, null, List.of(), null, Map.of("sharpness", 5), "gold", "coast"),
+                        null, null, null, null, List.of(), null, Map.of("sharpness", 5), "gold", "coast",
+                        null, null, null, false, null, null, null,
+                        List.of(), List.of(), List.of(), List.of(), List.of()),
                 Material.STONE
         );
         assertFalse(tpl.isFullyStatic());

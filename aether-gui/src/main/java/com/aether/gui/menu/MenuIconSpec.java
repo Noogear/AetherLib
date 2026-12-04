@@ -32,21 +32,6 @@ public record MenuIconSpec(
         @Nullable String slotType,
         @Nullable String inventoryId
 ) {
-    public MenuIconSpec(
-            char symbol,
-            @Nullable String condition,
-            @Nullable GuiItemSpec display,
-            int updateTicks,
-            boolean refreshOnClick,
-            long throttleMs,
-            List<MenuIconSpec> subIcons,
-            Map<String, List<String>> actions,
-            @Nullable String permission
-    ) {
-        this(symbol, condition, display, updateTicks, refreshOnClick, throttleMs, subIcons, actions, permission,
-                null, null, false, null, null);
-    }
-
     public MenuIconSpec {
         updateTicks = Math.max(0, updateTicks);
         throttleMs = Math.max(-1L, throttleMs);

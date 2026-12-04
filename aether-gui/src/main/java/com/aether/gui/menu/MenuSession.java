@@ -28,7 +28,7 @@ import java.util.function.Consumer;
  * Per-window or per-entry declarative session payload supporting:
  * <ul>
  *   <li>Parent-child inheritance (entry sessions inherit window context; child windows can inherit parent context)</li>
- *   <li>Strongly-typed {@link ContextKey} attributes alongside legacy string attributes</li>
+ *   <li>Strongly-typed {@link ContextKey} attributes</li>
  *   <li>Static and live-evaluated template variables (for {@link MenuCondition} and MiniMessage placeholders)</li>
  *   <li>Session-scoped reactive {@link Signal}s, {@link KeyedSignal}s, {@link VirtualInventory} slots,
  *       window customizers, and live {@link Page} bindings</li>
@@ -240,11 +240,7 @@ public final class MenuSession {
         if (p != null) {
             return p;
         }
-        if (parent != null) {
-            return parent.page(sourceId);
-        }
-        Object legacy = attribute("page");
-        return legacy instanceof Page<?> lp ? lp : null;
+        return parent != null ? parent.page(sourceId) : null;
     }
 
     Map<String, Page<?>> boundPages() {

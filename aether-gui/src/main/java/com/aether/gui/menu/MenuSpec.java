@@ -85,23 +85,6 @@ public record MenuSpec(
         type = type != null ? type : MenuType.CHEST;
     }
 
-    public MenuSpec(
-            String id,
-            List<String> titles,
-            int titleUpdateTicks,
-            long minClickDelayMs,
-            boolean backOnClose,
-            boolean sharedPane,
-            List<String> openActions,
-            List<String> closeActions,
-            List<String> layout,
-            Map<Character, MenuIconSpec> icons,
-            Map<String, Object> extra
-    ) {
-        this(id, titles, titleUpdateTicks, minClickDelayMs, backOnClose, sharedPane,
-                openActions, closeActions, layout, icons, extra, MenuType.CHEST);
-    }
-
     public String primaryTitle() {
         return titles.getFirst();
     }
@@ -203,7 +186,8 @@ public record MenuSpec(
     ) {
         MenuIconSpec fillerIcon = new MenuIconSpec(
                 '#', null, GuiItemSpec.filler(defaultFiller.name()),
-                0, false, -1L, List.of(), Map.of(), null
+                0, false, -1L, List.of(), Map.of(), null,
+                null, null, false, null, null
         );
         return new MenuSpec(
                 id,
@@ -216,7 +200,8 @@ public record MenuSpec(
                 List.of(),
                 defaultRows,
                 Map.of('#', fillerIcon),
-                Map.of()
+                Map.of(),
+                MenuType.CHEST
         );
     }
 

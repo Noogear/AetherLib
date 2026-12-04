@@ -90,7 +90,7 @@ class ProtectionServiceTest {
         Plugin host = pluginProxy("HostPlugin", true);
         Plugin wg = pluginProxy("WorldGuard", true);
         ProtectionService service = newService(host, new AtomicLong(1_000L));
-        service.configure(new ProtectionConfig(false, ProbeMode.INTERACT, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0));
+        service.configure(new ProtectionConfig(false, ProbeMode.INTERACT, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
 
         register(PlayerInteractEvent.getHandlerList(), registeredInteract, wg, EventPriority.NORMAL, false, event -> {
             PlayerInteractEvent pie = (PlayerInteractEvent) event;
@@ -126,7 +126,9 @@ class ProtectionServiceTest {
             List.of(),
             List.of("@QuickShop"),
             true,
-            0
+            0,
+            true,
+            List.of()
         ));
 
         AtomicInteger calls = new AtomicInteger();
@@ -159,7 +161,7 @@ class ProtectionServiceTest {
     void triStateProviderAllowShortCircuitsProbeAndDenyWinsOverAllow() {
         Plugin claim = pluginProxy("Residence", true);
         ProtectionService service = newService(null, new AtomicLong(1_000L));
-        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0));
+        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
 
         AtomicInteger probeCalls = new AtomicInteger();
         register(BlockBreakEvent.getHandlerList(), registeredBreak, claim, EventPriority.NORMAL, false, e -> {
@@ -210,7 +212,7 @@ class ProtectionServiceTest {
     void lifecycleEventFiresBeginAndEndWhenListenerPresent() {
         Plugin observer = pluginProxy("AntiCheat", true);
         ProtectionService service = newService(null, new AtomicLong(1_000L));
-        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0));
+        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
 
         List<ProtectionProbeCheckEvent.Phase> phases = new ArrayList<>();
         register(ProtectionProbeCheckEvent.getHandlerList(), registeredLifecycle, observer, EventPriority.NORMAL, false, e -> {
@@ -231,7 +233,7 @@ class ProtectionServiceTest {
         AtomicLong clock = new AtomicLong(10_000L);
         Plugin claim = pluginProxy("Lands", true);
         ProtectionService service = newService(null, clock);
-        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 10));
+        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 10, true, List.of()));
 
         AtomicInteger calls = new AtomicInteger();
         register(BlockBreakEvent.getHandlerList(), registeredBreak, claim, EventPriority.NORMAL, false, e -> calls.incrementAndGet());
@@ -277,7 +279,7 @@ class ProtectionServiceTest {
         );
 
         ProtectionService service = new ProtectionService(null, logger, null, loc -> true, System::currentTimeMillis);
-        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0));
+        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
 
         register(BlockBreakEvent.getHandlerList(), registeredBreak, buggy, EventPriority.NORMAL, false, e -> {
             throw new IllegalStateException("boom");

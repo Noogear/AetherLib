@@ -97,7 +97,7 @@ public interface MenuAction {
         String payload = trimmed.substring(colon + 1).trim();
 
         return switch (prefix) {
-            case "sound" -> compileSoundAction(payload);
+            case "sound" -> compileSoundAction(payload, registry);
             case "tell" -> compileTellAction(payload);
             case "actionbar" -> compileActionBarAction(payload);
             case "title" -> compileTitleAction(payload);
@@ -440,7 +440,6 @@ public interface MenuAction {
         if (tokens.isEmpty()) return NOOP;
         String dir = tokens.getFirst().toLowerCase(Locale.ROOT);
         String sourceId = tokens.size() > 1 ? tokens.get(1).toLowerCase(Locale.ROOT) : null;
-        String legacyHandlerKey = "page:" + dir;
         int delta = switch (dir) {
             case "prev", "previous", "back" -> -1;
             case "next", "forward" -> 1;
@@ -449,9 +448,6 @@ public interface MenuAction {
         return new ResultAwareAction() {
             @Override
             public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
-                if (sourceId == null && reg.findActionEntryNormalized(legacyHandlerKey) != null) {
-                    return reg.invokeActionNormalized(legacyHandlerKey, List.of(), click, player, session);
-                }
                 Page<?> page = session.page(sourceId);
                 if (page == null || delta == 0) {
                     return ActionResult.SKIPPED;
@@ -485,12 +481,30 @@ public interface MenuAction {
         }
     }
 
-    private static MenuAction compileSoundAction(String payload) {
-        Sound compiled = GuiItems.parseSound(payload);
-        if (compiled == null) return NOOP;
+    private static MenuAction compileSoundAction(String payload, @Nullable MenuRegistry registry) {
+        if (payload == null || payload.isBlank()) {
+            return NOOP;
+        }
+        String trimmed = payload.trim();
+        if (trimmed.regionMatches(true, 0, "preset:", 0, 7)) {
+            String presetKey = trimmed.substring(7).trim();
+            if (presetKey.isEmpty()) {
+                return NOOP;
+            }
+            return new PlayerAwareAction() {
+                @Override
+                public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry reg) {
+                    reg.playSoundPreset(player, presetKey);
+                }
+            };
+        }
+        Sound compiled = GuiItems.parseSound(trimmed);
+        if (compiled == null) {
+            return NOOP;
+        }
         return new PlayerAwareAction() {
             @Override
-            public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
+            public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry reg) {
                 player.playSound(compiled);
             }
         };

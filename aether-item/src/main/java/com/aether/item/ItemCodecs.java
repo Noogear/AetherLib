@@ -29,7 +29,9 @@ public final class ItemCodecs {
                         String head = blankToNull(raw.trim().substring("head:".length()));
                         return new GuiItemSpec(
                                 "PLAYER_HEAD", 1, null, List.of(), false, false,
-                                null, null, head, null, List.of(), null, Map.of(), null, null
+                                null, null, head, null, List.of(), null,
+                                Map.of(), null, null, null, null, null, false, null, null, null,
+                                List.of(), List.of(), List.of(), List.of(), List.of()
                         );
                     }
                     return GuiItemSpec.simple(raw != null && !raw.isBlank() ? raw.trim() : "STONE");

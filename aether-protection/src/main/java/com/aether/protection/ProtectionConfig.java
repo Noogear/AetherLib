@@ -39,18 +39,6 @@ public record ProtectionConfig(
         if (cacheSeconds < 0) cacheSeconds = 0;
     }
 
-    public ProtectionConfig(
-        boolean disabled,
-        ProbeMode probeMode,
-        ProbePolicy probePolicy,
-        List<String> ignoredWorlds,
-        List<String> ignoredListeners,
-        boolean reportCulprit,
-        int cacheSeconds
-    ) {
-        this(disabled, probeMode, probePolicy, ignoredWorlds, ignoredListeners, reportCulprit, cacheSeconds, reportCulprit, List.of());
-    }
-
     public boolean enabled() {
         return !disabled;
     }

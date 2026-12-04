@@ -28,19 +28,15 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class DeclarativeMenuHostTest {
 
     @Test
-    void installsMenuModulesAliasesAndValidationStubs() {
+    void installsMenuModulesAndValidationStubs() {
         MenuRegistry registry = new MenuRegistry();
         MenuModule dataModule = r -> r.registerDataSource("demo:items",
                 MenuDataSource.ofList((p, s) -> List.of(), (p, s, i) -> null));
-        MenuModule actionModule = r -> r.registerActionAliases(
-                List.of("demo:toggle", "toggle_demo"),
-                ctx -> ActionResult.OK
-        );
+        MenuModule actionModule = r -> r.registerAction("demo:toggle", ctx -> ActionResult.OK);
 
         registry.install(dataModule, actionModule);
         assertTrue(registry.hasDataSource("demo:items"));
         assertTrue(registry.hasAction("demo:toggle"));
-        assertTrue(registry.hasAction("toggle_demo"));
 
         MenuRegistry stubRegistry = new MenuRegistry();
         stubRegistry.registerValidationStubs(List.of("stub:src"), List.of("stub:act"));
@@ -107,5 +103,14 @@ class DeclarativeMenuHostTest {
         MenuIconSpec.IconParts fallback = MenuIconSpec.splitIconSpec("   ", "GRASS_BLOCK");
         assertEquals("GRASS_BLOCK", fallback.material());
         assertEquals("", fallback.head());
+    }
+
+    @Test
+    void compilesSoundPresetActionsSafely() {
+        MenuRegistry registry = new MenuRegistry();
+        registry.setSoundPresetPlayer((p, key) -> "ui-click".equals(key));
+        assertNotNull(com.aether.gui.menu.MenuAction.compile("sound: preset:ui-click", registry));
+        assertNotNull(com.aether.gui.menu.MenuAction.compile("sound: minecraft:ui.button.click", registry));
+        assertFalse(registry.playSoundPreset(null, "ui-click"));
     }
 }

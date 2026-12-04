@@ -409,10 +409,15 @@ public final class PaginatedMenuBuilder {
                         }
                         String curStr = String.valueOf(cur);
                         String totalStr = String.valueOf(total);
+                        Component fallbackPrev = navFallbackLabel(
+                                registry, player, "gui.prev-page",
+                                GuiItems.plain("<< " + curStr + "/" + totalStr, cur > 1 ? NamedTextColor.YELLOW : NamedTextColor.DARK_GRAY),
+                                curStr, totalStr
+                        );
                         return GuiItems.fromSpec(
                                 prevCfg,
                                 cur > 1 ? Material.ARROW : Material.GRAY_DYE,
-                                GuiItems.plain("<< " + curStr + "/" + totalStr, cur > 1 ? NamedTextColor.YELLOW : NamedTextColor.DARK_GRAY),
+                                fallbackPrev,
                                 List.of(),
                                 false,
                                 player,
@@ -444,10 +449,15 @@ public final class PaginatedMenuBuilder {
                         }
                         String curStr = String.valueOf(cur);
                         String totalStr = String.valueOf(total);
+                        Component fallbackNext = navFallbackLabel(
+                                registry, player, "gui.next-page",
+                                GuiItems.plain(curStr + "/" + totalStr + " >>", cur < total ? NamedTextColor.YELLOW : NamedTextColor.DARK_GRAY),
+                                curStr, totalStr
+                        );
                         return GuiItems.fromSpec(
                                 nextCfg,
                                 cur < total ? Material.ARROW : Material.GRAY_DYE,
-                                GuiItems.plain(curStr + "/" + totalStr + " >>", cur < total ? NamedTextColor.YELLOW : NamedTextColor.DARK_GRAY),
+                                fallbackNext,
                                 List.of(),
                                 false,
                                 player,
@@ -597,6 +607,30 @@ public final class PaginatedMenuBuilder {
             } else {
                 windowBuilder.open(player);
             }
+        }
+
+        private static Component navFallbackLabel(
+                @Nullable MenuRegistry registry,
+                Player player,
+                String langKey,
+                Component defaultLabel,
+                String curStr,
+                String totalStr
+        ) {
+            if (registry != null && registry.messages() != null) {
+                Locale loc = registry.resolveLocale(player);
+                if (registry.messages().hasKey(loc, langKey)) {
+                    return registry.messages().render(
+                            loc,
+                            langKey,
+                            Placeholder.unparsed("current", curStr),
+                            Placeholder.unparsed("total", totalStr),
+                            Placeholder.unparsed("page", curStr),
+                            Placeholder.unparsed("total_pages", totalStr)
+                    );
+                }
+            }
+            return defaultLabel;
         }
 
         @SuppressWarnings("unchecked")

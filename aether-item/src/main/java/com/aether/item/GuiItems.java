@@ -259,12 +259,16 @@ public final class GuiItems {
         }
         if (spec.startsWith("head:") || spec.startsWith("base64:") || spec.startsWith("player:")) {
             GuiItemSpec itemSpec = new GuiItemSpec(
-                    "PLAYER_HEAD", 1, null, List.of(), glowing, false, null, null, spec, null, List.of(), null, Map.of(), null, null
+                    "PLAYER_HEAD", 1, null, List.of(), glowing, false, null, null, spec, null, List.of(), null,
+                    Map.of(), null, null, null, null, null, false, null, null, null,
+                    List.of(), List.of(), List.of(), List.of(), List.of()
             );
             return fromSpec(itemSpec, Material.PLAYER_HEAD, name, lore, glowing, null);
         }
         GuiItemSpec itemSpec = new GuiItemSpec(
-                spec, 1, null, List.of(), glowing, false, null, null, null, null, List.of(), null, Map.of(), null, null
+                spec, 1, null, List.of(), glowing, false, null, null, null, null, List.of(), null,
+                Map.of(), null, null, null, null, null, false, null, null, null,
+                List.of(), List.of(), List.of(), List.of(), List.of()
         );
         return fromSpec(itemSpec, fallback, name, lore, glowing, null);
     }
@@ -287,7 +291,9 @@ public final class GuiItems {
             GuiItemSpec effective = spec == null
                     ? new GuiItemSpec(
                             isHead ? "PLAYER_HEAD" : trimmed, 1, null, List.of(), fallbackGlow, false,
-                            null, null, isHead ? trimmed : null, null, List.of(), null, Map.of(), null, null)
+                            null, null, isHead ? trimmed : null, null, List.of(), null,
+                            Map.of(), null, null, null, null, null, false, null, null, null,
+                            List.of(), List.of(), List.of(), List.of(), List.of())
                     : spec.withFallbackIcon(isHead ? "PLAYER_HEAD" : trimmed, isHead ? trimmed : null, fallbackGlow);
             return fromSpec(effective, isHead ? Material.PLAYER_HEAD : fallbackMaterial,
                     fallbackName, fallbackLore, fallbackGlow, skullOwner, resolvers);
@@ -614,9 +620,6 @@ public final class GuiItems {
                 return null;
             }
             String normalized = keyStr.trim().toLowerCase(Locale.ROOT);
-            if (!normalized.contains(":") && !normalized.contains(".")) {
-                normalized = normalized.replace('_', '.');
-            }
             Key key = normalized.contains(":") ? Key.key(normalized) : Key.key("minecraft", normalized);
             return Sound.sound(key, source, volume, pitch);
         } catch (Throwable ignored) {
