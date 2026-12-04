@@ -9,10 +9,12 @@ import java.sql.Statement;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 
 /**
- * Generic versioned DDL migrator storing schema version in {@code <prefix>schema_version}
- * and applying ordered {@link SchemaMigration} steps inside transactions.
+ * Generic versioned DDL migrator storing schema versions in {@code <prefix>schema_version} (legacy
+ * single-namespace) or {@code <prefix>schema_versions} (multi-namespace for core + independent addons),
+ * applying ordered {@link SchemaMigration} steps inside transactions.
  */
 public final class SchemaMigrator {
 
@@ -21,6 +23,111 @@ public final class SchemaMigrator {
 
     public static int migrate(AetherDatabase database, List<SchemaMigration> migrations) throws SQLException {
         return database.withTransaction(conn -> migrate(conn, database.dialect(), database.tablePrefix(), migrations));
+    }
+
+    /**
+     * Runs ordered migrations isolated under {@code namespace} (e.g. {@code "core"}, {@code "as_warps"},
+     * {@code "as_level"}) so core and independent addons can share one {@link AetherDatabase} pool while
+     * evolving their own schemas independently.
+     */
+    public static int migrate(
+            AetherDatabase database,
+            String namespace,
+            List<SchemaMigration> migrations
+    ) throws SQLException {
+        return database.withTransaction(conn ->
+                migrate(conn, database.dialect(), database.tablePrefix(), namespace, migrations));
+    }
+
+    public static int migrate(
+            Connection conn,
+            SqlDialect dialect,
+            String tablePrefix,
+            String namespace,
+            List<SchemaMigration> migrations
+    ) throws SQLException {
+        String ns = sanitizeNamespace(namespace);
+        String verTable = tablePrefix + "schema_versions";
+        ensureNamespacedVersionTable(conn, dialect, verTable);
+
+        int current = readNamespacedVersion(conn, verTable, ns);
+        List<SchemaMigration> sorted = migrations.stream()
+                .sorted(Comparator.comparingInt(SchemaMigration::version))
+                .toList();
+
+        for (SchemaMigration step : sorted) {
+            if (step.version() > current) {
+                step.apply(conn, dialect, tablePrefix);
+                upsertNamespacedVersion(conn, dialect, verTable, ns, step.version());
+                current = step.version();
+            }
+        }
+        return current;
+    }
+
+    public static int currentVersion(
+            Connection conn,
+            SqlDialect dialect,
+            String tablePrefix,
+            String namespace
+    ) throws SQLException {
+        String ns = sanitizeNamespace(namespace);
+        String verTable = tablePrefix + "schema_versions";
+        ensureNamespacedVersionTable(conn, dialect, verTable);
+        return readNamespacedVersion(conn, verTable, ns);
+    }
+
+    private static void ensureNamespacedVersionTable(
+            Connection conn,
+            SqlDialect dialect,
+            String verTable
+    ) throws SQLException {
+        try (Statement st = conn.createStatement()) {
+            st.execute("CREATE TABLE IF NOT EXISTS " + verTable + " ("
+                    + "namespace VARCHAR(64) PRIMARY KEY, "
+                    + "version INT NOT NULL, "
+                    + "updated_at " + dialect.bigIntType() + " NOT NULL"
+                    + ")");
+        }
+    }
+
+    private static int readNamespacedVersion(Connection conn, String verTable, String ns) throws SQLException {
+        try (PreparedStatement ps = conn.prepareStatement("SELECT version FROM " + verTable + " WHERE namespace = ?")) {
+            ps.setString(1, ns);
+            try (ResultSet rs = ps.executeQuery()) {
+                return rs.next() ? rs.getInt(1) : 0;
+            }
+        }
+    }
+
+    private static void upsertNamespacedVersion(
+            Connection conn,
+            SqlDialect dialect,
+            String verTable,
+            String ns,
+            int version
+    ) throws SQLException {
+        String sql = dialect.upsertSql(
+                verTable,
+                List.of("namespace", "version", "updated_at"),
+                List.of("namespace"),
+                List.of("version", "updated_at")
+        );
+        try (PreparedStatement ps = conn.prepareStatement(sql)) {
+            ps.setString(1, ns);
+            ps.setInt(2, version);
+            ps.setLong(3, System.currentTimeMillis());
+            ps.executeUpdate();
+        }
+    }
+
+    public static String sanitizeNamespace(String namespace) {
+        Objects.requireNonNull(namespace, "namespace");
+        String norm = namespace.trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9_\\-:]", "_");
+        if (norm.isEmpty()) {
+            throw new IllegalArgumentException("Schema migration namespace must not be blank");
+        }
+        return norm.length() > 64 ? norm.substring(0, 64) : norm;
     }
 
     public static int migrate(

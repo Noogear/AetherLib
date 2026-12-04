@@ -159,4 +159,25 @@ class AetherItemTest {
         assertEquals(List.of("RED:CREEPER", "BLUE:STRIPE_TOP"), overridden.bannerPatterns());
         assertEquals(Boolean.FALSE, overridden.glintOverride());
     }
+
+    @Test
+    void customBlockRegistryRecognizesCraftEngineAndOtherPrefixesAndExternalPlaceholderHook() {
+        assertTrue(CustomBlockRegistry.hasPrefix("ce:my:ore"));
+        assertTrue(CustomBlockRegistry.hasPrefix("craftengine:my:ore"));
+        assertTrue(CustomBlockRegistry.hasPrefix("ia:ns:block"));
+        assertTrue(CustomBlockRegistry.hasPrefix("nexo:ruby_ore"));
+        assertTrue(CustomBlockRegistry.hasPrefix("oraxen:ruby_ore"));
+        assertFalse(CustomBlockRegistry.hasPrefix("DIAMOND_ORE"));
+
+        try {
+            GuiItems.setExternalPlaceholderBackend((player, id, params) ->
+                    "test".equals(id) && "val".equals(params) ? "42" : null);
+            assertEquals("Value: 42", GuiItems.applyExternalPlaceholders(null, "Value: %test_val%"));
+            assertEquals("No tokens", GuiItems.applyExternalPlaceholders(null, "No tokens"));
+            assertTrue(GuiItems.containsDynamicToken("Cost: <papi:test_val>"));
+            assertTrue(GuiItems.containsDynamicToken("Rel: <rel_papi:aethersky_role>"));
+        } finally {
+            GuiItems.setExternalPlaceholderBackend(null);
+        }
+    }
 }

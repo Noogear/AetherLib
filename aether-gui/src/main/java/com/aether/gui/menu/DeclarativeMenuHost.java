@@ -4,9 +4,9 @@ import com.aether.config.core.ConfigManager;
 import com.aether.config.core.ResourceProvider;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.paper.PaperDiagnostics;
-import com.aether.gui.dialog.ChatPromptManager;
-import com.aether.gui.dialog.DialogAdapter;
 import com.aether.gui.dialog.GuiPrompts;
+import com.aether.prompt.ChatPromptManager;
+import com.aether.prompt.DialogAdapter;
 import net.kyori.adventure.text.Component;
 import net.momirealms.sparrow.ui.SparrowUI;
 import net.momirealms.sparrow.ui.window.Window;
@@ -39,6 +39,15 @@ public final class DeclarativeMenuHost {
     private final @Nullable DialogAdapter dialogAdapter;
     private final @Nullable ChatPromptManager chatPrompts;
     private final boolean preferDialog;
+    private final java.util.Map<String, MountedSource> mountedSources = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private record MountedSource(
+            String sourceId,
+            MenuDirectoryLoader loader,
+            java.util.Set<String> loadedMenuIds,
+            @Nullable AutoCloseable messageNamespaceHandle
+    ) {
+    }
 
     private DeclarativeMenuHost(
             @Nullable Plugin plugin,
@@ -99,21 +108,90 @@ public final class DeclarativeMenuHost {
     }
 
     /**
-     * Reloads YAML menus from the configured {@link MenuDirectoryLoader}, logging any parse
-     * errors or menu validation warnings to the plugin logger.
+     * Mounts an additional addon/module menu directory (and optional namespaced {@link MessageBundle})
+     * onto this shared {@link DeclarativeMenuHost}, returning an {@link AutoCloseable} handle that
+     * cleanly unregisters only the menus and message namespace owned by this source.
      */
-    public MenuDirectoryLoader.@Nullable LoadReport reload() {
-        if (loader == null) {
-            return null;
+    public AutoCloseable mountMenuSource(
+            String sourceId,
+            Path addonMenusDir,
+            ConfigManager configManager,
+            @Nullable ResourceProvider resourceProvider,
+            Collection<String> defaultMenuResources,
+            @Nullable MessageBundle addonMessages
+    ) {
+        Objects.requireNonNull(sourceId, "sourceId");
+        Objects.requireNonNull(addonMenusDir, "addonMenusDir");
+        Objects.requireNonNull(configManager, "configManager");
+        String normId = sourceId.trim().toLowerCase(Locale.ROOT);
+        AutoCloseable msgHandle = null;
+        MessageBundle hostMessages = registry.messages();
+        if (hostMessages != null && addonMessages != null) {
+            msgHandle = hostMessages.mountNamespace(normId, addonMessages);
         }
-        MenuDirectoryLoader.LoadReport report = loader.loadAll();
+        MenuDirectoryLoader extraLoader = new MenuDirectoryLoader(
+                addonMenusDir,
+                configManager,
+                registry,
+                resourceProvider != null ? resourceProvider : name -> null,
+                defaultMenuResources
+        );
+        java.util.Set<String> ownedMenus = java.util.concurrent.ConcurrentHashMap.newKeySet();
+        MenuDirectoryLoader.LoadReport report = extraLoader.loadAll(false);
+        ownedMenus.addAll(report.menuIds());
         if (plugin != null) {
             for (String error : report.errors()) {
+                plugin.getComponentLogger().warn("Addon menu '{}' load error: {}", normId, error);
+            }
+        }
+        MountedSource mounted = new MountedSource(normId, extraLoader, ownedMenus, msgHandle);
+        mountedSources.put(normId, mounted);
+        return () -> {
+            if (mountedSources.remove(normId, mounted)) {
+                for (String menuId : mounted.loadedMenuIds()) {
+                    registry.unregisterMenu(menuId);
+                }
+                if (mounted.messageNamespaceHandle() != null) {
+                    try {
+                        mounted.messageNamespaceHandle().close();
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        };
+    }
+
+    /**
+     * Reloads YAML menus from the primary {@link MenuDirectoryLoader} and all mounted addon sources,
+     * logging any parse errors or menu validation warnings to the plugin logger.
+     */
+    public MenuDirectoryLoader.@Nullable LoadReport reload() {
+        if (loader == null && mountedSources.isEmpty()) {
+            return null;
+        }
+        List<String> allLoaded = new ArrayList<>();
+        List<String> allErrors = new ArrayList<>();
+        if (loader != null) {
+            MenuDirectoryLoader.LoadReport report = loader.loadAll(true);
+            allLoaded.addAll(report.menuIds());
+            allErrors.addAll(report.errors());
+        } else {
+            registry.clearMenus();
+        }
+        for (MountedSource src : mountedSources.values()) {
+            MenuDirectoryLoader.LoadReport extra = src.loader().loadAll(false);
+            src.loadedMenuIds().clear();
+            src.loadedMenuIds().addAll(extra.menuIds());
+            allLoaded.addAll(extra.menuIds());
+            allErrors.addAll(extra.errors());
+        }
+        if (plugin != null) {
+            for (String error : allErrors) {
                 plugin.getComponentLogger().warn("Menu load error: {}", error);
             }
         }
         logValidationWarnings();
-        return report;
+        return new MenuDirectoryLoader.LoadReport(allLoaded.size(), allLoaded, allErrors);
     }
 
     /**

@@ -1,9 +1,15 @@
 package com.aether.config.paper;
 
+import com.aether.action.Action;
+import com.aether.action.ConditionExpr;
+import com.aether.action.EvalContext;
 import com.aether.config.annotation.Default;
 import com.aether.config.core.ConfigHandle;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.yaml.YamlFormat;
+import com.aether.text.ParticleSpec;
+import com.aether.text.RichMessageSpec;
+import com.aether.text.SoundSpec;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.TextColor;
 import net.kyori.adventure.text.minimessage.MiniMessage;
@@ -138,16 +144,37 @@ class PaperCodecsTest {
         assertEquals("1.5万", com.aether.common.format.NumberFormatter.of(cfg.numberFormat()).format(15_000L));
         assertEquals(0x80224466, cfg.bgColor().argb());
 
-        var cond = com.aether.config.paper.action.ConditionExpr.compile("{level} >= 5 && {mode} in skyblock,oneblock");
+        var cond = ConditionExpr.compile("{level} >= 5 && {mode} in skyblock,oneblock");
         assertTrue(cond.test(null, java.util.Map.of("level", "6", "mode", "skyblock")));
         assertFalse(cond.test(null, java.util.Map.of("level", "3", "mode", "skyblock")));
 
-        var reg = new com.aether.config.paper.action.ScriptAction.Registry();
+        var reg = new Action.Registry();
         var hit = new java.util.concurrent.atomic.AtomicReference<String>();
         reg.registerPrefix("menu", (ctx, payload) -> hit.set(payload));
         reg.compile("[IF {ok} == true] [MENU] shop_{tier}")
-                .execute(new com.aether.config.paper.action.ScriptAction.ActionContext(
-                        null, null, java.util.Map.of("ok", "true", "tier", "vip"), null));
+                .execute(EvalContext.of(null, null, java.util.Map.of("ok", "true", "tier", "vip")));
         assertEquals("shop_vip", hit.get());
+    }
+
+    @Test
+    void messageBundleLintsMalformedMiniMessageOnLoad(@TempDir Path tempDir) throws Exception {
+        Path langDir = tempDir.resolve("lang");
+        Files.createDirectories(langDir);
+        Files.writeString(langDir.resolve("zh_CN.yml"), """
+                prefix: '<primary>[Test] </primary>'
+                good: '<ok>成功 {val}</ok>'
+                broken: "<click:run_command:'/is home'>忘记闭合点击"
+                """, StandardCharsets.UTF_8);
+
+        ConfigManager cm = ConfigManager.builder()
+                .format(YamlFormat.create())
+                .codecs(PaperCodecs::registerDefaults)
+                .build();
+        MessageBundle bundle = MessageBundle.builder(cm, langDir)
+                .defaultLocale(java.util.Locale.SIMPLIFIED_CHINESE)
+                .load();
+
+        assertTrue(bundle.diagnostics().entries().stream().anyMatch(e -> e.message().contains("MiniMessage syntax warning")));
+        assertTrue(bundle.hasKey(java.util.Locale.SIMPLIFIED_CHINESE, "good"));
     }
 }

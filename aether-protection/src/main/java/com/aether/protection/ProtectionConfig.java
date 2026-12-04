@@ -7,7 +7,7 @@ import java.util.List;
  * hosts bind their own configuration format and convert to this type.
  */
 public record ProtectionConfig(
-    boolean disabled,
+    boolean enabled,
     ProbeMode probeMode,
     ProbePolicy probePolicy,
     List<String> ignoredWorlds,
@@ -19,7 +19,7 @@ public record ProtectionConfig(
 ) {
 
     public static final ProtectionConfig DEFAULT = new ProtectionConfig(
-        false,
+        true,
         ProbeMode.BREAK,
         ProbePolicy.ANY_ALLOW,
         List.of(),
@@ -37,9 +37,5 @@ public record ProtectionConfig(
         ignoredListeners = ignoredListeners == null ? List.of() : List.copyOf(ignoredListeners);
         excludedPlugins = excludedPlugins == null ? List.of() : List.copyOf(excludedPlugins);
         if (cacheSeconds < 0) cacheSeconds = 0;
-    }
-
-    public boolean enabled() {
-        return !disabled;
     }
 }

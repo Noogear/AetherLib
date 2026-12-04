@@ -38,8 +38,12 @@ public sealed interface SkinSource permits SkinSource.Mirror, SkinSource.Named, 
             }
             return new Texture(body, null);
         }
-        if (trimmed.length() > 64 && !trimmed.contains("://")) {
+        if (trimmed.length() > 64) {
             return new Texture(trimmed, null);
+        }
+        if (lower.startsWith("name:")) {
+            String stripped = trimmed.substring(5).trim();
+            return stripped.isEmpty() ? null : new Named(stripped);
         }
         return new Named(trimmed);
     }

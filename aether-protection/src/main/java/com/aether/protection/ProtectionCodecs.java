@@ -33,9 +33,7 @@ public final class ProtectionCodecs {
 
     public static ProtectionConfig parse(ConfigSection sec) {
         ProtectionConfig d = ProtectionConfig.DEFAULT;
-        boolean disabled = sec.has("disabled")
-                ? sec.getBoolean("disabled", d.disabled())
-                : !sec.getBoolean("enabled", !d.disabled());
+        boolean enabled = sec.getBoolean("enabled", d.enabled());
         ProbeMode mode = parseEnum(ProbeMode.class, sec.getString("probe-mode", null), d.probeMode());
         ProbePolicy policy = parseEnum(ProbePolicy.class, sec.getString("probe-policy", null), d.probePolicy());
         List<String> ignoredWorlds = sec.has("ignored-worlds") ? sec.getStringList("ignored-worlds") : d.ignoredWorlds();
@@ -45,14 +43,14 @@ public final class ProtectionCodecs {
         boolean logDenials = sec.getBoolean("log-denials", d.logDenials());
         List<String> excludedPlugins = sec.has("excluded-plugins") ? sec.getStringList("excluded-plugins") : d.excludedPlugins();
         return new ProtectionConfig(
-                disabled, mode, policy, ignoredWorlds, ignoredListeners,
+                enabled, mode, policy, ignoredWorlds, ignoredListeners,
                 reportCulprit, cacheSeconds, logDenials, excludedPlugins
         );
     }
 
     public static ConfigNode encode(ProtectionConfig cfg) {
         List<ConfigNode.MapEntry> entries = new ArrayList<>();
-        entries.add(ConfigNode.MapEntry.of("disabled", ConfigNode.ScalarNode.of(cfg.disabled())));
+        entries.add(ConfigNode.MapEntry.of("enabled", ConfigNode.ScalarNode.of(cfg.enabled())));
         entries.add(ConfigNode.MapEntry.of("probe-mode", ConfigNode.ScalarNode.of(cfg.probeMode().name())));
         entries.add(ConfigNode.MapEntry.of("probe-policy", ConfigNode.ScalarNode.of(cfg.probePolicy().name())));
         entries.add(ConfigNode.MapEntry.of("ignored-worlds", stringListNode(cfg.ignoredWorlds())));

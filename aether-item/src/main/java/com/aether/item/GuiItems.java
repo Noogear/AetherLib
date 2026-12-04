@@ -1,5 +1,8 @@
 package com.aether.item;
 
+import com.aether.text.AetherText;
+import com.aether.text.placeholder.CompiledPlaceholderTemplate;
+import com.aether.text.placeholder.ExternalPlaceholderBackend;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
 import io.papermc.paper.registry.RegistryAccess;
@@ -44,6 +47,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 
 /**
  * Sparrow-free Adventure-friendly {@link ItemStack} builder utilities for YAML-driven Paper 1.21.4+
@@ -51,11 +55,72 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class GuiItems {
 
-    private static final MiniMessage MM = MiniMessage.miniMessage();
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
     private static final ConcurrentHashMap<String, Sound> SOUND_CACHE = new ConcurrentHashMap<>();
 
     private GuiItems() {
+    }
+
+    public static void setExternalPlaceholderBackend(@Nullable ExternalPlaceholderBackend backend) {
+        AetherText.setExternalPlaceholderBackend(backend);
+    }
+
+    public static @Nullable ExternalPlaceholderBackend externalPlaceholderBackend() {
+        return AetherText.externalPlaceholderBackend();
+    }
+
+    public static @Nullable String applyExternalPlaceholders(@Nullable OfflinePlayer player, @Nullable String text) {
+        return applyExternalPlaceholders(player, player instanceof Player p ? p : null, text);
+    }
+
+    public static @Nullable String applyExternalPlaceholders(
+            @Nullable OfflinePlayer owner,
+            @Nullable Player viewer,
+            @Nullable String text
+    ) {
+        if (text == null || text.isEmpty()) {
+            return text;
+        }
+        return AetherText.applyExternalPlaceholders(owner, viewer, text);
+    }
+
+    /**
+     * Renders MiniMessage text with full external PlaceholderAPI support and Aether design-system tags.
+     */
+    public static Component mmWithPlaceholders(
+            @Nullable OfflinePlayer owner,
+            @Nullable Player viewer,
+            @Nullable String template,
+            TagResolver... resolvers
+    ) {
+        if (template == null || template.isEmpty()) {
+            return Component.empty();
+        }
+        String normalized = normalizePlaceholders(template);
+        return AetherText.renderFor(owner, viewer, normalized, resolvers)
+                .decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
+    }
+
+    public static Component mmWithCompiled(
+            CompiledPlaceholderTemplate compiled,
+            @Nullable OfflinePlayer owner,
+            @Nullable Player viewer,
+            TagResolver... resolvers
+    ) {
+        if (compiled.raw().isEmpty()) {
+            return Component.empty();
+        }
+        ExternalPlaceholderBackend backend = AetherText.externalPlaceholderBackend();
+        MiniMessage mm = AetherText.miniMessage(viewer != null ? viewer.locale() : null);
+        Component parsed;
+        if (!compiled.isStatic() && backend != null && backend.isAvailable()) {
+            parsed = compiled.renderComponent(backend, owner, viewer, mm, resolvers);
+        } else {
+            parsed = (resolvers == null || resolvers.length == 0)
+                    ? mm.deserialize(compiled.raw())
+                    : mm.deserialize(compiled.raw(), TagResolver.resolver(resolvers));
+        }
+        return parsed.decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
     }
 
     public static String normalizeTagKey(String key) {
@@ -101,11 +166,7 @@ public final class GuiItems {
         if (miniMessage == null || miniMessage.isEmpty()) {
             return Component.empty();
         }
-        String normalized = normalizePlaceholders(miniMessage);
-        Component parsed = (resolvers == null || resolvers.length == 0)
-                ? MM.deserialize(normalized)
-                : MM.deserialize(normalized, TagResolver.resolver(resolvers));
-        return parsed.decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
+        return AetherText.renderNoItalic(normalizePlaceholders(miniMessage), resolvers);
     }
 
     public static Component plain(String text, NamedTextColor color) {
@@ -219,8 +280,7 @@ public final class GuiItems {
         if (text.contains("<lang:") || text.contains("<LANG:")) {
             return true;
         }
-        int pct = text.indexOf('%');
-        return pct >= 0 && text.indexOf('%', pct + 1) > pct;
+        return CompiledPlaceholderTemplate.hasPotentialToken(text);
     }
 
     public static ItemStack filler(Material material) {
@@ -311,13 +371,15 @@ public final class GuiItems {
             TagResolver... resolvers
     ) {
         int amount = spec != null ? spec.amount() : 1;
-        ItemStack customBase = resolveCustomItem(spec != null ? spec.material() : null, resolvers);
+        Player viewer = skullOwner instanceof Player p ? p : null;
+        String rawMat = spec != null ? applyExternalPlaceholders(skullOwner, viewer, spec.material()) : null;
+        ItemStack customBase = resolveCustomItem(rawMat, resolvers);
         ItemStack stack;
         if (customBase != null) {
             stack = customBase.clone();
             stack.setAmount(amount);
         } else {
-            Material mat = resolveMaterial(spec != null ? spec.material() : null, fallbackMaterial, resolvers);
+            Material mat = resolveMaterial(rawMat, fallbackMaterial, resolvers);
             stack = new ItemStack(mat, amount);
         }
         ItemMeta meta = stack.getItemMeta();
@@ -326,7 +388,7 @@ public final class GuiItems {
         }
 
         if (spec != null && spec.name() != null) {
-            meta.displayName(mm(spec.name(), resolvers));
+            meta.displayName(mmWithPlaceholders(skullOwner, viewer, spec.name(), resolvers));
         } else if (fallbackName != null) {
             meta.displayName(fallbackName);
         }
@@ -334,7 +396,7 @@ public final class GuiItems {
         if (spec != null && !spec.lore().isEmpty()) {
             List<Component> lore = new ArrayList<>(spec.lore().size());
             for (String line : spec.lore()) {
-                lore.add(mm(line, resolvers));
+                lore.add(mmWithPlaceholders(skullOwner, viewer, line, resolvers));
             }
             meta.lore(lore);
         } else if (fallbackLore != null && !fallbackLore.isEmpty()) {
@@ -672,7 +734,11 @@ public final class GuiItems {
 
     static void applySkull(SkullMeta skull, @Nullable String headSpec, @Nullable OfflinePlayer fallbackOwner, TagResolver... resolvers) {
         if (headSpec != null && !headSpec.isBlank()) {
-            String trimmed = headSpec.trim();
+            Player viewer = fallbackOwner instanceof Player p ? p : null;
+            String trimmed = applyExternalPlaceholders(fallbackOwner, viewer, headSpec.trim());
+            if (trimmed == null) {
+                trimmed = "";
+            }
             if ((trimmed.indexOf('{') >= 0 || trimmed.indexOf('<') >= 0) && resolvers != null && resolvers.length > 0) {
                 String resolved = PLAIN.serialize(mm(trimmed, resolvers)).trim();
                 if (!resolved.isEmpty() && resolved.indexOf('{') < 0 && resolved.indexOf('<') < 0) {

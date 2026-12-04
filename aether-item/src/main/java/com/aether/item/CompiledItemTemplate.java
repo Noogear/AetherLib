@@ -1,5 +1,6 @@
 package com.aether.item;
 
+import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
 import net.kyori.adventure.sound.Sound;
@@ -10,6 +11,7 @@ import org.bukkit.Color;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
+import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ArmorMeta;
@@ -45,6 +47,7 @@ public final class CompiledItemTemplate {
     private final @Nullable String staticCustomMaterial;
     private final boolean hasExplicitMaterial;
     private final @Nullable String dynamicMaterialTemplate;
+    private final @Nullable CompiledPlaceholderTemplate compiledMaterialPlaceholders;
     private final Material fallbackMaterial;
     private final int amount;
     private final boolean glow;
@@ -62,6 +65,7 @@ public final class CompiledItemTemplate {
 
     private final @Nullable Component staticName;
     private final @Nullable String dynamicNameTemplate;
+    private final @Nullable CompiledPlaceholderTemplate compiledNamePlaceholders;
     private final @Nullable String rawName;
     private final @Nullable List<Component> staticLore;
     private final List<CompiledLoreLine> loreLines;
@@ -100,6 +104,9 @@ public final class CompiledItemTemplate {
         this.staticCustomMaterial = staticCustomMaterial;
         this.hasExplicitMaterial = hasExplicitMaterial;
         this.dynamicMaterialTemplate = dynamicMaterialTemplate;
+        this.compiledMaterialPlaceholders = dynamicMaterialTemplate != null
+                ? CompiledPlaceholderTemplate.compile(dynamicMaterialTemplate)
+                : null;
         this.fallbackMaterial = fallbackMaterial;
         this.amount = amount;
         this.glow = glow;
@@ -116,6 +123,9 @@ public final class CompiledItemTemplate {
         this.clickSound = clickSound;
         this.staticName = staticName;
         this.dynamicNameTemplate = dynamicNameTemplate;
+        this.compiledNamePlaceholders = dynamicNameTemplate != null
+                ? CompiledPlaceholderTemplate.compile(dynamicNameTemplate)
+                : null;
         this.rawName = rawName;
         this.staticLore = staticLore;
         this.loreLines = loreLines;
@@ -176,9 +186,15 @@ public final class CompiledItemTemplate {
                 allStaticLore = false;
                 String trimmed = line.trim();
                 String expandKey = extractSingleExpansionKey(trimmed);
-                compiledLines.add(new CompiledLoreLine(null, GuiItems.normalizePlaceholders(line), expandKey));
+                String normalizedLine = GuiItems.normalizePlaceholders(line);
+                compiledLines.add(new CompiledLoreLine(
+                        null,
+                        normalizedLine,
+                        CompiledPlaceholderTemplate.compile(normalizedLine),
+                        expandKey
+                ));
             } else {
-                compiledLines.add(new CompiledLoreLine(GuiItems.mm(line), null, null));
+                compiledLines.add(new CompiledLoreLine(GuiItems.mm(line), null, null, null));
             }
         }
         List<Component> frozenStaticLore = null;
@@ -269,6 +285,26 @@ public final class CompiledItemTemplate {
             @Nullable UnaryOperator<String> textPreprocessor,
             TagResolver... resolvers
     ) {
+        return renderOnto(
+                prototype,
+                appendLore,
+                skullOwner,
+                skullOwner instanceof Player p ? p : null,
+                multiLineLore,
+                textPreprocessor,
+                resolvers
+        );
+    }
+
+    public ItemStack renderOnto(
+            @Nullable ItemStack prototype,
+            boolean appendLore,
+            @Nullable OfflinePlayer skullOwner,
+            @Nullable Player viewer,
+            @Nullable Map<String, List<String>> multiLineLore,
+            @Nullable UnaryOperator<String> textPreprocessor,
+            TagResolver... resolvers
+    ) {
         boolean hasMultiLine = multiLineLore != null && !multiLineLore.isEmpty();
         boolean usePrototype = prototype != null && !prototype.getType().isAir() && !hasExplicitMaterial;
         if (!usePrototype && fullyStatic && !hasMultiLine) {
@@ -281,6 +317,11 @@ public final class CompiledItemTemplate {
             ItemStack proto = getOrBakePrototype();
             if (dynamicMaterialTemplate != null) {
                 String matExpr = textPreprocessor != null ? textPreprocessor.apply(dynamicMaterialTemplate) : dynamicMaterialTemplate;
+                if (matExpr.equals(dynamicMaterialTemplate) && compiledMaterialPlaceholders != null && !compiledMaterialPlaceholders.isStatic()) {
+                    matExpr = compiledMaterialPlaceholders.evaluatePlain(GuiItems.externalPlaceholderBackend(), skullOwner, viewer);
+                } else {
+                    matExpr = GuiItems.applyExternalPlaceholders(skullOwner, viewer, matExpr);
+                }
                 ItemStack customResolved = GuiItems.resolveCustomItem(matExpr, resolvers);
                 if (customResolved != null) {
                     copy = bakeOntoStack(customResolved.clone());
@@ -298,7 +339,11 @@ public final class CompiledItemTemplate {
         }
         if (dynamicNameTemplate != null) {
             String expanded = textPreprocessor != null ? textPreprocessor.apply(dynamicNameTemplate) : dynamicNameTemplate;
-            meta.displayName(GuiItems.mm(expanded, resolvers));
+            if (expanded.equals(dynamicNameTemplate) && compiledNamePlaceholders != null) {
+                meta.displayName(GuiItems.mmWithCompiled(compiledNamePlaceholders, skullOwner, viewer, resolvers));
+            } else {
+                meta.displayName(GuiItems.mmWithPlaceholders(skullOwner, viewer, expanded, resolvers));
+            }
         } else if (usePrototype && staticName != null) {
             meta.displayName(staticName);
         }
@@ -315,7 +360,7 @@ public final class CompiledItemTemplate {
                         for (String sub : expanded) {
                             if (sub != null) {
                                 String pre = textPreprocessor != null ? textPreprocessor.apply(sub) : sub;
-                                appendExpandedLines(renderedLore, pre, resolvers);
+                                appendExpandedLines(renderedLore, pre, null, skullOwner, viewer, resolvers);
                             }
                         }
                     }
@@ -329,7 +374,8 @@ public final class CompiledItemTemplate {
                     if (pre.isEmpty() && textPreprocessor != null && !raw.isEmpty()) {
                         continue;
                     }
-                    appendExpandedLines(renderedLore, pre, resolvers);
+                    CompiledPlaceholderTemplate compiled = pre.equals(raw) ? line.compiledPlaceholders : null;
+                    appendExpandedLines(renderedLore, pre, compiled, skullOwner, viewer, resolvers);
                 }
             }
             meta.lore(renderedLore);
@@ -358,14 +404,25 @@ public final class CompiledItemTemplate {
         return copy;
     }
 
-    private static void appendExpandedLines(List<Component> target, String text, TagResolver... resolvers) {
+    private static void appendExpandedLines(
+            List<Component> target,
+            String text,
+            @Nullable CompiledPlaceholderTemplate precompiled,
+            @Nullable OfflinePlayer owner,
+            @Nullable Player viewer,
+            TagResolver... resolvers
+    ) {
         if (text.indexOf('\n') < 0) {
-            target.add(GuiItems.mm(text, resolvers));
+            if (precompiled != null) {
+                target.add(GuiItems.mmWithCompiled(precompiled, owner, viewer, resolvers));
+            } else {
+                target.add(GuiItems.mmWithPlaceholders(owner, viewer, text, resolvers));
+            }
             return;
         }
         String[] parts = text.split("\n", -1);
         for (String part : parts) {
-            target.add(GuiItems.mm(part, resolvers));
+            target.add(GuiItems.mmWithPlaceholders(owner, viewer, part, resolvers));
         }
     }
 
@@ -470,6 +527,7 @@ public final class CompiledItemTemplate {
     private record CompiledLoreLine(
             @Nullable Component staticLine,
             @Nullable String dynamicTemplate,
+            @Nullable CompiledPlaceholderTemplate compiledPlaceholders,
             @Nullable String expansionKey
     ) {
     }

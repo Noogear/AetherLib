@@ -62,8 +62,23 @@ public final class MenuLocalization {
             @Nullable MenuRegistry registry,
             TagResolver... resolvers
     ) {
-        String expanded = expand(text, viewer, registry);
-        return GuiItems.mm(expanded, resolvers);
+        if (text == null || text.isEmpty()) {
+            return Component.empty();
+        }
+        MessageBundle bundle = registry != null ? registry.messages() : null;
+        if (bundle != null && containsLangToken(text)) {
+            Locale locale = registry.resolveLocale(viewer);
+            if (!text.contains("{lang:") && !text.contains("{LANG:")) {
+                // Fast native MiniMessage <lang:key> TagResolver path (zero multi-pass string expansion)
+                TagResolver langRes = bundle.asLangTagResolver(locale, resolvers);
+                TagResolver combined = (resolvers == null || resolvers.length == 0)
+                        ? langRes
+                        : TagResolver.resolver(langRes, TagResolver.resolver(resolvers));
+                return GuiItems.mm(text, combined);
+            }
+            return GuiItems.mm(expand(text, locale, bundle), resolvers);
+        }
+        return GuiItems.mm(text, resolvers);
     }
 
     private static String expandOnce(String input, @Nullable Locale locale, MessageBundle bundle) {

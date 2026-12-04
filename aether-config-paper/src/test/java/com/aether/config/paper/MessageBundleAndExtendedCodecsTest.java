@@ -3,6 +3,7 @@ package com.aether.config.paper;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.core.ResourceProvider;
 import com.aether.config.yaml.YamlFormat;
+import com.aether.text.CompiledMessage;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
@@ -26,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class MessageBundleAndExtendedCodecsTest {
 
     record ExtendedTypes(
-            MessageTemplate greeting,
+            CompiledMessage greeting,
             Key namespaceKey,
             Vector offset,
             BlockVector spawnPoint,

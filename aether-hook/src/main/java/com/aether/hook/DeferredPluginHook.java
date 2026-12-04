@@ -5,8 +5,10 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.event.server.PluginEnableEvent;
 import org.bukkit.plugin.Plugin;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Objects;
@@ -15,67 +17,111 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Event-driven optional-plugin hook that fires immediately if the target plugin is already enabled,
- * or waits for {@link PluginEnableEvent} and unregisters itself upon firing (zero steady-state overhead).
- *
- * <p>Solves Paper plugin load-ordering issues when hooking legacy soft dependencies such as
- * PacketEvents, Vault, PlaceholderAPI, LuckPerms, WorldGuard, or SkinsRestorer.
+ * or waits for {@link PluginEnableEvent}, returning an {@link AutoCloseable} handle for individual
+ * addon teardown and optionally reacting to {@link PluginDisableEvent}.
  */
-public final class DeferredPluginHook implements Listener {
+public final class DeferredPluginHook implements Listener, AutoCloseable {
 
     private static final List<DeferredPluginHook> PENDING = new CopyOnWriteArrayList<>();
 
     private final Plugin owner;
     private final String pluginName;
-    private final Runnable hook;
-    private final AtomicBoolean fired = new AtomicBoolean(false);
+    private final Runnable onEnable;
+    private final @Nullable Runnable onDisable;
+    private final AtomicBoolean active = new AtomicBoolean(false);
     private final AtomicBoolean listening = new AtomicBoolean(false);
+    private final AtomicBoolean closed = new AtomicBoolean(false);
 
-    private DeferredPluginHook(Plugin owner, String pluginName, Runnable hook) {
+    private DeferredPluginHook(Plugin owner, String pluginName, Runnable onEnable, @Nullable Runnable onDisable) {
         this.owner = Objects.requireNonNull(owner, "owner");
         this.pluginName = Objects.requireNonNull(pluginName, "pluginName");
-        this.hook = Objects.requireNonNull(hook, "hook");
+        this.onEnable = Objects.requireNonNull(onEnable, "onEnable");
+        this.onDisable = onDisable;
     }
 
-    public static void whenEnabled(Plugin owner, String pluginName, Runnable hook) {
-        DeferredPluginHook deferred = new DeferredPluginHook(owner, pluginName, hook);
+    public static AutoCloseable whenEnabled(Plugin owner, String pluginName, Runnable hook) {
+        return whenEnabled(owner, pluginName, hook, null);
+    }
+
+    public static AutoCloseable whenEnabled(
+            Plugin owner,
+            String pluginName,
+            Runnable onEnable,
+            @Nullable Runnable onDisable
+    ) {
+        DeferredPluginHook deferred = new DeferredPluginHook(owner, pluginName, onEnable, onDisable);
         if (Bukkit.getServer() == null) {
-            return;
+            return deferred;
         }
+        boolean watchDisable = onDisable != null;
         if (Bukkit.getPluginManager().isPluginEnabled(pluginName)) {
-            deferred.fireOnce();
-            return;
+            deferred.fireEnable();
+            if (!watchDisable) {
+                return deferred;
+            }
         }
         if (deferred.listening.compareAndSet(false, true)) {
             PENDING.add(deferred);
             Bukkit.getPluginManager().registerEvents(deferred, owner);
         }
+        return deferred;
     }
 
     public static void detachAll(Plugin owner) {
         for (DeferredPluginHook hook : PENDING) {
             if (hook.owner.equals(owner)) {
-                hook.unregister();
+                hook.close();
             }
         }
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onPluginEnable(PluginEnableEvent event) {
-        if (event.getPlugin().getName().equalsIgnoreCase(pluginName)) {
-            fireOnce();
+        if (!closed.get() && event.getPlugin().getName().equalsIgnoreCase(pluginName)) {
+            fireEnable();
         }
     }
 
-    private void fireOnce() {
-        if (!fired.compareAndSet(false, true)) {
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onPluginDisable(PluginDisableEvent event) {
+        if (!closed.get() && event.getPlugin().getName().equalsIgnoreCase(pluginName)) {
+            fireDisable();
+        }
+    }
+
+    private void fireEnable() {
+        if (!active.compareAndSet(false, true)) {
             return;
         }
-        unregister();
+        if (onDisable == null) {
+            unregister();
+        }
         try {
-            hook.run();
+            onEnable.run();
         } catch (Throwable ex) {
             owner.getLogger().warning("Deferred hook for '" + pluginName + "' failed: " + ex.getMessage());
         }
+    }
+
+    private void fireDisable() {
+        if (!active.compareAndSet(true, false)) {
+            return;
+        }
+        if (onDisable != null) {
+            try {
+                onDisable.run();
+            } catch (Throwable ex) {
+                owner.getLogger().warning("Deferred disable hook for '" + pluginName + "' failed: " + ex.getMessage());
+            }
+        }
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        unregister();
     }
 
     private void unregister() {

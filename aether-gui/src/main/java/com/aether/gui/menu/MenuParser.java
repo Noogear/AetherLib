@@ -145,9 +145,12 @@ public final class MenuParser {
         boolean appendLore = "append".equalsIgnoreCase(loreMode);
         String slotType = blankToNull(sec.getString("slot-type", null));
         String inventoryId = blankToNull(sec.getString("inventory", null));
+        String visibleIf = blankToNull(sec.getString("visible-if", null));
+        String extensionRef = blankToNull(sec.getString("extension", null));
         return new MenuIconSpec(
                 symbol, condition, display, updateTicks, refreshOnClick, throttleMs,
-                subIcons, actions, permission, source, emptyIcon, appendLore, slotType, inventoryId
+                subIcons, actions, permission, source, emptyIcon, appendLore, slotType, inventoryId,
+                visibleIf, extensionRef
         );
     }
 

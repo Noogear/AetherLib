@@ -10,39 +10,32 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * High-speed cached permission and numeric limit resolver supporting both prefix nodes
- * (e.g. {@code myplugin.limit.15}) and named group limits, with optional {@link LuckPermsBridge}
- * invalidation and short-TTL fallback.
+ * Pure Bukkit cached permission and numeric limit resolver supporting both prefix nodes
+ * (e.g. {@code myplugin.limit.15}) and named group limits with short-TTL per-player caching.
  */
 public final class PermissionLimitResolver {
 
-    private final long fallbackTtlMs;
-    private volatile @Nullable LuckPermsBridge luckPerms;
+    public static final long DEFAULT_TTL_MS = 3_000L;
+
+    private final long cacheTtlMs;
     private final ConcurrentHashMap<CacheKey, CachedInt> cache = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<CacheKey, CachedDouble> doubleCache = new ConcurrentHashMap<>();
 
-    public PermissionLimitResolver(@Nullable LuckPermsBridge luckPerms) {
-        this(luckPerms, 3_000L);
+    public PermissionLimitResolver() {
+        this(DEFAULT_TTL_MS);
     }
 
-    public PermissionLimitResolver(@Nullable LuckPermsBridge luckPerms, long fallbackTtlMs) {
-        this.luckPerms = luckPerms;
-        this.fallbackTtlMs = Math.max(250L, fallbackTtlMs);
+    public PermissionLimitResolver(long cacheTtlMs) {
+        this.cacheTtlMs = Math.max(250L, cacheTtlMs);
     }
 
-    public void attachLuckPerms(@Nullable LuckPermsBridge luckPerms) {
-        this.luckPerms = luckPerms;
-        cache.clear();
-        doubleCache.clear();
+    public long cacheTtlMs() {
+        return cacheTtlMs;
     }
 
     public boolean hasPermission(Player player, @Nullable String permission) {
         if (permission == null || permission.isBlank()) {
             return true;
-        }
-        LuckPermsBridge lp = this.luckPerms;
-        if (lp != null && lp.isAvailable()) {
-            return lp.hasPermission(player, permission);
         }
         return player.hasPermission(permission);
     }
@@ -61,7 +54,7 @@ public final class PermissionLimitResolver {
             String cacheNamespace,
             @Nullable String bypassPermission,
             @Nullable String numericPrefix,
-            Map<String, Integer> groupLimits,
+            @Nullable Map<String, Integer> groupLimits,
             int defaultLimit
     ) {
         Objects.requireNonNull(player, "player");
@@ -73,8 +66,7 @@ public final class PermissionLimitResolver {
         CacheKey key = new CacheKey(player.getUniqueId(), cacheNamespace);
         long now = System.currentTimeMillis();
         CachedInt cached = cache.get(key);
-        boolean lpActive = luckPerms != null && luckPerms.isAvailable();
-        if (cached != null && (lpActive || (now - cached.timestampMs) < fallbackTtlMs)) {
+        if (cached != null && (now - cached.timestampMs) < cacheTtlMs) {
             return cached.value;
         }
 
@@ -124,7 +116,7 @@ public final class PermissionLimitResolver {
             String cacheNamespace,
             @Nullable String bypassPermission,
             @Nullable String numericPrefix,
-            Map<String, Double> groupLimits,
+            @Nullable Map<String, Double> groupLimits,
             double defaultLimit
     ) {
         return resolveMaxDoubleLimit(player, cacheNamespace, bypassPermission, numericPrefix, groupLimits, defaultLimit, false);
@@ -135,7 +127,7 @@ public final class PermissionLimitResolver {
             String cacheNamespace,
             @Nullable String bypassPermission,
             @Nullable String numericPrefix,
-            Map<String, Double> groupLimits,
+            @Nullable Map<String, Double> groupLimits,
             double defaultLimit,
             boolean allowUnlimited
     ) {
@@ -147,8 +139,7 @@ public final class PermissionLimitResolver {
         CacheKey key = new CacheKey(player.getUniqueId(), cacheNamespace);
         long now = System.currentTimeMillis();
         CachedDouble cached = doubleCache.get(key);
-        boolean lpActive = luckPerms != null && luckPerms.isAvailable();
-        if (cached != null && (lpActive || (now - cached.timestampMs) < fallbackTtlMs)) {
+        if (cached != null && (now - cached.timestampMs) < cacheTtlMs) {
             return cached.value;
         }
         double best = defaultLimit;
@@ -202,7 +193,7 @@ public final class PermissionLimitResolver {
         return best;
     }
 
-    public void invalidatePlayer(UUID playerId) {
+    public void invalidatePlayer(@Nullable UUID playerId) {
         if (playerId != null) {
             cache.keySet().removeIf(k -> k.playerId.equals(playerId));
             doubleCache.keySet().removeIf(k -> k.playerId.equals(playerId));

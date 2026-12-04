@@ -16,16 +16,50 @@ import org.jetbrains.annotations.Nullable;
 /**
  * Marker interface implemented by all synthetic Bukkit events dispatched by {@link ProtectionService}.
  * <p>
- * Third-party or host plugins can check {@code ProtectionProbeEvent.isProbe(event)} to skip
- * side effects (durability, skill XP, chat messages, statistics) while standard protection plugins
- * continue to handle the superclass Bukkit events transparently.
+ * {@link #isProbe(Event)} is relocation-safe and O(1) cached via {@link ClassValue}, recognizing
+ * synthetic probe events dispatched by any shadow-relocated Aether plugin.
  */
 public interface ProtectionProbeEvent {
+
+    String RELOCATED_INTERFACE_SUFFIX = ".aether.protection.ProtectionProbeEvent";
+
+    ClassValue<Boolean> PROBE_CLASS_CACHE = new ClassValue<>() {
+        @Override
+        protected Boolean computeValue(Class<?> type) {
+            if (ProtectionProbeEvent.class.isAssignableFrom(type)) {
+                return Boolean.TRUE;
+            }
+            for (Class<?> cur = type; cur != null && cur != Object.class; cur = cur.getSuperclass()) {
+                for (Class<?> iface : cur.getInterfaces()) {
+                    if (matchesProbeInterface(iface)) {
+                        return Boolean.TRUE;
+                    }
+                }
+            }
+            return Boolean.FALSE;
+        }
+
+        private boolean matchesProbeInterface(Class<?> iface) {
+            String name = iface.getName();
+            if (name.endsWith(RELOCATED_INTERFACE_SUFFIX) || "com.aether.protection.ProtectionProbeEvent".equals(name)) {
+                return true;
+            }
+            for (Class<?> parent : iface.getInterfaces()) {
+                if (matchesProbeInterface(parent)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    };
 
     ProtectionAction protectionAction();
 
     static boolean isProbe(@Nullable Event event) {
-        return event instanceof ProtectionProbeEvent;
+        if (event == null) {
+            return false;
+        }
+        return event instanceof ProtectionProbeEvent || Boolean.TRUE.equals(PROBE_CLASS_CACHE.get(event.getClass()));
     }
 
     /** Synthetic {@link BlockBreakEvent} with drops and XP disabled to minimize listener side effects. */

@@ -3,13 +3,17 @@ package com.aether.protection;
 import org.bukkit.Location;
 import org.bukkit.entity.Player;
 
+import java.util.UUID;
+
 /**
- * SPI for external region, island, or custom-container protection sources.
+ * Pure tri-state SPI for external region, island, or custom-container protection sources.
  * <p>
- * Simple providers may override the boolean {@code can*} methods (returning {@code false} to deny
- * and {@code true} to abstain). Authoritative providers that own specific blocks or regions may
- * override {@link #check(ProtectionAction, Player, Location)} to return {@link ProviderDecision#ALLOW}
- * (short-circuiting synthetic event probes), {@link ProviderDecision#DENY}, or {@link ProviderDecision#ABSTAIN}.
+ * Implementations return {@link ProviderDecision#DENY} to block immediately,
+ * {@link ProviderDecision#ALLOW} to authorize authoritatively (short-circuiting synthetic probes),
+ * or {@link ProviderDecision#ABSTAIN} to defer to remaining providers and probes.
+ * <p>
+ * Register implementations via Bukkit's {@code ServicesManager}; {@link ProtectionService}
+ * discovers them automatically even across shadow-relocated Aether plugins.
  */
 public interface ProtectionProvider {
 
@@ -17,33 +21,16 @@ public interface ProtectionProvider {
         return getClass().getSimpleName();
     }
 
-    default boolean canPlace(Player player, Location location) {
-        return true;
-    }
-
-    default boolean canBreak(Player player, Location location) {
-        return true;
-    }
-
-    default boolean canOpenContainer(Player player, Location location) {
-        return true;
-    }
-
-    default boolean canInteract(Player player, Location location) {
-        return true;
-    }
+    /**
+     * Authorizes an action initiated by an online {@link Player}.
+     */
+    ProviderDecision check(ProtectionAction action, Player player, Location location);
 
     /**
-     * Tri-state evaluation entry point. Defaults to delegating to the boolean {@code can*} methods,
-     * mapping {@code false} to {@link ProviderDecision#DENY} and {@code true} to {@link ProviderDecision#ABSTAIN}.
+     * Authorizes an automated action attributed to an offline player UUID (e.g. offline minions).
+     * Defaults to {@link ProviderDecision#ABSTAIN}.
      */
-    default ProviderDecision check(ProtectionAction action, Player player, Location location) {
-        boolean allowed = switch (action) {
-            case PLACE -> canPlace(player, location);
-            case BREAK -> canBreak(player, location);
-            case OPEN_CONTAINER -> canOpenContainer(player, location);
-            case INTERACT -> canInteract(player, location);
-        };
-        return allowed ? ProviderDecision.ABSTAIN : ProviderDecision.DENY;
+    default ProviderDecision checkOffline(ProtectionAction action, UUID playerId, Location location) {
+        return ProviderDecision.ABSTAIN;
     }
 }

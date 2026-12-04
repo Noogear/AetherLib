@@ -53,6 +53,7 @@ public final class MenuRegistry {
     private final ConcurrentHashMap<MenuIconSpec, CompiledIconActions> compiledIconActions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Signal<?>[]> symbolSignals = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, KeyedSignal<UUID, ?>[]> viewerSignals = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, List<MenuExtensionItem>> menuExtensions = new ConcurrentHashMap<>();
     private final Set<String> loggedMissingContextWarnings = ConcurrentHashMap.newKeySet();
     private volatile @Nullable Plugin plugin;
     private volatile @Nullable MessageBundle messages;
@@ -235,11 +236,37 @@ public final class MenuRegistry {
         return id != null && actionHandlers.containsKey(id.trim().toLowerCase(Locale.ROOT));
     }
 
+    public AutoCloseable registerActionHandle(String id, Function<ActionContext, ActionResult> handler, ContextKey<?>... requiredKeys) {
+        String norm = id.trim().toLowerCase(Locale.ROOT);
+        registerAction(norm, handler, requiredKeys);
+        return () -> unregisterAction(norm);
+    }
+
+    public boolean unregisterAction(@Nullable String id) {
+        if (id == null || id.isBlank()) return false;
+        boolean removed = actionHandlers.remove(id.trim().toLowerCase(Locale.ROOT)) != null;
+        if (removed) {
+            compiledIconActions.clear();
+        }
+        return removed;
+    }
+
     public <T> MenuRegistry registerDataSource(String id, MenuDataSource<T> source) {
         Objects.requireNonNull(id, "id");
         Objects.requireNonNull(source, "source");
         dataSources.put(id.trim().toLowerCase(Locale.ROOT), source);
         return this;
+    }
+
+    public <T> AutoCloseable registerDataSourceHandle(String id, MenuDataSource<T> source) {
+        String norm = id.trim().toLowerCase(Locale.ROOT);
+        registerDataSource(norm, source);
+        return () -> dataSources.remove(norm, source);
+    }
+
+    public boolean unregisterDataSource(@Nullable String id) {
+        if (id == null || id.isBlank()) return false;
+        return dataSources.remove(id.trim().toLowerCase(Locale.ROOT)) != null;
     }
 
     public @Nullable MenuDataSource<?> dataSource(@Nullable String id) {
@@ -248,13 +275,112 @@ public final class MenuRegistry {
     }
 
     public boolean hasDataSource(@Nullable String id) {
-        return dataSource(id) != null;
+        if (id == null || id.isBlank()) return false;
+        String norm = id.trim().toLowerCase(Locale.ROOT);
+        return "extensions".equals(norm) || norm.startsWith("ext:") || dataSource(norm) != null;
     }
 
     public MenuRegistry registerCondition(String name, BiPredicate<Player, String> evaluator) {
         conditionEvaluators.put(name.trim().toLowerCase(Locale.ROOT), Objects.requireNonNull(evaluator, "evaluator"));
         compiledConditions.clear();
         return this;
+    }
+
+    public AutoCloseable registerConditionHandle(String name, BiPredicate<Player, String> evaluator) {
+        String norm = name.trim().toLowerCase(Locale.ROOT);
+        registerCondition(norm, evaluator);
+        return () -> {
+            if (conditionEvaluators.remove(norm, evaluator)) {
+                compiledConditions.clear();
+            }
+        };
+    }
+
+    public boolean unregisterCondition(@Nullable String name) {
+        if (name == null || name.isBlank()) return false;
+        boolean removed = conditionEvaluators.remove(name.trim().toLowerCase(Locale.ROOT)) != null;
+        if (removed) {
+            compiledConditions.clear();
+        }
+        return removed;
+    }
+
+    /**
+     * Registers a dynamic menu extension button into {@code targetMenuId} (e.g. {@code "main"}).
+     * Returns an {@link AutoCloseable} handle for clean addon teardown.
+     */
+    public AutoCloseable registerMenuExtension(String targetMenuId, MenuExtensionItem item) {
+        Objects.requireNonNull(targetMenuId, "targetMenuId");
+        Objects.requireNonNull(item, "item");
+        String normMenu = targetMenuId.trim().toLowerCase(Locale.ROOT);
+        menuExtensions.compute(normMenu, (k, existing) -> {
+            List<MenuExtensionItem> next = existing != null ? new ArrayList<>(existing) : new ArrayList<>(2);
+            next.removeIf(e -> e.id().equals(item.id()));
+            next.add(item);
+            next.sort(java.util.Comparator
+                    .comparingInt(MenuExtensionItem::priority).reversed()
+                    .thenComparing(MenuExtensionItem::id));
+            return List.copyOf(next);
+        });
+        return () -> menuExtensions.computeIfPresent(normMenu, (k, existing) -> {
+            List<MenuExtensionItem> next = new ArrayList<>(existing.size());
+            for (MenuExtensionItem e : existing) {
+                if (e != item) {
+                    next.add(e);
+                }
+            }
+            return next.isEmpty() ? null : List.copyOf(next);
+        });
+    }
+
+    public int unregisterMenuExtensions(@Nullable String ownerId) {
+        if (ownerId == null || ownerId.isBlank()) {
+            return 0;
+        }
+        int total = 0;
+        for (String menuId : List.copyOf(menuExtensions.keySet())) {
+            int[] removed = {0};
+            menuExtensions.computeIfPresent(menuId, (k, existing) -> {
+                List<MenuExtensionItem> next = new ArrayList<>(existing.size());
+                for (MenuExtensionItem e : existing) {
+                    if (ownerId.equals(e.ownerId())) {
+                        removed[0]++;
+                    } else {
+                        next.add(e);
+                    }
+                }
+                return next.isEmpty() ? null : List.copyOf(next);
+            });
+            total += removed[0];
+        }
+        return total;
+    }
+
+    public List<MenuExtensionItem> menuExtensions(@Nullable String targetMenuId) {
+        if (targetMenuId == null || targetMenuId.isBlank()) {
+            return List.of();
+        }
+        return menuExtensions.getOrDefault(targetMenuId.trim().toLowerCase(Locale.ROOT), List.of());
+    }
+
+    public java.util.Optional<MenuExtensionItem> findMenuExtension(@Nullable String targetMenuId, @Nullable String extensionId) {
+        if (targetMenuId == null || targetMenuId.isBlank() || extensionId == null || extensionId.isBlank()) {
+            return java.util.Optional.empty();
+        }
+        String normExt = extensionId.trim().toLowerCase(Locale.ROOT);
+        for (MenuExtensionItem item : menuExtensions(targetMenuId)) {
+            if (item.id().equals(normExt)) {
+                return java.util.Optional.of(item);
+            }
+        }
+        return java.util.Optional.empty();
+    }
+
+    public boolean unregisterMenu(@Nullable String menuId) {
+        if (menuId == null || menuId.isBlank()) {
+            return false;
+        }
+        return menus.remove(menuId.trim().toLowerCase(Locale.ROOT)) != null;
     }
 
     public boolean evaluateCondition(@Nullable String expression, @Nullable Player player, MenuSession session) {

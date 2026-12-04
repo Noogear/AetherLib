@@ -18,6 +18,8 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.RegisteredListener;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
@@ -25,8 +27,6 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -90,7 +90,7 @@ class ProtectionServiceTest {
         Plugin host = pluginProxy("HostPlugin", true);
         Plugin wg = pluginProxy("WorldGuard", true);
         ProtectionService service = newService(host, new AtomicLong(1_000L));
-        service.configure(new ProtectionConfig(false, ProbeMode.INTERACT, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
+        service.configure(new ProtectionConfig(true, ProbeMode.INTERACT, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
 
         register(PlayerInteractEvent.getHandlerList(), registeredInteract, wg, EventPriority.NORMAL, false, event -> {
             PlayerInteractEvent pie = (PlayerInteractEvent) event;
@@ -120,7 +120,7 @@ class ProtectionServiceTest {
         ProtectionService service = newService(host, new AtomicLong(1_000L));
         service.excludePlugin("CraftEngine");
         service.configure(new ProtectionConfig(
-            false,
+            true,
             ProbeMode.BREAK,
             ProbePolicy.ANY_ALLOW,
             List.of(),
@@ -161,7 +161,7 @@ class ProtectionServiceTest {
     void triStateProviderAllowShortCircuitsProbeAndDenyWinsOverAllow() {
         Plugin claim = pluginProxy("Residence", true);
         ProtectionService service = newService(null, new AtomicLong(1_000L));
-        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
+        service.configure(new ProtectionConfig(true, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
 
         AtomicInteger probeCalls = new AtomicInteger();
         register(BlockBreakEvent.getHandlerList(), registeredBreak, claim, EventPriority.NORMAL, false, e -> {
@@ -190,7 +190,6 @@ class ProtectionServiceTest {
         assertEquals(VerdictSource.PROVIDER, allowed.source());
         assertEquals(0, probeCalls.get());
 
-        // Adding a denying provider overrides the explicit ALLOW.
         service.addProvider(new ProtectionProvider() {
             @Override
             public String name() {
@@ -198,8 +197,8 @@ class ProtectionServiceTest {
             }
 
             @Override
-            public boolean canOpenContainer(Player p, Location loc) {
-                return false;
+            public ProviderDecision check(ProtectionAction action, Player p, Location loc) {
+                return action == ProtectionAction.OPEN_CONTAINER ? ProviderDecision.DENY : ProviderDecision.ABSTAIN;
             }
         });
         Verdict denied = service.canOpenContainerDetailed(player, block, BlockFace.UP);
@@ -209,10 +208,79 @@ class ProtectionServiceTest {
     }
 
     @Test
+    void offlineChecksRespectProviderDenialWithoutFiringProbes() {
+        ProtectionService service = newService(null, new AtomicLong(1_000L));
+        service.configure(new ProtectionConfig(true, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 10, true, List.of()));
+
+        UUID kickedPlayer = UUID.randomUUID();
+        UUID ownerPlayer = UUID.randomUUID();
+        service.addProvider(new ProtectionProvider() {
+            @Override
+            public String name() {
+                return "AetherSky";
+            }
+
+            @Override
+            public ProviderDecision check(ProtectionAction action, Player player, Location location) {
+                return player.getUniqueId().equals(ownerPlayer) ? ProviderDecision.ALLOW : ProviderDecision.DENY;
+            }
+
+            @Override
+            public ProviderDecision checkOffline(ProtectionAction action, UUID playerId, Location location) {
+                return playerId.equals(ownerPlayer) ? ProviderDecision.ALLOW : ProviderDecision.DENY;
+            }
+        });
+
+        Location loc = new Location(worldProxy("skyworld"), 10, 80, 10);
+        assertTrue(service.canBreakOffline(ownerPlayer, loc));
+        assertFalse(service.canBreakOffline(kickedPlayer, loc));
+        Verdict denied = service.checkOffline(ProtectionAction.OPEN_CONTAINER, kickedPlayer, loc);
+        assertFalse(denied.allowed());
+        assertEquals("AetherSky", denied.culprit());
+        assertEquals("provider-offline-denied", denied.reason());
+    }
+
+    @Test
+    void relocationSafeBridgingWorksForProtectionAndRegionQuotaProviders() {
+        UUID allowedUser = UUID.randomUUID();
+        Location loc = new Location(worldProxy("sky"), 100, 64, 200);
+
+        ProtectionProvider localImpl = new ProtectionProvider() {
+            @Override
+            public String name() {
+                return "RelocatedSky";
+            }
+
+            @Override
+            public ProviderDecision check(ProtectionAction action, Player player, Location location) {
+                return player.getUniqueId().equals(allowedUser) ? ProviderDecision.ALLOW : ProviderDecision.DENY;
+            }
+
+            @Override
+            public ProviderDecision checkOffline(ProtectionAction action, UUID playerId, Location location) {
+                return playerId.equals(allowedUser) ? ProviderDecision.ALLOW : ProviderDecision.DENY;
+            }
+        };
+        ProtectionProvider bridged = ProtectionService.bridgeForeignProvider(ProtectionProvider.class, localImpl);
+        assertNotNull(bridged);
+        assertEquals("RelocatedSky", bridged.name());
+        assertEquals(ProviderDecision.ALLOW, bridged.check(ProtectionAction.BREAK, playerProxy(allowedUser, null), loc));
+        assertEquals(ProviderDecision.DENY, bridged.checkOffline(ProtectionAction.BREAK, UUID.randomUUID(), loc));
+
+        RegionQuotaProvider localQuota = l -> new RegionIdentity("AetherSky", "island-42");
+        RegionQuotaProvider bridgedQuota = RegionQuotaService.bridgeForeignProvider(RegionQuotaProvider.class, localQuota);
+        assertNotNull(bridgedQuota);
+        RegionIdentity resolved = bridgedQuota.resolveRegion(loc);
+        assertNotNull(resolved);
+        assertEquals("AetherSky", resolved.provider());
+        assertEquals("island-42", resolved.id());
+    }
+
+    @Test
     void lifecycleEventFiresBeginAndEndWhenListenerPresent() {
         Plugin observer = pluginProxy("AntiCheat", true);
         ProtectionService service = newService(null, new AtomicLong(1_000L));
-        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
+        service.configure(new ProtectionConfig(true, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
 
         List<ProtectionProbeCheckEvent.Phase> phases = new ArrayList<>();
         register(ProtectionProbeCheckEvent.getHandlerList(), registeredLifecycle, observer, EventPriority.NORMAL, false, e -> {
@@ -233,7 +301,7 @@ class ProtectionServiceTest {
         AtomicLong clock = new AtomicLong(10_000L);
         Plugin claim = pluginProxy("Lands", true);
         ProtectionService service = newService(null, clock);
-        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 10, true, List.of()));
+        service.configure(new ProtectionConfig(true, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 10, true, List.of()));
 
         AtomicInteger calls = new AtomicInteger();
         register(BlockBreakEvent.getHandlerList(), registeredBreak, claim, EventPriority.NORMAL, false, e -> calls.incrementAndGet());
@@ -246,17 +314,14 @@ class ProtectionServiceTest {
         assertTrue(service.canOpenContainer(player, block, BlockFace.UP));
         assertEquals(1, calls.get());
 
-        // Advance past TTL -> re-probed
         clock.addAndGet(11_000L);
         assertTrue(service.canOpenContainer(player, block, BlockFace.UP));
         assertEquals(2, calls.get());
 
-        // Invalidate by player
         service.invalidatePlayer(uuid);
         assertTrue(service.canOpenContainer(player, block, BlockFace.UP));
         assertEquals(3, calls.get());
 
-        // Invalidate by location
         service.invalidateLocation(block.getLocation());
         assertTrue(service.canOpenContainer(player, block, BlockFace.UP));
         assertEquals(4, calls.get());
@@ -266,7 +331,7 @@ class ProtectionServiceTest {
     void listenerExceptionIsLoggedRatherThanSilentlySwallowed() {
         Plugin buggy = pluginProxy("BuggyPlugin", true);
         List<String> records = new ArrayList<>();
-        Logger logger = (Logger) java.lang.reflect.Proxy.newProxyInstance(
+        Logger logger = (Logger) Proxy.newProxyInstance(
                 Logger.class.getClassLoader(),
                 new Class<?>[]{Logger.class},
                 (proxy, method, args) -> {
@@ -279,7 +344,7 @@ class ProtectionServiceTest {
         );
 
         ProtectionService service = new ProtectionService(null, logger, null, loc -> true, System::currentTimeMillis);
-        service.configure(new ProtectionConfig(false, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
+        service.configure(new ProtectionConfig(true, ProbeMode.BREAK, ProbePolicy.ANY_ALLOW, List.of(), List.of(), true, 0, true, List.of()));
 
         register(BlockBreakEvent.getHandlerList(), registeredBreak, buggy, EventPriority.NORMAL, false, e -> {
             throw new IllegalStateException("boom");

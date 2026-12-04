@@ -8,6 +8,11 @@ import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.node.ConfigNode;
 import com.aether.config.view.ConfigSection;
 import com.aether.config.view.ConfigValue;
+import com.aether.text.AetherText;
+import com.aether.text.CompiledMessage;
+import com.aether.text.ParticleSpec;
+import com.aether.text.RichMessageSpec;
+import com.aether.text.SoundSpec;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import org.jetbrains.annotations.Nullable;
@@ -113,7 +118,7 @@ public final class PaperCodecs {
     public static final ConfigCodec<Component> COMPONENT = ConfigCodec.of(
             val -> {
                 String text = val.asString("");
-                return text == null || text.isEmpty() ? Component.empty() : MINI_MESSAGE.deserialize(text);
+                return text == null || text.isEmpty() ? Component.empty() : AetherText.render(text);
             },
             (comp, ctx) -> ConfigNode.ScalarNode.of(MINI_MESSAGE.serialize(comp))
     );
@@ -278,13 +283,13 @@ public final class PaperCodecs {
         );
     }
 
-    public static final ConfigCodec<MessageTemplate> MESSAGE_TEMPLATE = ConfigCodec.of(
+    public static final ConfigCodec<CompiledMessage> COMPILED_MESSAGE = ConfigCodec.of(
             val -> {
                 if (val.isNull()) {
-                    return MessageTemplate.EMPTY;
+                    return CompiledMessage.EMPTY;
                 }
                 String text = val.asString("");
-                return MessageTemplate.of(text != null ? text : "");
+                return CompiledMessage.compile(text != null ? text : "");
             },
             (tpl, ctx) -> ConfigNode.ScalarNode.of(tpl.raw())
     );
@@ -395,7 +400,7 @@ public final class PaperCodecs {
                 .register(NamespacedKey.class, NAMESPACED_KEY)
                 .register(Key.class, ADVENTURE_KEY)
                 .register(Component.class, COMPONENT)
-                .register(MessageTemplate.class, MESSAGE_TEMPLATE)
+                .register(CompiledMessage.class, COMPILED_MESSAGE)
                 .register(TextColor.class, TEXT_COLOR)
                 .register(Color.class, BUKKIT_COLOR)
                 .register(Vector.class, VECTOR)

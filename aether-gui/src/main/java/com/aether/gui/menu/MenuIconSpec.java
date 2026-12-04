@@ -30,8 +30,33 @@ public record MenuIconSpec(
         @Nullable Character emptyIcon,
         boolean appendLore,
         @Nullable String slotType,
-        @Nullable String inventoryId
+        @Nullable String inventoryId,
+        @Nullable String visibleIf,
+        @Nullable String extensionRef
 ) {
+    /**
+     * Backward-compatible 14-argument constructor without {@code visibleIf} or {@code extensionRef}.
+     */
+    public MenuIconSpec(
+            char symbol,
+            @Nullable String condition,
+            @Nullable GuiItemSpec display,
+            int updateTicks,
+            boolean refreshOnClick,
+            long throttleMs,
+            List<MenuIconSpec> subIcons,
+            Map<String, List<String>> actions,
+            @Nullable String permission,
+            @Nullable String source,
+            @Nullable Character emptyIcon,
+            boolean appendLore,
+            @Nullable String slotType,
+            @Nullable String inventoryId
+    ) {
+        this(symbol, condition, display, updateTicks, refreshOnClick, throttleMs, subIcons, actions,
+                permission, source, emptyIcon, appendLore, slotType, inventoryId, null, null);
+    }
+
     public MenuIconSpec {
         updateTicks = Math.max(0, updateTicks);
         throttleMs = Math.max(-1L, throttleMs);
@@ -46,10 +71,28 @@ public record MenuIconSpec(
         source = (source == null || source.isBlank()) ? null : source.trim().toLowerCase(java.util.Locale.ROOT);
         slotType = (slotType == null || slotType.isBlank()) ? null : slotType.trim().toLowerCase(java.util.Locale.ROOT);
         inventoryId = (inventoryId == null || inventoryId.isBlank()) ? null : inventoryId.trim().toLowerCase(java.util.Locale.ROOT);
+        visibleIf = (visibleIf == null || visibleIf.isBlank()) ? null : visibleIf.trim();
+        if (extensionRef == null || extensionRef.isBlank()) {
+            extensionRef = null;
+        } else {
+            String trimmedExt = extensionRef.trim();
+            if (trimmedExt.startsWith("@ext:")) {
+                trimmedExt = trimmedExt.substring(5).trim();
+            }
+            extensionRef = trimmedExt.isEmpty() ? null : trimmedExt.toLowerCase(java.util.Locale.ROOT);
+        }
     }
 
     public boolean isDataSource() {
         return source != null;
+    }
+
+    public boolean isExtensionSource() {
+        return source != null && ("extensions".equals(source) || source.startsWith("ext:"));
+    }
+
+    public boolean isPinnedExtension() {
+        return extensionRef != null;
     }
 
     public boolean isVirtualInventory() {
@@ -73,8 +116,9 @@ public record MenuIconSpec(
     }
 
     public boolean isPureStaticDisplay() {
-        if (source != null || slotType != null) return false;
+        if (source != null || slotType != null || extensionRef != null) return false;
         if (condition != null && !condition.isBlank()) return false;
+        if (visibleIf != null && !visibleIf.isBlank()) return false;
         if (permission != null && !permission.isBlank()) return false;
         if (!subIcons.isEmpty()) return false;
         if (updateTicks > 0 || refreshOnClick) return false;

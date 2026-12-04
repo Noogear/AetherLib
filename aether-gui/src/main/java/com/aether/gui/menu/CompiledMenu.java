@@ -1,5 +1,7 @@
 package com.aether.gui.menu;
 
+import com.aether.text.placeholder.CompiledPlaceholderTemplate;
+import com.aether.text.placeholder.PlaceholderEvalScope;
 import com.aether.item.CompiledItemTemplate;
 import com.aether.item.GuiItemSpec;
 import com.aether.item.GuiItems;
@@ -61,6 +63,7 @@ public final class CompiledMenu {
     private final Pane.Builder<NormalPane, ?> templatePaneBuilder;
     private final @Nullable NormalPane sharedPane;
     private final @Nullable Component staticTitle;
+    private final CompiledPlaceholderTemplate[] compiledTitles;
     private final List<MenuAction> openActions;
     private final List<MenuAction> closeActions;
     private final boolean hasDataSources;
@@ -77,6 +80,12 @@ public final class CompiledMenu {
         this.staticTitle = (!spec.hasAnimatedTitle() && !GuiItems.containsDynamicToken(spec.primaryTitle()))
                 ? GuiItems.mm(spec.primaryTitle())
                 : null;
+        List<String> rawTitles = spec.titles();
+        CompiledPlaceholderTemplate[] preTitles = new CompiledPlaceholderTemplate[rawTitles.size()];
+        for (int i = 0; i < rawTitles.size(); i++) {
+            preTitles[i] = CompiledPlaceholderTemplate.compile(GuiItems.normalizePlaceholders(rawTitles.get(i)));
+        }
+        this.compiledTitles = preTitles;
         this.openActions = compileActionList(spec.openActions(), registry);
         this.closeActions = compileActionList(spec.closeActions(), registry);
 
@@ -164,20 +173,22 @@ public final class CompiledMenu {
             MenuSession session,
             @Nullable Consumer<NormalWindow.Builder> customizer
     ) {
-        MenuSession safeSession = session != null ? session : MenuSession.EMPTY;
-        boolean needsPerOpenPane = hasDataSources
-                || hasVirtualInventories
-                || !safeSession.signals().isEmpty()
-                || !safeSession.viewerSignals().isEmpty();
+        try (PlaceholderEvalScope ignored = PlaceholderEvalScope.open()) {
+            MenuSession safeSession = session != null ? session : MenuSession.EMPTY;
+            boolean needsPerOpenPane = hasDataSources
+                    || hasVirtualInventories
+                    || !safeSession.signals().isEmpty()
+                    || !safeSession.viewerSignals().isEmpty();
 
-        Pane pane;
-        if (!needsPerOpenPane) {
-            pane = sharedPane != null ? sharedPane : templatePaneBuilder.copy().setFrozen(true).build();
-        } else {
-            pane = buildDynamicPane(player, safeSession);
+            Pane pane;
+            if (!needsPerOpenPane) {
+                pane = sharedPane != null ? sharedPane : templatePaneBuilder.copy().setFrozen(true).build();
+            } else {
+                pane = buildDynamicPane(player, safeSession);
+            }
+            Consumer<NormalWindow.Builder> mergedCustomizer = combineCustomizers(safeSession.windowCustomizer(), customizer);
+            openPane(parent, player, pane, titleOverride, safeSession, mergedCustomizer);
         }
-        Consumer<NormalWindow.Builder> mergedCustomizer = combineCustomizers(safeSession.windowCustomizer(), customizer);
-        openPane(parent, player, pane, titleOverride, safeSession, mergedCustomizer);
     }
 
     public void openCustomPane(Player player, Pane customPane, MenuSession session) {
@@ -262,6 +273,9 @@ public final class CompiledMenu {
             Player viewer,
             MenuSession windowSession
     ) {
+        if (icon.isExtensionSource()) {
+            return bindExtensionDataSource(pane, icon, viewer, windowSession);
+        }
         MenuDataSource<T> rawSource = (MenuDataSource<T>) registry.dataSource(icon.source());
         if (rawSource == null) {
             return null;
@@ -362,6 +376,55 @@ public final class CompiledMenu {
         }
 
         return null;
+    }
+
+    private Page<?> bindExtensionDataSource(
+            Pane.Builder<NormalPane, ?> pane,
+            MenuIconSpec icon,
+            Player viewer,
+            MenuSession windowSession
+    ) {
+        String rawSrc = icon.source();
+        String targetMenu = (rawSrc != null && rawSrc.startsWith("ext:") && rawSrc.length() > 4)
+                ? rawSrc.substring(4).trim()
+                : spec.id();
+        java.util.Set<String> pinnedIds = new java.util.HashSet<>();
+        for (MenuIconSpec s : spec.icons().values()) {
+            if (s.isPinnedExtension()) {
+                pinnedIds.add(s.extensionRef());
+            }
+        }
+        List<MenuExtensionItem> visible = new ArrayList<>();
+        for (MenuExtensionItem ext : registry.menuExtensions(targetMenu)) {
+            if (!pinnedIds.contains(ext.id()) && ext.isVisible(viewer, windowSession, registry)) {
+                visible.add(ext);
+            }
+        }
+        int pageSize = Math.max(1, spec.countSymbol(icon.symbol()));
+        long throttle = icon.throttleMs() >= 0L ? icon.throttleMs() : spec.minClickDelayMs();
+        @Nullable Item emptyItem = buildEmptyItem(icon, viewer, windowSession);
+        if (visible.isEmpty()) {
+            Page<Item> emptyPage = Page.of(emptyItem != null ? List.of(emptyItem) : List.of(), pageSize);
+            bindPageToSession(icon, windowSession, emptyPage);
+            pane.addIngredient(icon.symbol(), emptyPage);
+            return emptyPage;
+        }
+        Page<MenuExtensionItem> page = Page.of(visible, pageSize);
+        bindPageToSession(icon, windowSession, page);
+        pane.addIngredient(icon.symbol(), page, ext -> {
+            ItemBuilder b = Item.builder()
+                    .setItemProvider(ctx -> renderExtensionItem(ext, ctx.player(), windowSession));
+            if (throttle > 0L) {
+                b.addClickGuard(ItemGuards.throttle(throttle));
+            }
+            if (ext.clickHandler() != null) {
+                b.addClickHandler(click -> ext.clickHandler().accept(
+                        new ActionContext(click, click.player(), windowSession, registry, List.of())
+                ));
+            }
+            return Element.item(b.build());
+        });
+        return page;
     }
 
     private void bindPageToSession(MenuIconSpec icon, MenuSession session, Page<?> page) {
@@ -479,6 +542,7 @@ public final class CompiledMenu {
                 prototype,
                 iconSpec.appendLore(),
                 skull,
+                viewer,
                 render.multiLineLore(),
                 langPre,
                 merged
@@ -493,14 +557,16 @@ public final class CompiledMenu {
             MenuSession session,
             @Nullable Consumer<NormalWindow.Builder> customizer
     ) {
-        Window.Builder<?, ?> builder = buildWindow(pane, player, titleOverride, session);
-        if (customizer != null && builder instanceof NormalWindow.Builder normalBuilder) {
-            customizer.accept(normalBuilder);
-        }
-        if (parent != null) {
-            parent.navigate(builder);
-        } else {
-            builder.open(player);
+        try (PlaceholderEvalScope ignored = PlaceholderEvalScope.open()) {
+            Window.Builder<?, ?> builder = buildWindow(pane, player, titleOverride, session);
+            if (customizer != null && builder instanceof NormalWindow.Builder normalBuilder) {
+                customizer.accept(normalBuilder);
+            }
+            if (parent != null) {
+                parent.navigate(builder);
+            } else {
+                builder.open(player);
+            }
         }
     }
 
@@ -532,6 +598,7 @@ public final class CompiledMenu {
             Plugin plugin = registry.plugin();
             if (plugin != null && plugin.isEnabled()) {
                 AtomicReference<ScheduledTask> animTask = new AtomicReference<>();
+                AtomicReference<Component> lastRenderedTitle = new AtomicReference<>(title);
                 AtomicInteger frame = new AtomicInteger(0);
                 long period = Math.max(1L, spec.titleUpdateTicks());
                 builder.addOpenHandler(window -> {
@@ -540,8 +607,13 @@ public final class CompiledMenu {
                             t.cancel();
                             return;
                         }
-                        int idx = frame.incrementAndGet() % spec.titles().size();
-                        window.setTitle(resolveTitle(player, safeSession, idx));
+                        try (PlaceholderEvalScope ignored = PlaceholderEvalScope.open()) {
+                            int idx = frame.incrementAndGet() % spec.titles().size();
+                            Component nextTitle = resolveTitle(player, safeSession, idx);
+                            if (!Objects.equals(lastRenderedTitle.getAndSet(nextTitle), nextTitle)) {
+                                window.setTitle(nextTitle);
+                            }
+                        }
                     }, null, period, period);
                     animTask.set(task);
                 });
@@ -560,10 +632,14 @@ public final class CompiledMenu {
         if (staticTitle != null && index == 0) {
             return staticTitle;
         }
-        String raw = spec.titles().get(index % spec.titles().size());
+        int slot = index % spec.titles().size();
+        String raw = spec.titles().get(slot);
         String expanded = MenuLocalization.expand(raw, player, registry);
         TagResolver[] merged = mergePlayerResolver(player, session.resolveResolvers(player));
-        return GuiItems.mm(expanded, merged);
+        if (expanded.equals(raw) && slot < compiledTitles.length) {
+            return GuiItems.mmWithCompiled(compiledTitles[slot], player, player, merged);
+        }
+        return GuiItems.mmWithPlaceholders(player, player, expanded, merged);
     }
 
     private Item compileStaticOrSharedIcon(
@@ -582,12 +658,19 @@ public final class CompiledMenu {
         List<CompiledVariant> variants = compiledVariantsBySymbol.getOrDefault(iconSpec.symbol(), compileVariants(iconSpec));
         CompiledVariant primary = variants.getLast();
 
+        MenuIconSpec fallbackIcon = iconSpec.emptyIcon() != null ? spec.icon(iconSpec.emptyIcon()) : null;
+        CompiledVariant fallbackVariant = fallbackIcon != null ? compileVariant(fallbackIcon) : null;
+        if (iconSpec.isPinnedExtension()) {
+            return compilePinnedExtensionIcon(iconSpec, fallbackVariant, sessionSignals, sessionViewerSignals, pageSignals);
+        }
+
         boolean hasExternalSignals = boundSignals.length > 0 || boundViewerSignals.length > 0
                 || !sessionSignals.isEmpty() || !sessionViewerSignals.isEmpty() || !pageSignals.isEmpty();
 
         ItemBuilder builder = Item.builder();
 
         if (!hasExternalSignals
+                && iconSpec.visibleIf() == null
                 && variants.size() == 1
                 && primary.condition == MenuCondition.ALWAYS_TRUE
                 && MenuIconSpec.isDisplayStatic(primary.display)
@@ -601,17 +684,11 @@ public final class CompiledMenu {
             builder.setItemProvider(ctx -> {
                 Player viewer = ctx.player();
                 MenuSession session = extractSession(ctx.window);
+                if (iconSpec.visibleIf() != null && !registry.evaluateCondition(iconSpec.visibleIf(), viewer, session)) {
+                    return renderVariantStack(fallbackVariant, viewer, session);
+                }
                 CompiledVariant active = selectVariant(variants, viewer, session);
-                if (active == null || active.template == null) {
-                    return ItemStack.empty();
-                }
-                if (active.staticStack != null) {
-                    return active.staticStack;
-                }
-                MenuSession.ResolvedRender render = session.resolveRender(viewer);
-                TagResolver[] merged = mergePlayerResolver(viewer, render.resolvers());
-                UnaryOperator<String> langPre = s -> MenuLocalization.expand(s, viewer, registry);
-                return active.template.render(viewer, render.multiLineLore(), langPre, merged);
+                return renderVariantStack(active, viewer, session);
             });
         }
 
@@ -646,6 +723,9 @@ public final class CompiledMenu {
         if (iconSpec.hasActions()) {
             builder.addClickHandler(click -> {
                 MenuSession session = extractSession(click.window());
+                if (iconSpec.visibleIf() != null && !registry.evaluateCondition(iconSpec.visibleIf(), click.player(), session)) {
+                    return;
+                }
                 CompiledVariant active = selectVariant(variants, click.player(), session);
                 if (active != null) {
                     active.dispatchClick(click, session, registry);
@@ -653,6 +733,71 @@ public final class CompiledMenu {
             });
         }
 
+        return builder.build();
+    }
+
+    private ItemStack renderVariantStack(@Nullable CompiledVariant variant, Player viewer, MenuSession session) {
+        if (variant == null || variant.template == null) {
+            return ItemStack.empty();
+        }
+        if (variant.staticStack != null) {
+            return variant.staticStack;
+        }
+        MenuSession.ResolvedRender render = session.resolveRender(viewer);
+        TagResolver[] merged = mergePlayerResolver(viewer, render.resolvers());
+        UnaryOperator<String> langPre = s -> MenuLocalization.expand(s, viewer, registry);
+        return variant.template.render(viewer, render.multiLineLore(), langPre, merged);
+    }
+
+    private ItemStack renderExtensionItem(MenuExtensionItem ext, Player viewer, MenuSession session) {
+        GuiItemSpec display = ext.displaySupplier().apply(session);
+        if (display == null) {
+            return ItemStack.empty();
+        }
+        CompiledItemTemplate template = CompiledItemTemplate.compile(display, Material.STONE);
+        MenuSession.ResolvedRender render = session.resolveRender(viewer);
+        TagResolver[] merged = mergePlayerResolver(viewer, render.resolvers());
+        UnaryOperator<String> langPre = s -> MenuLocalization.expand(s, viewer, registry);
+        return template.render(viewer, render.multiLineLore(), langPre, merged);
+    }
+
+    private Item compilePinnedExtensionIcon(
+            MenuIconSpec iconSpec,
+            @Nullable CompiledVariant fallbackVariant,
+            List<Signal<?>> sessionSignals,
+            List<KeyedSignal<UUID, ?>> sessionViewerSignals,
+            List<Signal<?>> pageSignals
+    ) {
+        ItemBuilder builder = Item.builder()
+                .setItemProvider(ctx -> {
+                    Player viewer = ctx.player();
+                    MenuSession session = extractSession(ctx.window);
+                    if (iconSpec.visibleIf() != null && !registry.evaluateCondition(iconSpec.visibleIf(), viewer, session)) {
+                        return renderVariantStack(fallbackVariant, viewer, session);
+                    }
+                    MenuExtensionItem ext = registry.findMenuExtension(spec.id(), iconSpec.extensionRef()).orElse(null);
+                    if (ext == null || !ext.isVisible(viewer, session, registry)) {
+                        return renderVariantStack(fallbackVariant, viewer, session);
+                    }
+                    return renderExtensionItem(ext, viewer, session);
+                });
+        for (Signal<?> sig : sessionSignals) builder.dependsOn(sig);
+        for (KeyedSignal<UUID, ?> ks : sessionViewerSignals) builder.dependsOn(ks, ctx -> ctx.player().getUniqueId());
+        for (Signal<?> sig : pageSignals) builder.dependsOn(sig);
+        long throttle = iconSpec.throttleMs() >= 0L ? iconSpec.throttleMs() : spec.minClickDelayMs();
+        if (throttle > 0L) {
+            builder.addClickGuard(ItemGuards.throttle(throttle));
+        }
+        builder.addClickHandler(click -> {
+            MenuSession session = extractSession(click.window());
+            if (iconSpec.visibleIf() != null && !registry.evaluateCondition(iconSpec.visibleIf(), click.player(), session)) {
+                return;
+            }
+            MenuExtensionItem ext = registry.findMenuExtension(spec.id(), iconSpec.extensionRef()).orElse(null);
+            if (ext != null && ext.isVisible(click.player(), session, registry) && ext.clickHandler() != null) {
+                ext.clickHandler().accept(new ActionContext(click, click.player(), session, registry, List.of()));
+            }
+        });
         return builder.build();
     }
 

@@ -8,6 +8,9 @@ import com.aether.gui.menu.MenuIconSpec;
 import com.aether.gui.menu.MenuRegistry;
 import com.aether.gui.menu.MenuSession;
 import com.aether.gui.menu.MenuSpec;
+import com.aether.prompt.ChatPromptManager;
+import com.aether.prompt.DialogAdapter;
+import com.aether.prompt.PromptHub;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
@@ -44,13 +47,7 @@ public final class GuiPrompts {
     }
 
     public static @Nullable DialogAdapter loadPaperDialogAdapter() {
-        try {
-            Class.forName(DIALOG_CLASS);
-            Class<?> impl = Class.forName(DIALOG_BACKEND_CLASS);
-            return (DialogAdapter) impl.getDeclaredConstructor().newInstance();
-        } catch (Throwable ignored) {
-            return null;
-        }
+        return PromptHub.loadPaperDialogAdapter();
     }
 
     public static void openTextInput(

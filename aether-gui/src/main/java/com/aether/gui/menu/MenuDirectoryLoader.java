@@ -66,6 +66,15 @@ public final class MenuDirectoryLoader {
      * and parses/compiles every {@code *.yml} / {@code *.yaml} file in {@code menusDir}.
      */
     public LoadReport loadAll() {
+        return loadAll(true);
+    }
+
+    /**
+     * Loads all YAML menus from {@code menusDir}. When {@code clearExisting} is {@code false},
+     * menus are merged into the shared {@link MenuRegistry} without wiping menus loaded from
+     * other directories (ideal for mounting addon menu directories onto a host).
+     */
+    public LoadReport loadAll(boolean clearExisting) {
         List<String> loaded = new ArrayList<>();
         List<String> errors = new ArrayList<>();
         try {
@@ -77,7 +86,9 @@ public final class MenuDirectoryLoader {
         }
 
         Map<String, CompiledMenu> previousMenus = registry.menusSnapshot();
-        registry.clearMenus();
+        if (clearExisting) {
+            registry.clearMenus();
+        }
         List<Path> files;
         try (Stream<Path> stream = Files.walk(menusDir)) {
             files = stream

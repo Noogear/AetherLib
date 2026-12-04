@@ -1,6 +1,8 @@
 package com.aether.gui.menu;
 
 import com.aether.config.paper.MessageBundle;
+import com.aether.text.placeholder.CompiledPlaceholderTemplate;
+import com.aether.text.placeholder.PlaceholderEvalScope;
 import com.aether.item.GuiItemSpec;
 import com.aether.item.GuiItems;
 import net.kyori.adventure.sound.Sound;
@@ -525,7 +527,7 @@ public interface MenuAction {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
                 String expanded = MenuLocalization.expand(payload, player, registry);
-                player.sendMessage(GuiItems.mm(expanded, mergePlayer(player, session.resolveResolvers(player))));
+                player.sendMessage(GuiItems.mmWithPlaceholders(player, player, expanded, mergePlayer(player, session.resolveResolvers(player))));
             }
         };
     }
@@ -545,7 +547,7 @@ public interface MenuAction {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
                 String expanded = MenuLocalization.expand(payload, player, registry);
-                player.sendActionBar(GuiItems.mm(expanded, mergePlayer(player, session.resolveResolvers(player))));
+                player.sendActionBar(GuiItems.mmWithPlaceholders(player, player, expanded, mergePlayer(player, session.resolveResolvers(player))));
             }
         };
     }
@@ -581,13 +583,17 @@ public interface MenuAction {
         return new PlayerAwareAction() {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
-                TagResolver[] merged = mergePlayer(player, session.resolveResolvers(player));
-                String expTitle = MenuLocalization.expand(rawTitle, player, registry);
-                String expSub = MenuLocalization.expand(rawSub, player, registry);
-                Title title = finalTimes != null
-                        ? Title.title(GuiItems.mm(expTitle, merged), GuiItems.mm(expSub, merged), finalTimes)
-                        : Title.title(GuiItems.mm(expTitle, merged), GuiItems.mm(expSub, merged));
-                player.showTitle(title);
+                try (PlaceholderEvalScope ignored = PlaceholderEvalScope.open()) {
+                    TagResolver[] merged = mergePlayer(player, session.resolveResolvers(player));
+                    String expTitle = MenuLocalization.expand(rawTitle, player, registry);
+                    String expSub = MenuLocalization.expand(rawSub, player, registry);
+                    Component titleComp = GuiItems.mmWithPlaceholders(player, player, expTitle, merged);
+                    Component subComp = GuiItems.mmWithPlaceholders(player, player, expSub, merged);
+                    Title title = finalTimes != null
+                            ? Title.title(titleComp, subComp, finalTimes)
+                            : Title.title(titleComp, subComp);
+                    player.showTitle(title);
+                }
             }
         };
     }
@@ -605,26 +611,35 @@ public interface MenuAction {
 
     private static MenuAction compilePlayerCommandAction(String payload) {
         if (payload.isEmpty()) return NOOP;
-        boolean hasTokens = payload.indexOf('{') >= 0;
+        boolean hasBrace = payload.indexOf('{') >= 0;
+        CompiledPlaceholderTemplate papi = CompiledPlaceholderTemplate.compile(payload);
+        boolean hasPapi = papi.hasPercentTokens();
         return new PlayerAwareAction() {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
-                player.performCommand(hasTokens ? expandCommandTokens(payload, player, session) : payload);
+                String cmd = hasPapi ? papi.evaluatePlain(GuiItems.externalPlaceholderBackend(), player, player) : payload;
+                if (hasBrace) {
+                    cmd = expandCommandTokens(cmd, player, session);
+                }
+                player.performCommand(cmd);
             }
         };
     }
 
     private static MenuAction compileConsoleCommandAction(String payload) {
         if (payload.isEmpty()) return NOOP;
-        boolean hasTokens = payload.indexOf('{') >= 0;
+        boolean hasBrace = payload.indexOf('{') >= 0;
+        CompiledPlaceholderTemplate papi = CompiledPlaceholderTemplate.compile(payload);
+        boolean hasPapi = papi.hasPercentTokens();
         return new PlayerAwareAction() {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
                 if (Bukkit.getServer() != null) {
-                    Bukkit.dispatchCommand(
-                            Bukkit.getConsoleSender(),
-                            hasTokens ? expandCommandTokens(payload, player, session) : payload
-                    );
+                    String cmd = hasPapi ? papi.evaluatePlain(GuiItems.externalPlaceholderBackend(), player, player) : payload;
+                    if (hasBrace) {
+                        cmd = expandCommandTokens(cmd, player, session);
+                    }
+                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
                 }
             }
         };

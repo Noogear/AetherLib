@@ -45,10 +45,14 @@ publishing {
 
 tasks.named("publishToMavenLocal") {
     doLast {
-        val src = rootProject.file("gradle/aether-dual-packaging.gradle")
-        val dst = file(System.getProperty("user.home"))
-            .resolve(".m2/repository/com/aether/aether-bom/${project.version}/aether-dual-packaging.gradle")
-        dst.parentFile.mkdirs()
-        src.copyTo(dst, overwrite = true)
+        val m2Dir = file(System.getProperty("user.home"))
+            .resolve(".m2/repository/com/aether/aether-bom/${project.version}")
+        m2Dir.mkdirs()
+        for (scriptName in listOf("aether-dual-packaging.gradle", "aether-addon-packaging.gradle")) {
+            val src = rootProject.file("gradle/$scriptName")
+            if (src.exists()) {
+                src.copyTo(m2Dir.resolve(scriptName), overwrite = true)
+            }
+        }
     }
 }

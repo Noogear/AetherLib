@@ -7,7 +7,6 @@ import org.junit.jupiter.api.Test;
 import java.lang.reflect.Proxy;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -26,7 +25,7 @@ class PermissionLimitResolverTest {
         assertEquals(Integer.MAX_VALUE, PermissionLimitResolver.parseHighestPrefixLimit(player, "aether.limit.", 3));
         assertEquals(1.75, PermissionLimitResolver.parseHighestDoublePrefixLimit(player, "aether.mult.", 1.0), 1e-9);
 
-        PermissionLimitResolver resolver = new PermissionLimitResolver(null, 5_000L);
+        PermissionLimitResolver resolver = new PermissionLimitResolver(5_000L);
         assertEquals(1.75, resolver.resolveMaxDoubleLimit(player, "sell", null, "aether.mult.", Map.of(), 1.0), 1e-9);
         assertEquals(Double.POSITIVE_INFINITY,
                 resolver.resolveMaxDoubleLimit(player, "unlim", null, "aether.limit.", Map.of(), 1.0, true));

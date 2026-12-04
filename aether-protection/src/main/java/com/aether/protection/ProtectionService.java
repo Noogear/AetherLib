@@ -20,11 +20,18 @@ import org.bukkit.plugin.RegisteredListener;
 import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.ServicesManager;
 import org.jetbrains.annotations.Nullable;
+import org.slf4j.Logger;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -38,8 +45,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
 import java.util.function.Predicate;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import java.util.regex.Pattern;
 
 /**
@@ -48,7 +53,8 @@ import java.util.regex.Pattern;
  * Authorisation is resolved in two layers:
  * <ol>
  *   <li>Explicit {@link ProtectionProvider} SPI instances (registered directly or discovered via
- *       Bukkit's {@link ServicesManager}) using tri-state {@link ProviderDecision} arbitration.</li>
+ *       Bukkit's {@link ServicesManager} — including across shadow-relocated sibling Aether plugins)
+ *       using tri-state {@link ProviderDecision} arbitration for both online players and offline UUIDs.</li>
  *   <li>Synthetic Bukkit probe events ({@link ProtectionProbeEvent}) dispatched pre-{@code MONITOR}
  *       with side-effect minimisation, {@link ProtectionProbeCheckEvent} lifecycle hooks, and
  *       plugin + listener class culprit attribution.</li>
@@ -56,6 +62,7 @@ import java.util.regex.Pattern;
  */
 public final class ProtectionService {
 
+    static final String RELOCATED_PROVIDER_SUFFIX = ".aether.protection.ProtectionProvider";
     private static final int MAX_CACHE_ENTRIES = 4096;
     private static final long SERVICES_REFRESH_MS = 5_000L;
     private static final BlockFace[] PLACE_AGAINST_CANDIDATES = {
@@ -144,7 +151,6 @@ public final class ProtectionService {
 
     /**
      * Skips listeners owned by {@code pluginName} when dispatching synthetic probes.
-     * Hosts register their own integrations here instead of the library hard-coding them.
      */
     public void excludePlugin(String pluginName) {
         if (pluginName != null && !pluginName.isBlank()) {
@@ -165,7 +171,6 @@ public final class ProtectionService {
         filterEpoch.incrementAndGet();
         providerSnapshotExpiresAt = 0L;
         verdictCache.clear();
-        // Protection silently disabled is the failure mode that matters most, so log the effective values.
         ProtectionConfig active = this.config;
         logger.info(String.format(
             "Protection check: %s (mode=%s, policy=%s, cache=%ds, ignoredWorlds=%d, ignoredListeners=%d, reportCulprit=%s)",
@@ -225,7 +230,7 @@ public final class ProtectionService {
         this.ignoredPatterns = List.copyOf(patterns);
     }
 
-    // ------------------------------------------------------------------ public checks
+    // ------------------------------------------------------------------ public online checks
 
     public Verdict check(
         ProtectionAction action,
@@ -256,7 +261,7 @@ public final class ProtectionService {
         if (precheck != null) {
             return precheck;
         }
-        CacheKey cacheKey = cacheKey(ProtectionAction.PLACE, player, location);
+        CacheKey cacheKey = cacheKey(ProtectionAction.PLACE, player.getUniqueId(), location, false);
         Verdict cached = cachedVerdict(cacheKey);
         if (cached != null) {
             return cached;
@@ -296,7 +301,7 @@ public final class ProtectionService {
         if (precheck != null) {
             return precheck;
         }
-        CacheKey cacheKey = cacheKey(ProtectionAction.BREAK, player, loc);
+        CacheKey cacheKey = cacheKey(ProtectionAction.BREAK, player.getUniqueId(), loc, false);
         Verdict cached = cachedVerdict(cacheKey);
         if (cached != null) {
             return cached;
@@ -312,11 +317,6 @@ public final class ProtectionService {
         return verdict;
     }
 
-    /**
-     * Whether the player may use this container. Defaults to a break probe: "may this player modify
-     * this position" is the question protection plugins actually answer, while {@link ProbeMode#INTERACT}
-     * and {@link ProbeMode#BOTH} support container-trust setups.
-     */
     public boolean canOpenContainer(@Nullable Player player, @Nullable Block block, @Nullable BlockFace face) {
         return canOpenContainerDetailed(player, block, face).allowed();
     }
@@ -330,7 +330,7 @@ public final class ProtectionService {
         if (precheck != null) {
             return precheck;
         }
-        CacheKey cacheKey = cacheKey(ProtectionAction.OPEN_CONTAINER, player, loc);
+        CacheKey cacheKey = cacheKey(ProtectionAction.OPEN_CONTAINER, player.getUniqueId(), loc, false);
         Verdict cached = cachedVerdict(cacheKey);
         if (cached != null) {
             return cached;
@@ -358,7 +358,7 @@ public final class ProtectionService {
         if (precheck != null) {
             return precheck;
         }
-        CacheKey cacheKey = cacheKey(ProtectionAction.INTERACT, player, location);
+        CacheKey cacheKey = cacheKey(ProtectionAction.INTERACT, player.getUniqueId(), location, false);
         Verdict cached = cachedVerdict(cacheKey);
         if (cached != null) {
             return cached;
@@ -373,6 +373,54 @@ public final class ProtectionService {
         Verdict verdict = interactProbe(player, block, BlockFace.UP, ProtectionAction.INTERACT, location);
         rememberVerdict(cacheKey, verdict);
         return verdict;
+    }
+
+    // ------------------------------------------------------------------ public offline checks
+
+    /**
+     * Evaluates an automated action for an offline player UUID against all active
+     * {@link ProtectionProvider}s without dispatching synthetic Bukkit events.
+     */
+    public Verdict checkOffline(
+        ProtectionAction action,
+        @Nullable UUID playerId,
+        @Nullable Location location
+    ) {
+        if (action == null || playerId == null || location == null) {
+            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
+        }
+        if (!enabledFor(location)) {
+            return Verdict.allow(VerdictSource.DISABLED);
+        }
+        Verdict locality = checkLocality(location);
+        if (locality != null) {
+            return locality;
+        }
+        CacheKey cacheKey = cacheKey(action, playerId, location, true);
+        Verdict cached = cachedVerdict(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        Verdict outcome = evaluateProvidersOffline(action, playerId, location);
+        Verdict finalVerdict = outcome != null ? outcome : Verdict.allow(VerdictSource.PROVIDER);
+        rememberVerdict(cacheKey, finalVerdict);
+        return finalVerdict;
+    }
+
+    public boolean canPlaceOffline(@Nullable UUID playerId, @Nullable Location location) {
+        return checkOffline(ProtectionAction.PLACE, playerId, location).allowed();
+    }
+
+    public boolean canBreakOffline(@Nullable UUID playerId, @Nullable Location location) {
+        return checkOffline(ProtectionAction.BREAK, playerId, location).allowed();
+    }
+
+    public boolean canOpenContainerOffline(@Nullable UUID playerId, @Nullable Location location) {
+        return checkOffline(ProtectionAction.OPEN_CONTAINER, playerId, location).allowed();
+    }
+
+    public boolean canInteractOffline(@Nullable UUID playerId, @Nullable Location location) {
+        return checkOffline(ProtectionAction.INTERACT, playerId, location).allowed();
     }
 
     // ------------------------------------------------------------------ internals
@@ -400,7 +448,6 @@ public final class ProtectionService {
         return null;
     }
 
-    /** Combines BREAK / INTERACT verdicts according to the configured probe mode. */
     private Verdict probeContainer(Player player, Block block, BlockFace face, Location loc) {
         ProbeMode mode = config.probeMode();
         return switch (mode) {
@@ -421,7 +468,6 @@ public final class ProtectionService {
             }
             return interactVerdict;
         }
-        // ANY_ALLOW (default): allow unless both probes deny.
         if (breakVerdict.allowed() || interactVerdict.allowed()) {
             return Verdict.allow(VerdictSource.PROBE);
         }
@@ -460,7 +506,6 @@ public final class ProtectionService {
         }
     }
 
-    /** Uses Paper 1.21.4+ zero-snapshot getState(false) to avoid copying TileEntity NBT/inventories. */
     private static BlockState safeBlockState(Block target) {
         return target.getState(false);
     }
@@ -475,17 +520,10 @@ public final class ProtectionService {
         return target.getRelative(BlockFace.DOWN);
     }
 
-    /** Bypass permission is optional: hosts that do not expose one pass {@code null}. */
     private boolean bypasses(Player player) {
         return bypassPermission != null && player.hasPermission(bypassPermission);
     }
 
-    /**
-     * Evaluates registered and ServicesManager-discovered providers with tri-state semantics.
-     * Explicit {@link ProviderDecision#DENY} wins immediately; explicit {@link ProviderDecision#ALLOW}
-     * short-circuits synthetic probes if no other provider denies; {@link ProviderDecision#ABSTAIN}
-     * defers to remaining providers and synthetic probes.
-     */
     private @Nullable Verdict evaluateProviders(ProtectionAction action, Player player, Location loc) {
         List<ProtectionProvider> active = activeProviders();
         if (active.isEmpty()) {
@@ -518,34 +556,187 @@ public final class ProtectionService {
         return explicitAllow ? Verdict.allow(VerdictSource.PROVIDER) : null;
     }
 
+    private @Nullable Verdict evaluateProvidersOffline(ProtectionAction action, UUID playerId, Location loc) {
+        List<ProtectionProvider> active = activeProviders();
+        if (active.isEmpty()) {
+            return null;
+        }
+        boolean explicitAllow = false;
+        for (int i = 0, size = active.size(); i < size; i++) {
+            ProtectionProvider provider = active.get(i);
+            ProviderDecision decision;
+            try {
+                decision = provider.checkOffline(action, playerId, loc);
+            } catch (Throwable ex) {
+                logger.warn("ProtectionProvider offline error in " + provider.name() + " for " + action, ex);
+                continue;
+            }
+            if (decision == ProviderDecision.DENY) {
+                Verdict denied = Verdict.deny(
+                    VerdictSource.PROVIDER,
+                    provider.name(),
+                    provider.getClass().getName(),
+                    "provider-offline-denied"
+                );
+                logDenial(action, loc, denied);
+                return denied;
+            }
+            if (decision == ProviderDecision.ALLOW) {
+                explicitAllow = true;
+            }
+        }
+        return explicitAllow ? Verdict.allow(VerdictSource.PROVIDER) : null;
+    }
+
     private List<ProtectionProvider> activeProviders() {
         long now = clockMillis.getAsLong();
         if (now < providerSnapshotExpiresAt) {
             return providerSnapshot;
         }
         List<ProtectionProvider> combined = new ArrayList<>(providers);
+        Set<Object> seenRaw = Collections.newSetFromMap(new IdentityHashMap<>());
+        seenRaw.addAll(providers);
         try {
             Server server = Bukkit.getServer();
             if (server != null) {
                 ServicesManager sm = server.getServicesManager();
                 if (sm != null) {
-                    Collection<RegisteredServiceProvider<ProtectionProvider>> regs =
-                        sm.getRegistrations(ProtectionProvider.class);
-                    for (RegisteredServiceProvider<ProtectionProvider> reg : regs) {
-                        ProtectionProvider p = reg.getProvider();
-                        if (p != null && !combined.contains(p)) {
-                            combined.add(p);
-                        }
-                    }
+                    collectProvidersFromServicesManager(sm, combined, seenRaw);
                 }
             }
         } catch (Throwable ignored) {
-            // Safe fallback when running outside a full Bukkit server (e.g. unit tests).
         }
         List<ProtectionProvider> frozen = combined.isEmpty() ? List.of() : List.copyOf(combined);
         this.providerSnapshot = frozen;
         this.providerSnapshotExpiresAt = now + SERVICES_REFRESH_MS;
         return frozen;
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static void collectProvidersFromServicesManager(
+        ServicesManager sm,
+        List<ProtectionProvider> target,
+        Set<Object> seenRaw
+    ) {
+        Collection<RegisteredServiceProvider<ProtectionProvider>> regs =
+            sm.getRegistrations(ProtectionProvider.class);
+        for (RegisteredServiceProvider<ProtectionProvider> reg : regs) {
+            ProtectionProvider p = reg.getProvider();
+            if (p != null && seenRaw.add(p)) {
+                target.add(p);
+            }
+        }
+        for (Class<?> serviceType : sm.getKnownServices()) {
+            if (serviceType == ProtectionProvider.class || !matchesRelocatedProvider(serviceType)) {
+                continue;
+            }
+            Collection<RegisteredServiceProvider<?>> foreignRegs = (Collection) sm.getRegistrations((Class) serviceType);
+            for (RegisteredServiceProvider<?> reg : foreignRegs) {
+                Object raw = reg.getProvider();
+                if (raw == null || !seenRaw.add(raw)) {
+                    continue;
+                }
+                ProtectionProvider bridged = bridgeForeignProvider(serviceType, raw);
+                if (bridged != null) {
+                    target.add(bridged);
+                }
+            }
+        }
+    }
+
+    static boolean matchesRelocatedProvider(Class<?> serviceType) {
+        String name = serviceType.getName();
+        return name.endsWith(RELOCATED_PROVIDER_SUFFIX) || "com.aether.protection.ProtectionProvider".equals(name);
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    static @Nullable ProtectionProvider bridgeForeignProvider(Class<?> serviceInterface, Object instance) {
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            Method nameMethod = serviceInterface.getMethod("name");
+            MethodHandle nameHandle = lookup.unreflect(nameMethod);
+
+            Method checkMethod = null;
+            Method offlineMethod = null;
+            for (Method m : serviceInterface.getMethods()) {
+                if ("check".equals(m.getName()) && m.getParameterCount() == 3
+                        && m.getParameterTypes()[1] == Player.class
+                        && m.getParameterTypes()[2] == Location.class) {
+                    checkMethod = m;
+                } else if ("checkOffline".equals(m.getName()) && m.getParameterCount() == 3
+                        && m.getParameterTypes()[1] == UUID.class
+                        && m.getParameterTypes()[2] == Location.class) {
+                    offlineMethod = m;
+                }
+            }
+            if (checkMethod == null) {
+                return null;
+            }
+            Class<?> remoteActionClass = checkMethod.getParameterTypes()[0];
+            Class<?> remoteDecisionClass = checkMethod.getReturnType();
+            if (!remoteActionClass.isEnum() || !remoteDecisionClass.isEnum()) {
+                return null;
+            }
+            Object[] mappedActions = new Object[ProtectionAction.values().length];
+            for (ProtectionAction localAction : ProtectionAction.values()) {
+                mappedActions[localAction.ordinal()] = Enum.valueOf((Class<Enum>) remoteActionClass, localAction.name());
+            }
+            MethodHandle checkHandle = lookup.unreflect(checkMethod);
+            MethodHandle offlineHandle = offlineMethod != null ? lookup.unreflect(offlineMethod) : null;
+            MethodHandle decisionNameHandle = lookup.findVirtual(Enum.class, "name", MethodType.methodType(String.class));
+            String resolvedName;
+            try {
+                Object n = nameHandle.invoke(instance);
+                resolvedName = n != null ? n.toString() : instance.getClass().getSimpleName();
+            } catch (Throwable ignored) {
+                resolvedName = instance.getClass().getSimpleName();
+            }
+            final String providerName = resolvedName;
+
+            return new ProtectionProvider() {
+                @Override
+                public String name() {
+                    return providerName;
+                }
+
+                @Override
+                public ProviderDecision check(ProtectionAction action, Player player, Location location) {
+                    try {
+                        Object res = checkHandle.invoke(instance, mappedActions[action.ordinal()], player, location);
+                        return mapDecision(res, decisionNameHandle);
+                    } catch (Throwable ignored) {
+                        return ProviderDecision.ABSTAIN;
+                    }
+                }
+
+                @Override
+                public ProviderDecision checkOffline(ProtectionAction action, UUID playerId, Location location) {
+                    if (offlineHandle == null) {
+                        return ProviderDecision.ABSTAIN;
+                    }
+                    try {
+                        Object res = offlineHandle.invoke(instance, mappedActions[action.ordinal()], playerId, location);
+                        return mapDecision(res, decisionNameHandle);
+                    } catch (Throwable ignored) {
+                        return ProviderDecision.ABSTAIN;
+                    }
+                }
+            };
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static ProviderDecision mapDecision(@Nullable Object remoteDecision, MethodHandle decisionNameHandle) {
+        if (remoteDecision == null) {
+            return ProviderDecision.ABSTAIN;
+        }
+        try {
+            String enumName = (String) decisionNameHandle.invoke(remoteDecision);
+            return ProviderDecision.valueOf(enumName);
+        } catch (Throwable ignored) {
+            return ProviderDecision.ABSTAIN;
+        }
     }
 
     private boolean enabledFor(@Nullable Location loc) {
@@ -623,17 +814,11 @@ public final class ProtectionService {
             try {
                 registered.callEvent(lifecycleEvent);
             } catch (Throwable ex) {
-                logger.warn("ProtectionProbeCheckEvent error in " + listenerPlugin.getName(),
-                    ex
-                );
+                logger.warn("ProtectionProbeCheckEvent error in " + listenerPlugin.getName(), ex);
             }
         }
     }
 
-    /**
-     * Returns a cached, pre-filtered {@link RegisteredListener} array for the given {@link HandlerList}.
-     * Rebuilds automatically whenever Bukkit re-bakes the HandlerList or when ignore/exclude rules change.
-     */
     RegisteredListener[] filteredListeners(HandlerList handlerList) {
         RegisteredListener[] raw = handlerList.getRegisteredListeners();
         long epoch = filterEpoch.get();
@@ -663,11 +848,6 @@ public final class ProtectionService {
         return filtered;
     }
 
-    /**
-     * Dispatches a synthetic event through pre-filtered non-MONITOR listeners, recording the first
-     * plugin + listener class that denies the event (including {@link PlayerInteractEvent#useInteractedBlock()}
-     * set to {@link Event.Result#DENY}).
-     */
     void dispatchProbeListeners(RegisteredListener[] listeners, Event event) {
         for (RegisteredListener registered : listeners) {
             Plugin listenerPlugin = registered.getPlugin();
@@ -753,16 +933,17 @@ public final class ProtectionService {
         String world,
         int x,
         int y,
-        int z
+        int z,
+        boolean offline
     ) {
     }
 
     private record CachedVerdict(Verdict verdict, long expiresAt, long cachedAt) {
     }
 
-    private static CacheKey cacheKey(ProtectionAction action, Player player, Location loc) {
+    private static CacheKey cacheKey(ProtectionAction action, UUID playerId, Location loc, boolean offline) {
         String worldName = loc.getWorld() != null ? loc.getWorld().getName() : "";
-        return new CacheKey(action, player.getUniqueId(), worldName, loc.getBlockX(), loc.getBlockY(), loc.getBlockZ());
+        return new CacheKey(action, playerId, worldName, loc.getBlockX(), loc.getBlockY(), loc.getBlockZ(), offline);
     }
 
     private @Nullable Verdict cachedVerdict(CacheKey key) {
@@ -825,12 +1006,10 @@ public final class ProtectionService {
         }
     }
 
-    /** Clears all cached verdicts. Call on config reload or region/chest changes. */
     public void invalidateCache() {
         verdictCache.clear();
     }
 
-    /** Clears cached verdicts for a specific player (e.g. on permission/trust/island change). */
     public void invalidatePlayer(@Nullable UUID playerId) {
         if (playerId == null) {
             return;
@@ -838,7 +1017,6 @@ public final class ProtectionService {
         verdictCache.keySet().removeIf(key -> playerId.equals(key.playerId()));
     }
 
-    /** Clears cached verdicts for a specific block location across all players and actions. */
     public void invalidateLocation(@Nullable Location loc) {
         if (loc == null || loc.getWorld() == null) {
             return;
@@ -856,9 +1034,6 @@ public final class ProtectionService {
         return verdictCache.size();
     }
 
-    // ------------------------------------------------------------------ public probe helpers
-
-    /** Listeners owned by the host plugin, or by a plugin excluded via {@link #excludePlugin}, never see probes. */
     public boolean isExcludedProbeListener(@Nullable Plugin ownerPlugin, Plugin listenerPlugin) {
         if (ownerPlugin != null && listenerPlugin == ownerPlugin) {
             return true;

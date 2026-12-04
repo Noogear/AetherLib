@@ -1,6 +1,6 @@
 package com.aether.packet;
 
-import com.aether.config.paper.ParticleSpec;
+import com.aether.text.ParticleSpec;
 import com.aether.runtime.spatial.BlockPos;
 import com.github.retrooper.packetevents.protocol.particle.Particle;
 import com.github.retrooper.packetevents.protocol.particle.data.ParticleBlockStateData;
