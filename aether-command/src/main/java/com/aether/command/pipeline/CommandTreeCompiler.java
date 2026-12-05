@@ -289,7 +289,7 @@ public final class CommandTreeCompiler {
             if (target == null || !target.isAvailable(source)) {
                 continue;
             }
-            if (target.permissions().isEmpty()) {
+            if (!target.hideWithoutPerm() || target.permissions().isEmpty()) {
                 return true;
             }
             for (String permission : target.permissions()) {

@@ -209,7 +209,10 @@ public final class MethodHandleInvoker {
         Perm methodPerm = method.getAnnotation(Perm.class);
         Perm permission = methodPerm != null ? methodPerm : classPerm;
         if (permission != null) {
-            spec.perm(Arrays.stream(permission.value()).map(propertyResolver).toArray(String[]::new));
+            spec.perm(Arrays.stream(permission.value()).map(propertyResolver).toArray(String[]::new))
+                    .permissionMetadata(permission.def(),
+                            Arrays.stream(permission.bundles()).map(propertyResolver).toList(),
+                            permission.hideWithoutPerm(), propertyResolver.apply(permission.description()));
         }
 
         Cooldown cd = method.getAnnotation(Cooldown.class);

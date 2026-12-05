@@ -160,6 +160,58 @@ class AetherExtensionTest {
         }
     }
 
+    @Test
+    void addonResourcesFollowDagAndLocalSeedingCannotSeeDependenciesOrParent(@TempDir Path tmp) throws Exception {
+        Path parentJar = resourceJar(tmp, "parent", Map.of("lang/en.yml", "parent", "lang/zh.yml", "parent",
+                "core/private.txt", "blocked", "api/public.txt", "parent"));
+        Path leafJar = resourceJar(tmp, "leaf", Map.of("lang/en.yml", "leaf", "dependency.yml", "leaf"));
+        Path middleJar = resourceJar(tmp, "middle", Map.of("lang/en.yml", "middle"));
+        Path rootJar = resourceJar(tmp, "root", Map.of("lang/en.yml", "root", "api/public.txt", "local"));
+        try (var parent = new java.net.URLClassLoader(new java.net.URL[]{parentJar.toUri().toURL()}, null);
+             var leaf = new DagAddonClassLoader("leaf", leafJar, parent, List.of("core"), List.of("api"), List.of());
+             var middle = new DagAddonClassLoader("middle", middleJar, parent, List.of("core"), List.of("api"), List.of(leaf));
+             var root = new DagAddonClassLoader("root", rootJar, parent, List.of("core"), List.of("api"), List.of(middle, leaf))) {
+            leaf.addDependencyLoader(root);
+            assertEquals("root", read(root.getResourceAsStream("/lang/en.yml")));
+            assertEquals("leaf", read(root.getResourceAsStream("dependency.yml")));
+            assertEquals("parent", read(root.getResourceAsStream("lang/zh.yml")));
+            assertEquals("parent", read(root.getResourceAsStream("api/public.txt")));
+            assertEquals("root", read(root.openLocalResource("lang/en.yml")));
+            assertNull(root.openLocalResource("dependency.yml"));
+            assertNull(root.findLocalResource("lang/zh.yml"));
+            assertNull(root.getResource("core/private.txt"));
+            assertNull(root.getResourceAsStream("core/private.txt"));
+            assertFalse(root.getResources("core/private.txt").hasMoreElements());
+            assertNull(root.getResource("absent"));
+            var names = new ArrayList<String>();
+            var resources = root.getResources("lang/en.yml");
+            while (resources.hasMoreElements()) {
+                var connection = resources.nextElement().openConnection();
+                connection.setUseCaches(false);
+                names.add(read(connection.getInputStream()));
+            }
+            assertEquals(List.of("root", "middle", "leaf", "parent"), names);
+        }
+    }
+
+    private static String read(java.io.InputStream input) throws IOException {
+        try (input) {
+            return new String(input.readAllBytes(), StandardCharsets.UTF_8);
+        }
+    }
+
+    private static Path resourceJar(Path root, String name, Map<String, String> entries) throws IOException {
+        Path jar = root.resolve(name + ".jar");
+        try (var out = new JarOutputStream(Files.newOutputStream(jar))) {
+            for (var entry : entries.entrySet()) {
+                out.putNextEntry(new JarEntry(entry.getKey()));
+                out.write(entry.getValue().getBytes(StandardCharsets.UTF_8));
+                out.closeEntry();
+            }
+        }
+        return jar;
+    }
+
     private static Path compileToJar(Path root, String name, Map<String, String> sources, List<Path> classpath) throws IOException {
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         assertNotNull(compiler, "JDK javac required for classloader test");

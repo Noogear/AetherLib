@@ -29,6 +29,7 @@ public final class DynamicBranchProxy {
         String ownerId();
         boolean isAvailable(CommandSourceStack source);
         List<String> permissions();
+        default boolean hideWithoutPerm() { return true; }
         boolean hasPermission(CommandSender sender, String permission);
         boolean hasSuggester(int argIndex);
         int execute(CommandContext<CommandSourceStack> ctx, int presentArgCount) throws CommandSyntaxException;
@@ -87,8 +88,8 @@ public final class DynamicBranchProxy {
 
     public boolean testRequires(CommandSourceStack source) {
         BranchTarget target = targetRef.get();
-        return target != null && target.isAvailable(source) && allows(target.permissions(),
-                permission -> target.hasPermission(source.getSender(), permission));
+        return target != null && target.isAvailable(source) && (!target.hideWithoutPerm() || allows(
+                target.permissions(), permission -> target.hasPermission(source.getSender(), permission)));
     }
 
     public static boolean allows(List<String> permissions, Predicate<String> check) {

@@ -3,10 +3,16 @@ package com.aether.extension;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
+import java.io.InputStream;
+import java.net.JarURLConnection;
 import java.net.URL;
 import java.net.URLClassLoader;
 import java.nio.file.Path;
 import java.util.Collection;
+import java.util.Collections;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -43,6 +49,9 @@ public final class DagAddonClassLoader extends URLClassLoader {
     private static final ThreadLocal<Set<DagAddonClassLoader>> ACTIVE_LOOKUPS = ThreadLocal.withInitial(HashSet::new);
 
     private final String addonId;
+    private final URL addonUrl;
+    private final List<String> blockedResourcePrefixes;
+    private final List<String> parentFirstResourcePrefixes;
     private final List<String> blockedPrefixes;
     private final List<String> parentFirstPrefixes;
     private final CopyOnWriteArrayList<ClassLoader> dependencyLoaders = new CopyOnWriteArrayList<>();
@@ -69,6 +78,9 @@ public final class DagAddonClassLoader extends URLClassLoader {
             }
         }
         this.parentFirstPrefixes = List.copyOf(mergedParent);
+        this.addonUrl = getURLs()[0];
+        this.blockedResourcePrefixes = resourcePrefixes(this.blockedPrefixes);
+        this.parentFirstResourcePrefixes = resourcePrefixes(parentFirstPrefixes);
         if (initialDependencyLoaders != null) {
             for (ClassLoader cl : initialDependencyLoaders) {
                 if (cl != null && cl != this && !this.dependencyLoaders.contains(cl)) {
@@ -123,8 +135,8 @@ public final class DagAddonClassLoader extends URLClassLoader {
                 return fromDep;
             }
 
-            // 3. Fallback to parent (server/Paper plugin classpath)
-            return super.loadClass(name, resolve);
+            // The addon JAR has already been searched.
+            return resolveIfNeeded(getParent().loadClass(name), resolve);
         }
     }
 
@@ -185,6 +197,124 @@ public final class DagAddonClassLoader extends URLClassLoader {
                 visited.remove(this);
             }
         }
+    }
+
+    @Override
+    public @Nullable URL getResource(String name) {
+        String path = resourcePath(name);
+        if (path == null) return null;
+        if (matches(parentFirstResourcePrefixes, path)) return super.getResource(path);
+        URL found = findResource(path);
+        if (found == null && !dependencyLoaders.isEmpty()) {
+            Set<ClassLoader> visited = new HashSet<>();
+            visited.add(this);
+            found = findDependencyResource(path, visited);
+        }
+        return found != null ? found : getParent().getResource(path);
+    }
+
+    @Override
+    public Enumeration<URL> getResources(String name) throws IOException {
+        String path = resourcePath(name);
+        if (path == null) return Collections.emptyEnumeration();
+        if (matches(parentFirstResourcePrefixes, path)) return super.getResources(path);
+        Map<String, URL> resources = new LinkedHashMap<>();
+        collectAddonResources(path, new HashSet<>(), resources);
+        addResources(resources, getParent().getResources(path));
+        return Collections.enumeration(resources.values());
+    }
+
+    @Override
+    public @Nullable InputStream getResourceAsStream(String name) {
+        return open(getResource(name));
+    }
+
+    public @Nullable URL findLocalResource(String name) {
+        String path = resourcePath(name);
+        if (path == null) return null;
+        URL resource = findResource(path);
+        if (resource == null) return null;
+        try {
+            if (resource.openConnection() instanceof JarURLConnection jar
+                    && jar.getJarFileURL().toExternalForm().equals(addonUrl.toExternalForm())) {
+                return resource;
+            }
+        } catch (IOException ignored) {
+        }
+        return null;
+    }
+
+    public @Nullable InputStream openLocalResource(String name) {
+        return open(findLocalResource(name));
+    }
+
+    private @Nullable URL findDependencyResource(String path, Set<ClassLoader> visited) {
+        for (ClassLoader dependency : dependencyLoaders) {
+            if (!visited.add(dependency)) continue;
+            URL found;
+            if (dependency instanceof DagAddonClassLoader addon) {
+                if (addon.resourcePath(path) == null) continue;
+                found = addon.findResource(path);
+                if (found == null) found = addon.findDependencyResource(path, visited);
+            } else {
+                found = dependency.getResource(path);
+            }
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private void collectAddonResources(String path, Set<ClassLoader> visited, Map<String, URL> resources)
+            throws IOException {
+        if (!visited.add(this) || resourcePath(path) == null) return;
+        addResources(resources, findResources(path));
+        for (ClassLoader dependency : dependencyLoaders) {
+            if (dependency instanceof DagAddonClassLoader addon) {
+                addon.collectAddonResources(path, visited, resources);
+            } else if (visited.add(dependency)) {
+                addResources(resources, dependency.getResources(path));
+            }
+        }
+    }
+
+    private static void addResources(Map<String, URL> resources, Enumeration<URL> found) {
+        while (found.hasMoreElements()) {
+            URL url = found.nextElement();
+            resources.putIfAbsent(url.toExternalForm(), url);
+        }
+    }
+
+    private @Nullable String resourcePath(String name) {
+        if (name == null) return null;
+        int start = 0;
+        while (start < name.length() && name.charAt(start) == '/') start++;
+        String path = name.substring(start);
+        if (path.isEmpty() || path.indexOf('\\') >= 0 || path.contains("//")
+                || path.startsWith("./") || path.startsWith("../") || path.contains("/./")
+                || path.contains("/../") || path.endsWith("/.") || path.endsWith("/..")) return null;
+        return matches(blockedResourcePrefixes, path) ? null : path;
+    }
+
+    private static @Nullable InputStream open(@Nullable URL resource) {
+        if (resource == null) return null;
+        try {
+            var connection = resource.openConnection();
+            connection.setUseCaches(false);
+            return connection.getInputStream();
+        } catch (IOException ignored) {
+            return null;
+        }
+    }
+
+    private static List<String> resourcePrefixes(List<String> prefixes) {
+        return prefixes.stream().map(prefix -> prefix.replace('.', '/')).toList();
+    }
+
+    private static boolean matches(List<String> prefixes, String name) {
+        for (String prefix : prefixes) {
+            if (name.startsWith(prefix)) return true;
+        }
+        return false;
     }
 
     private boolean isParentFirst(String name) {

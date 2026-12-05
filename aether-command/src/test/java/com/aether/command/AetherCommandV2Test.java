@@ -483,6 +483,55 @@ class AetherCommandV2Test {
         assertEquals(List.of("minecraft:plains"), group.calls);
     }
 
+    private static final class PermissionCommands {
+        @Sub("fly")
+        @Perm(value = "demo.fly", def = org.bukkit.permissions.PermissionDefault.FALSE, bundles = "demo.perks",
+                hideWithoutPerm = false, description = "Island flight")
+        public int fly() { return 7; }
+
+        @Sub("admin")
+        @Perm("demo.admin")
+        public int admin() { return 7; }
+    }
+
+    @Test
+    void marksKnownPlayerCommandsAsDeniedWhileHidingStaffCommandsAndRegistersMetadataOnce() throws Exception {
+        var registered = new java.util.HashMap<String, org.bukkit.permissions.Permission>();
+        var manager = (org.bukkit.plugin.PluginManager) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{org.bukkit.plugin.PluginManager.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getPermission" -> registered.get(args[0]);
+                    case "addPermission" -> {
+                        var permission = (org.bukkit.permissions.Permission) args[0];
+                        assertNull(registered.put(permission.getName(), permission));
+                        yield null;
+                    }
+                    default -> null;
+                });
+        var server = (org.bukkit.Server) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{org.bukkit.Server.class}, (proxy, method, args) -> manager);
+        var plugin = (Plugin) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{Plugin.class}, (proxy, method, args) -> method.getName().equals("getServer") ? server : null);
+        var messages = MessageBundle.inMemory(Map.of("command.no-permission", "denied <permission>"));
+        var commands = AetherCommands.builder(plugin).messages(AetherCommandBridge.messages(messages)).build();
+        commands.defineRootSlot("demo", "demo", List.of(), null, null, false, 8, "core", Map.of());
+        commands.attachToSlot("demo", "first", new PermissionCommands());
+        commands.attachToSlot("demo", "second", new PermissionCommands());
+        assertEquals(org.bukkit.permissions.PermissionDefault.FALSE, registered.get("demo.fly").getDefault());
+        assertEquals("Island flight", registered.get("demo.fly").getDescription());
+        assertEquals(Map.of("demo.fly", true), registered.get("demo.perks").getChildren());
+
+        var dispatcher = new CommandDispatcher<CommandSourceStack>();
+        dispatcher.getRoot().addChild(commands.buildRootNode("demo").orElseThrow());
+        var inbox = new ArrayList<Component>();
+        var guest = fakeSource(fakeSender("Guest", Set.of(), inbox, Locale.US));
+        assertEquals(0, dispatcher.execute("demo fly", guest));
+        assertEquals(List.of("denied demo.fly"), inbox.stream().map(SafeMiniMessage::plainText).toList());
+        assertThrows(com.mojang.brigadier.exceptions.CommandSyntaxException.class,
+                () -> dispatcher.execute("demo admin", guest));
+        assertEquals(7, dispatcher.execute("demo fly",
+                fakeSource(fakeSender("VIP", Set.of("demo.fly"), new ArrayList<>()))));
+    }
+
     private static List<String> completions(CommandDispatcher<CommandSourceStack> dispatcher,
                                             CommandSourceStack source, String input) {
         return dispatcher.getCompletionSuggestions(dispatcher.parse(input, source)).join()

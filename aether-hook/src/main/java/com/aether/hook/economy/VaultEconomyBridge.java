@@ -34,8 +34,19 @@ public final class VaultEconomyBridge {
                            @Nullable MethodHandle locatedDeposit, @Nullable MethodHandle asyncLocatedDeposit,
                            @Nullable MethodHandle refundableWithdraw) {}
 
+    private static final Object[] WALLET_LOCKS = new Object[64];
+    static {
+        java.util.Arrays.setAll(WALLET_LOCKS, index -> new Object());
+    }
+
     private volatile @Nullable Backend backend;
+    private volatile boolean allowOverdraft;
     private volatile @Nullable Logger logger;
+
+    public VaultEconomyBridge allowOverdraft(boolean allow) {
+        allowOverdraft = allow;
+        return this;
+    }
 
     public boolean init(@Nullable Logger logger) {
         return initIgnoring(provider -> false, logger);
@@ -194,7 +205,7 @@ public final class VaultEconomyBridge {
         try {
             BooleanSupplier refund = current.refundableWithdraw() != null
                     ? (BooleanSupplier) current.refundableWithdraw().invokeExact(player, amount)
-                    : transact(current, player, amount, true) ? () -> transact(current, player, amount, false) : null;
+                    : withdraw(current, player, amount) ? () -> transact(current, player, amount, false) : null;
             if (refund == null) return null;
             var used = new AtomicBoolean();
             return () -> used.compareAndSet(false, true) && refund.getAsBoolean();
@@ -275,7 +286,7 @@ public final class VaultEconomyBridge {
         if (amount == 0) return true;
         if (current == null) return false;
         try {
-            return (boolean) current.has().invokeExact(current.provider(), player, amount);
+            return hasFunds(current, player, amount);
         } catch (Throwable ex) {
             logFailure("has", ex);
             return false;
@@ -283,18 +294,36 @@ public final class VaultEconomyBridge {
     }
 
     public boolean withdraw(OfflinePlayer player, double amount) {
-        return transact(player, amount, true);
+        Backend current = backend;
+        if (!Double.isFinite(amount) || amount < 0) return false;
+        return amount == 0 || current != null && withdraw(current, player, amount);
     }
 
     public boolean deposit(OfflinePlayer player, double amount) {
-        return transact(player, amount, false);
-    }
-
-    private boolean transact(OfflinePlayer player, double amount, boolean withdraw) {
         Backend current = backend;
         if (!Double.isFinite(amount) || amount < 0) return false;
-        if (amount == 0) return true;
-        return current != null && transact(current, player, amount, withdraw);
+        return amount == 0 || current != null && transact(current, player, amount, false);
+    }
+
+    private boolean hasFunds(Backend current, OfflinePlayer player, double amount) throws Throwable {
+        if (!allowOverdraft && current.refundableWithdraw() == null) {
+            double balance = (double) current.balance().invokeExact(current.provider(), player);
+            if (!Double.isFinite(balance) || balance < amount) return false;
+        }
+        return (boolean) current.has().invokeExact(current.provider(), player, amount);
+    }
+
+    private boolean withdraw(Backend current, OfflinePlayer player, double amount) {
+        if (current.refundableWithdraw() != null) return transact(current, player, amount, true);
+        synchronized (WALLET_LOCKS[player.getUniqueId().hashCode() & (WALLET_LOCKS.length - 1)]) {
+            try {
+                return (allowOverdraft || hasFunds(current, player, amount))
+                        && transact(current, player, amount, true);
+            } catch (Throwable ex) {
+                logFailure("withdraw", ex);
+                return false;
+            }
+        }
     }
 
     private boolean transact(Backend current, OfflinePlayer player, double amount, boolean withdraw) {

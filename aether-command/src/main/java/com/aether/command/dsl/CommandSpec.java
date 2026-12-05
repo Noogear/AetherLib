@@ -13,6 +13,7 @@ import org.bukkit.OfflinePlayer;
 import org.bukkit.World;
 import org.bukkit.block.Biome;
 import org.bukkit.entity.Player;
+import org.bukkit.permissions.PermissionDefault;
 import org.jetbrains.annotations.Nullable;
 
 import java.time.Duration;
@@ -79,6 +80,10 @@ public final class CommandSpec {
     private final String branchKey;
     private final String derivedUsage;
     private List<String> permissions = List.of();
+    private PermissionDefault permissionDefault = PermissionDefault.OP;
+    private List<String> permissionBundles = List.of();
+    private boolean hideWithoutPerm = true;
+    private String permissionDescription = "";
     private boolean hidden;
     private boolean playerOnly;
     private String category = "general";
@@ -229,6 +234,15 @@ public final class CommandSpec {
         return this;
     }
 
+    public CommandSpec permissionMetadata(PermissionDefault def, List<String> bundles, boolean hideWithoutPerm,
+                                          String description) {
+        this.permissionDefault = Objects.requireNonNull(def);
+        this.permissionBundles = List.copyOf(bundles);
+        this.hideWithoutPerm = hideWithoutPerm;
+        this.permissionDescription = Objects.requireNonNull(description);
+        return this;
+    }
+
     public CommandSpec hidden(boolean hidden) {
         this.hidden = hidden;
         return this;
@@ -340,6 +354,10 @@ public final class CommandSpec {
     }
 
     public List<String> permissions() { return permissions; }
+    public PermissionDefault permissionDefault() { return permissionDefault; }
+    public List<String> permissionBundles() { return permissionBundles; }
+    public boolean hideWithoutPerm() { return hideWithoutPerm; }
+    public String permissionDescription() { return permissionDescription; }
     public boolean isPlayerOnly() { return playerOnly; }
     public String category() { return category; }
     public String descriptionKey() { return descriptionKey; }

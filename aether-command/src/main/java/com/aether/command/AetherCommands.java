@@ -39,7 +39,10 @@ import net.kyori.adventure.text.ComponentLike;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.permissions.Permission;
+import org.bukkit.permissions.PermissionDefault;
 import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.PluginManager;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -388,6 +391,21 @@ public final class AetherCommands {
         return attachSpec(norm::equals, spec);
     }
 
+    public static void registerPermission(PluginManager manager, String node, PermissionDefault def,
+                                          String description, Collection<String> bundles) {
+        if (manager.getPermission(node) == null) {
+            manager.addPermission(new Permission(node, description, def));
+        }
+        for (String bundle : bundles) {
+            Permission parent = manager.getPermission(bundle);
+            if (parent == null) {
+                manager.addPermission(new Permission(bundle, PermissionDefault.FALSE, Map.of(node, true)));
+            } else if (parent.getChildren().putIfAbsent(node, true) == null) {
+                parent.recalculatePermissibles();
+            }
+        }
+    }
+
     public synchronized RegistrationHandle attachSpec(Predicate<String> slotFilter, CommandSpec spec) {
         Objects.requireNonNull(slotFilter, "slotFilter");
         Objects.requireNonNull(spec, "spec");
@@ -398,6 +416,13 @@ public final class AetherCommands {
             DynamicBranchProxy existing = activeProxies.get(proxyKey(slot.slotId(), branchKey));
             if (existing != null && slotFilter.test(slot.slotId())) {
                 swaps.put(existing, createBranchTarget(slot, att));
+            }
+        }
+        if (plugin != null && !spec.permissions().isEmpty() && plugin.getServer() != null) {
+            PluginManager manager = plugin.getServer().getPluginManager();
+            for (String node : spec.permissions()) {
+                registerPermission(manager, node, spec.permissionDefault(),
+                        spec.permissionDescription(), spec.permissionBundles());
             }
         }
         attachments.add(att);
@@ -789,6 +814,11 @@ public final class AetherCommands {
             @Override
             public List<String> permissions() {
                 return spec.permissions();
+            }
+
+            @Override
+            public boolean hideWithoutPerm() {
+                return spec.hideWithoutPerm();
             }
 
             @Override
