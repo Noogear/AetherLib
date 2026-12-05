@@ -17,17 +17,20 @@ public final class EntryData {
     private final @Nullable ItemStack prototype;
     private final @Nullable OfflinePlayer skullOwner;
     private final @Nullable String iconOverride;
+    private final @Nullable Object rememberedValue;
     private final MenuSession session;
 
     private EntryData(
             @Nullable ItemStack prototype,
             @Nullable OfflinePlayer skullOwner,
             @Nullable String iconOverride,
+            @Nullable Object rememberedValue,
             MenuSession session
     ) {
         this.prototype = prototype;
         this.skullOwner = skullOwner;
         this.iconOverride = iconOverride;
+        this.rememberedValue = rememberedValue;
         this.session = Objects.requireNonNull(session, "session");
     }
 
@@ -47,6 +50,10 @@ public final class EntryData {
         return iconOverride;
     }
 
+    public @Nullable Object rememberedValue() {
+        return rememberedValue;
+    }
+
     public MenuSession session() {
         return session;
     }
@@ -55,6 +62,7 @@ public final class EntryData {
         private @Nullable ItemStack prototype;
         private @Nullable OfflinePlayer skullOwner;
         private @Nullable String iconOverride;
+        private @Nullable Object rememberedValue;
         private final MenuSession.Builder sessionBuilder;
 
         private Builder(@Nullable MenuSession parent) {
@@ -73,6 +81,12 @@ public final class EntryData {
 
         public Builder iconOverride(@Nullable String iconOverride) {
             this.iconOverride = iconOverride;
+            return this;
+        }
+
+        /** Binds an arbitrary domain snapshot to this slot via {@code RenderContext#remember(Object)}. */
+        public Builder remember(@Nullable Object value) {
+            this.rememberedValue = value;
             return this;
         }
 
@@ -112,7 +126,7 @@ public final class EntryData {
         }
 
         public EntryData build() {
-            return new EntryData(prototype, skullOwner, iconOverride, sessionBuilder.build());
+            return new EntryData(prototype, skullOwner, iconOverride, rememberedValue, sessionBuilder.build());
         }
     }
 }

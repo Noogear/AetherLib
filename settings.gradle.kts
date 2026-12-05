@@ -11,6 +11,7 @@ include(
     "aether-math",
     "aether-loop",
     "aether-runtime",
+    "aether-economy",
     "aether-database",
     "aether-text",
     "aether-prompt",

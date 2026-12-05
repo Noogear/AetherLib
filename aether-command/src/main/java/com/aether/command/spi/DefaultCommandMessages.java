@@ -33,8 +33,8 @@ public final class DefaultCommandMessages implements CommandMessages {
             Map.entry(KEY_HELP_HEADER, "<primary><bold>═══ /<root> 命令帮助</bold></primary> <muted>(<page>/<total_pages> · 共 <total> 条)</muted>"),
             Map.entry(KEY_HELP_ENTRY, " <btn_suggest:'/<root> <literal> ':'<muted>点击自动填充命令</muted>'><cmd>/<root> <usage></cmd></btn_suggest> <muted>- <desc></muted>"),
             Map.entry(KEY_HELP_EMPTY, "<muted>当前没有可用的子命令。</muted>"),
-            Map.entry(KEY_HELP_PREV, "<btn_run:'/<root> help <prev_page><cat_suffix>':'<accent>上一页</accent>'><primary>[◀ 上一页]</primary></btn_run>"),
-            Map.entry(KEY_HELP_NEXT, "<btn_run:'/<root> help <next_page><cat_suffix>':'<accent>下一页</accent>'><primary>[下一页 ▶]</primary></btn_run>")
+            Map.entry(KEY_HELP_PREV, "<btn_run:'/<root> <help_path> <prev_page><cat_suffix>':'<accent>上一页</accent>'><primary>[◀ 上一页]</primary></btn_run>"),
+            Map.entry(KEY_HELP_NEXT, "<btn_run:'/<root> <help_path> <next_page><cat_suffix>':'<accent>下一页</accent>'><primary>[下一页 ▶]</primary></btn_run>")
     );
 
     private static final Map<String, String> EN = Map.ofEntries(
@@ -55,8 +55,8 @@ public final class DefaultCommandMessages implements CommandMessages {
             Map.entry(KEY_HELP_HEADER, "<primary><bold>═══ /<root> Help</bold></primary> <muted>(<page>/<total_pages> · <total> commands)</muted>"),
             Map.entry(KEY_HELP_ENTRY, " <btn_suggest:'/<root> <literal> ':'<muted>Click to fill command</muted>'><cmd>/<root> <usage></cmd></btn_suggest> <muted>- <desc></muted>"),
             Map.entry(KEY_HELP_EMPTY, "<muted>No available subcommands.</muted>"),
-            Map.entry(KEY_HELP_PREV, "<btn_run:'/<root> help <prev_page><cat_suffix>':'<accent>Previous page</accent>'><primary>[◀ Prev]</primary></btn_run>"),
-            Map.entry(KEY_HELP_NEXT, "<btn_run:'/<root> help <next_page><cat_suffix>':'<accent>Next page</accent>'><primary>[Next ▶]</primary></btn_run>")
+            Map.entry(KEY_HELP_PREV, "<btn_run:'/<root> <help_path> <prev_page><cat_suffix>':'<accent>Previous page</accent>'><primary>[◀ Prev]</primary></btn_run>"),
+            Map.entry(KEY_HELP_NEXT, "<btn_run:'/<root> <help_path> <next_page><cat_suffix>':'<accent>Next page</accent>'><primary>[Next ▶]</primary></btn_run>")
     );
 
     @Override

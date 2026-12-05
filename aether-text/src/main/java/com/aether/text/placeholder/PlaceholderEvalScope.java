@@ -21,6 +21,7 @@ public final class PlaceholderEvalScope implements AutoCloseable {
 
     private final boolean ownsScope;
     private @Nullable Map<EvalKey, String> cache;
+    private @Nullable Map<Object, Object> frameAttrs;
 
     private PlaceholderEvalScope(boolean ownsScope) {
         this.ownsScope = ownsScope;
@@ -134,12 +135,45 @@ public final class PlaceholderEvalScope implements AutoCloseable {
         return m;
     }
 
+    @SuppressWarnings("unchecked")
+    public <T> @Nullable T frameAttr(Object key) {
+        return frameAttrs != null ? (T) frameAttrs.get(key) : null;
+    }
+
+    public void putFrameAttr(Object key, Object value) {
+        if (frameAttrs == null) {
+            frameAttrs = new HashMap<>(8);
+        }
+        if (frameAttrs.size() < 256) {
+            frameAttrs.put(key, value);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    public <T> T computeFrameAttr(Object key, java.util.function.Supplier<T> supplier) {
+        if (frameAttrs == null) {
+            frameAttrs = new HashMap<>(8);
+        }
+        Object existing = frameAttrs.get(key);
+        if (existing != null) {
+            return (T) existing;
+        }
+        T computed = supplier.get();
+        if (computed != null && frameAttrs.size() < 256) {
+            frameAttrs.put(key, computed);
+        }
+        return computed;
+    }
+
     @Override
     public void close() {
         if (ownsScope) {
             ACTIVE.remove();
             if (cache != null) {
                 cache.clear();
+            }
+            if (frameAttrs != null) {
+                frameAttrs.clear();
             }
         }
     }

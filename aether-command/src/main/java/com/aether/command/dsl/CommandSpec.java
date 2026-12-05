@@ -415,7 +415,9 @@ public final class CommandSpec {
     public CommandMeta toMeta(String slotId) {
         return new CommandMeta(
                 slotId,
-                primaryLiteral(),
+                segments.stream().takeWhile(LiteralSegment.class::isInstance)
+                        .map(LiteralSegment.class::cast).map(LiteralSegment::literal)
+                        .collect(java.util.stream.Collectors.joining(" ")),
                 primaryAliases(),
                 deriveUsage(),
                 descriptionKey,

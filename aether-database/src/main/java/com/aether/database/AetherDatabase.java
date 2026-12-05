@@ -140,6 +140,9 @@ public final class AetherDatabase implements AutoCloseable {
                 st.execute("PRAGMA synchronous=NORMAL");
                 st.execute("PRAGMA foreign_keys=ON");
                 st.execute("PRAGMA busy_timeout=" + config.sqliteBusyTimeoutMs());
+                executeOptionalPragma(st, "PRAGMA cache_size=-32000");
+                executeOptionalPragma(st, "PRAGMA temp_store=MEMORY");
+                executeOptionalPragma(st, "PRAGMA mmap_size=134217728");
             }
             this.sqliteConnection = conn;
         } else {
@@ -154,6 +157,13 @@ public final class AetherDatabase implements AutoCloseable {
             }
         }
         this.initialized = true;
+    }
+
+    private static void executeOptionalPragma(Statement st, String sql) {
+        try {
+            st.execute(sql);
+        } catch (SQLException ignored) {
+        }
     }
 
     public <T> T withConnection(SqlFunction<T> work) throws SQLException {

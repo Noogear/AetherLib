@@ -14,6 +14,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.OptionalInt;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.LongSupplier;
@@ -72,6 +73,27 @@ public final class RegionQuotaService {
             }
         }
         return null;
+    }
+
+    /**
+     * Resolves a dynamic per-region quota limit (e.g. {@code "minion_slots"}, {@code "sell_chest_slots"})
+     * pushed by the region owner plugin (such as AetherSky's Limits / Public Upgrade Tree).
+     */
+    public OptionalInt resolveQuota(@Nullable RegionIdentity region, @Nullable String quotaKey) {
+        if (region == null || quotaKey == null || quotaKey.isBlank()) {
+            return OptionalInt.empty();
+        }
+        List<RegionQuotaProvider> providers = activeProviders();
+        for (int i = 0, len = providers.size(); i < len; i++) {
+            try {
+                OptionalInt quota = providers.get(i).resolveQuota(region, quotaKey);
+                if (quota != null && quota.isPresent()) {
+                    return quota;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return OptionalInt.empty();
     }
 
     public List<RegionQuotaProvider> activeProviders() {
@@ -142,19 +164,46 @@ public final class RegionQuotaService {
             MethodHandle resolveHandle = lookup.unreflect(resolveMethod);
             MethodHandle providerHandle = lookup.findVirtual(identityClass, "provider", MethodType.methodType(String.class));
             MethodHandle idHandle = lookup.findVirtual(identityClass, "id", MethodType.methodType(String.class));
-            return loc -> {
-                try {
-                    Object remoteId = resolveHandle.invoke(instance, loc);
-                    if (remoteId == null) {
+            MethodHandle quotaHandle = null;
+            MethodHandle identityCtor = null;
+            try {
+                java.lang.reflect.Method quotaMethod = serviceInterface.getMethod("resolveQuota", identityClass, String.class);
+                quotaHandle = lookup.unreflect(quotaMethod);
+                identityCtor = lookup.findConstructor(identityClass, MethodType.methodType(void.class, String.class, String.class));
+            } catch (Throwable ignored) {
+            }
+            MethodHandle finalQuotaHandle = quotaHandle;
+            MethodHandle finalIdentityCtor = identityCtor;
+            return new RegionQuotaProvider() {
+                @Override
+                public @Nullable RegionIdentity resolveRegion(@Nullable Location loc) {
+                    try {
+                        Object remoteId = resolveHandle.invoke(instance, loc);
+                        if (remoteId == null) {
+                            return null;
+                        }
+                        String prov = (String) providerHandle.invoke(remoteId);
+                        String id = (String) idHandle.invoke(remoteId);
+                        return (prov != null && !prov.isBlank() && id != null && !id.isBlank())
+                                ? new RegionIdentity(prov, id)
+                                : null;
+                    } catch (Throwable ignored) {
                         return null;
                     }
-                    String prov = (String) providerHandle.invoke(remoteId);
-                    String id = (String) idHandle.invoke(remoteId);
-                    return (prov != null && !prov.isBlank() && id != null && !id.isBlank())
-                            ? new RegionIdentity(prov, id)
-                            : null;
-                } catch (Throwable ignored) {
-                    return null;
+                }
+
+                @Override
+                public OptionalInt resolveQuota(@Nullable RegionIdentity region, String quotaKey) {
+                    if (finalQuotaHandle == null || finalIdentityCtor == null || region == null) {
+                        return OptionalInt.empty();
+                    }
+                    try {
+                        Object remoteIdentity = finalIdentityCtor.invoke(region.provider(), region.id());
+                        Object res = finalQuotaHandle.invoke(instance, remoteIdentity, quotaKey);
+                        return res instanceof OptionalInt opt ? opt : OptionalInt.empty();
+                    } catch (Throwable ignored) {
+                        return OptionalInt.empty();
+                    }
                 }
             };
         } catch (Throwable ignored) {

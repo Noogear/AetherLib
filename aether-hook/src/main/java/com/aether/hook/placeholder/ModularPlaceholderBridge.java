@@ -234,6 +234,61 @@ public final class ModularPlaceholderBridge {
     }
 
     /**
+     * Event-driven targeted invalidation: removes only cached entries belonging to {@code namespace}
+     * (and root entries if {@code namespace} is null/blank) for {@code playerId}.
+     */
+    public void invalidatePlayer(@Nullable UUID playerId, @Nullable String namespace) {
+        if (playerId == null) {
+            return;
+        }
+        if (namespace == null || namespace.isBlank()) {
+            invalidatePlayerCache(playerId);
+            return;
+        }
+        String norm = namespace.trim().toLowerCase(Locale.ROOT);
+        String prefix = norm + "_";
+        ConcurrentHashMap<String, CacheEntry> bucket = playerCaches.get(playerId);
+        if (bucket != null) {
+            bucket.keySet().removeIf(key -> key.equals(norm) || key.startsWith(prefix));
+        }
+        ConcurrentHashMap<RelCacheKey, CacheEntry> relBucket = relationalCaches.get(playerId);
+        if (relBucket != null) {
+            relBucket.keySet().removeIf(k -> k.params().equals(norm) || k.params().startsWith(prefix));
+        }
+    }
+
+    /**
+     * Event-driven targeted invalidation across global and all player buckets for a single namespace
+     * (e.g. bank ranking / island tax / upgrade level changes).
+     */
+    public void invalidateGlobal(@Nullable String namespace) {
+        if (namespace == null || namespace.isBlank()) {
+            invalidateCache();
+            return;
+        }
+        String norm = namespace.trim().toLowerCase(Locale.ROOT);
+        String prefix = norm + "_";
+        globalCache.keySet().removeIf(key -> key.equals(norm) || key.startsWith(prefix));
+        for (ConcurrentHashMap<String, CacheEntry> bucket : playerCaches.values()) {
+            bucket.keySet().removeIf(key -> key.equals(norm) || key.startsWith(prefix));
+        }
+        for (ConcurrentHashMap<RelCacheKey, CacheEntry> relBucket : relationalCaches.values()) {
+            relBucket.keySet().removeIf(k -> k.params().equals(norm) || k.params().startsWith(prefix));
+        }
+    }
+
+    public void invalidateRelational(@Nullable UUID playerId) {
+        if (playerId == null) {
+            relationalCaches.clear();
+            return;
+        }
+        relationalCaches.remove(playerId);
+        for (ConcurrentHashMap<RelCacheKey, CacheEntry> relBucket : relationalCaches.values()) {
+            relBucket.keySet().removeIf(k -> playerId.equals(k.targetId()));
+        }
+    }
+
+    /**
      * Resolves a standard placeholder parameter string in O(1) without requiring PlaceholderAPI at runtime.
      */
     public @Nullable String resolve(@Nullable OfflinePlayer player, @Nullable String params) {

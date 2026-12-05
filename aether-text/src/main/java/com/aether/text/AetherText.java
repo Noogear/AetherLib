@@ -46,6 +46,76 @@ public final class AetherText {
         LOCALE_CACHE.clear();
     }
 
+    /**
+     * Publishes this plugin's authoritative {@link ThemePalette} into Bukkit's {@link org.bukkit.plugin.ServicesManager}
+     * (using relocation-safe hex array payload via {@link java.util.function.Supplier}) so sibling shadow-relocated
+     * Aether plugins can synchronize one server-wide palette in a single call.
+     */
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    public static void publishGlobalPalette(Plugin owner, ThemePalette palette) {
+        Objects.requireNonNull(owner, "owner");
+        setPalette(palette);
+        if (org.bukkit.Bukkit.getServer() == null) {
+            return;
+        }
+        String[] hexes = new String[]{
+                "aether:theme:v1",
+                palette.primary().asHexString(),
+                palette.accent().asHexString(),
+                palette.ok().asHexString(),
+                palette.warn().asHexString(),
+                palette.err().asHexString(),
+                palette.muted().asHexString(),
+                palette.cmd().asHexString()
+        };
+        java.util.function.Supplier<String[]> provider = () -> hexes.clone();
+        org.bukkit.plugin.ServicesManager sm = org.bukkit.Bukkit.getServicesManager();
+        for (var reg : sm.getRegistrations(java.util.function.Supplier.class)) {
+            if (reg.getPlugin() == owner) {
+                try {
+                    Object probe = reg.getProvider().get();
+                    if (probe instanceof String[] arr && arr.length == 8 && "aether:theme:v1".equals(arr[0])) {
+                        sm.unregister(java.util.function.Supplier.class, reg.getProvider());
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        sm.register((Class) java.util.function.Supplier.class, provider, owner, org.bukkit.plugin.ServicePriority.High);
+    }
+
+    /**
+     * Synchronizes {@link #palette()} from the authoritative global {@link ThemePalette} published
+     * by AetherSky (or another Aether host) via Bukkit {@link org.bukkit.plugin.ServicesManager}.
+     *
+     * @return {@code true} if a shared palette was discovered and applied
+     */
+    public static boolean syncFromGlobalPalette() {
+        if (org.bukkit.Bukkit.getServer() == null) {
+            return false;
+        }
+        try {
+            for (var reg : org.bukkit.Bukkit.getServicesManager().getRegistrations(java.util.function.Supplier.class)) {
+                Object val = reg.getProvider().get();
+                if (val instanceof String[] arr && arr.length == 8 && "aether:theme:v1".equals(arr[0])) {
+                    ThemePalette synced = new ThemePalette(
+                            ThemePalette.parseColor(arr[1], ThemePalette.DEFAULT.primary()),
+                            ThemePalette.parseColor(arr[2], ThemePalette.DEFAULT.accent()),
+                            ThemePalette.parseColor(arr[3], ThemePalette.DEFAULT.ok()),
+                            ThemePalette.parseColor(arr[4], ThemePalette.DEFAULT.warn()),
+                            ThemePalette.parseColor(arr[5], ThemePalette.DEFAULT.err()),
+                            ThemePalette.parseColor(arr[6], ThemePalette.DEFAULT.muted()),
+                            ThemePalette.parseColor(arr[7], ThemePalette.DEFAULT.cmd())
+                    );
+                    setPalette(synced);
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
+    }
+
     public static @Nullable ExternalPlaceholderBackend externalPlaceholderBackend() {
         return externalPlaceholderBackend;
     }

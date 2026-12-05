@@ -25,14 +25,11 @@ import java.util.function.Predicate;
 /** Optional bridge to the Vault and VaultUnlocked legacy Economy interface. */
 public final class VaultEconomyBridge {
     public static final String ECONOMY_CLASS = "net.milkbowl.vault.economy.Economy";
-    public static final String DIRECT_PROXY_CLASS = "com.aether.sky.addon.bank.proxy.DirectVaultEconomyProxy";
     private static final Class<?> TICK_THREAD_CLASS = findTickThreadClass();
     private final java.util.Set<WalletDeposit> queuedDeposits = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private record Backend(Object provider, String plugin, MethodHandle balance, MethodHandle has,
-                           MethodHandle withdraw, MethodHandle deposit, MethodHandle format, MethodHandle success,
-                           @Nullable MethodHandle locatedDeposit, @Nullable MethodHandle asyncLocatedDeposit,
-                           @Nullable MethodHandle refundableWithdraw) {}
+                           MethodHandle withdraw, MethodHandle deposit, MethodHandle format, MethodHandle success) {}
 
     private static final Object[] WALLET_LOCKS = new Object[64];
     static {
@@ -80,10 +77,7 @@ public final class VaultEconomyBridge {
                     lookup.findVirtual(economy, "format", MethodType.methodType(String.class, double.class))
                             .asType(MethodType.methodType(String.class, Object.class, double.class)),
                     lookup.findVirtual(response, "transactionSuccess", MethodType.methodType(boolean.class))
-                            .asType(MethodType.methodType(boolean.class, Object.class)),
-                    proxyOperation(provider, lookup, "depositAt", locatedType(boolean.class)),
-                    proxyOperation(provider, lookup, "depositAtAsync", locatedType(CompletableFuture.class)),
-                    proxyOperation(provider, lookup, "withdrawRefundable", MethodType.methodType(BooleanSupplier.class, OfflinePlayer.class, double.class)));
+                            .asType(MethodType.methodType(boolean.class, Object.class)));
             if (logger != null) logger.info("Connected to Vault economy provider {}.", registration.getPlugin().getName());
             return true;
         } catch (ClassNotFoundException ex) {
@@ -101,40 +95,10 @@ public final class VaultEconomyBridge {
                 .asType(MethodType.methodType(Object.class, Object.class, OfflinePlayer.class, double.class));
     }
 
-    private static MethodType locatedType(Class<?> result) {
-        return MethodType.methodType(result, OfflinePlayer.class, double.class, String.class, int.class, int.class, String.class);
-    }
-
-    private static @Nullable MethodHandle proxyOperation(Object provider, MethodHandles.Lookup lookup, String name, MethodType type)
-            throws IllegalAccessException {
-        if (!provider.getClass().getName().equals(DIRECT_PROXY_CLASS)) return null;
-        try {
-            return lookup.findVirtual(provider.getClass(), name, type).bindTo(provider);
-        } catch (NoSuchMethodException ignored) {
-            return null;
-        }
-    }
-
-    public boolean hasLocatedDeposit() {
-        Backend current = backend;
-        return current != null && current.asyncLocatedDeposit() != null;
-    }
-
-    public CompletableFuture<Boolean> depositAtAsync(Plugin schedulerOwner, OfflinePlayer player, double amount,
-                                                     String world, int x, int z, String plugin) {
+    public CompletableFuture<Boolean> depositAsync(Plugin schedulerOwner, OfflinePlayer player, double amount) {
         if (!Double.isFinite(amount) || amount < 0) return CompletableFuture.completedFuture(false);
         Backend current = backend;
         if (amount == 0 || current == null) return CompletableFuture.completedFuture(amount == 0);
-        if (current.asyncLocatedDeposit() != null) {
-            try {
-                @SuppressWarnings("unchecked")
-                var result = (CompletableFuture<Boolean>) current.asyncLocatedDeposit().invokeExact(player, amount, world, x, z, plugin);
-                return result;
-            } catch (Throwable ex) {
-                logFailure("async coordinate deposit", ex);
-                return CompletableFuture.completedFuture(false);
-            }
-        }
         if (Bukkit.getServer() == null || schedulerOwner == null || !schedulerOwner.isEnabled()) {
             return CompletableFuture.completedFuture(false);
         }
@@ -203,28 +167,13 @@ public final class VaultEconomyBridge {
         Backend current = backend;
         if (current == null) return null;
         try {
-            BooleanSupplier refund = current.refundableWithdraw() != null
-                    ? (BooleanSupplier) current.refundableWithdraw().invokeExact(player, amount)
-                    : withdraw(current, player, amount) ? () -> transact(current, player, amount, false) : null;
-            if (refund == null) return null;
+            if (!withdraw(current, player, amount)) return null;
+            BooleanSupplier refund = () -> transact(current, player, amount, false);
             var used = new AtomicBoolean();
             return () -> used.compareAndSet(false, true) && refund.getAsBoolean();
         } catch (Throwable ex) {
             logFailure("refundable withdrawal", ex);
             return null;
-        }
-    }
-
-    public boolean depositAt(OfflinePlayer player, double amount, String world, int x, int z, String plugin) {
-        if (!Double.isFinite(amount) || amount < 0) return false;
-        if (amount == 0) return true;
-        Backend current = backend;
-        if (current == null || current.locatedDeposit() == null) return deposit(player, amount);
-        try {
-            return (boolean) current.locatedDeposit().invokeExact(player, amount, world, x, z, plugin);
-        } catch (Throwable ex) {
-            logFailure("coordinate deposit", ex);
-            return false;
         }
     }
 
@@ -306,7 +255,7 @@ public final class VaultEconomyBridge {
     }
 
     private boolean hasFunds(Backend current, OfflinePlayer player, double amount) throws Throwable {
-        if (!allowOverdraft && current.refundableWithdraw() == null) {
+        if (!allowOverdraft) {
             double balance = (double) current.balance().invokeExact(current.provider(), player);
             if (!Double.isFinite(balance) || balance < amount) return false;
         }
@@ -314,7 +263,6 @@ public final class VaultEconomyBridge {
     }
 
     private boolean withdraw(Backend current, OfflinePlayer player, double amount) {
-        if (current.refundableWithdraw() != null) return transact(current, player, amount, true);
         synchronized (WALLET_LOCKS[player.getUniqueId().hashCode() & (WALLET_LOCKS.length - 1)]) {
             try {
                 return (allowOverdraft || hasFunds(current, player, amount))

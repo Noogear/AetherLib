@@ -35,7 +35,6 @@ class MenuParserTest {
                 title-update: 20
                 options:
                   min-click-delay: 120
-                  shared-pane: false
                   back-on-close: true
                 events:
                   open:
@@ -73,7 +72,6 @@ class MenuParserTest {
 
         assertEquals(20, spec.titleUpdateTicks());
         assertEquals(120L, spec.minClickDelayMs());
-        assertFalse(spec.sharedPane());
         assertTrue(spec.backOnClose());
         assertEquals(1, spec.openActions().size());
         assertEquals(1, spec.closeActions().size());

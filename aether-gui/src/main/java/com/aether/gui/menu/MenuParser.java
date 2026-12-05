@@ -23,10 +23,9 @@ public final class MenuParser {
     public record MenuDefaults(
             long minClickDelayMs,
             boolean backOnClose,
-            boolean sharedPane,
             MenuSpec.MenuType type
     ) {
-        public static final MenuDefaults DEFAULT = new MenuDefaults(100L, false, true, MenuSpec.MenuType.CHEST);
+        public static final MenuDefaults DEFAULT = new MenuDefaults(100L, false, MenuSpec.MenuType.CHEST);
 
         public MenuDefaults {
             minClickDelayMs = Math.max(0L, minClickDelayMs);
@@ -48,13 +47,11 @@ public final class MenuParser {
 
         long minClickDelayMs = def.minClickDelayMs();
         boolean backOnClose = def.backOnClose();
-        boolean sharedPane = def.sharedPane();
         MenuSpec.MenuType type = MenuSpec.MenuType.parse(root.getString("type", null), def.type());
         if (root.has("options")) {
             ConfigSection opts = root.section("options");
             minClickDelayMs = opts.getLong("min-click-delay", def.minClickDelayMs());
             backOnClose = opts.getBoolean("back-on-close", def.backOnClose());
-            sharedPane = opts.getBoolean("shared-pane", def.sharedPane());
             if (opts.has("type")) {
                 type = MenuSpec.MenuType.parse(opts.getString("type", null), type);
             }
@@ -89,7 +86,7 @@ public final class MenuParser {
         Map<String, Object> extra = parseExtra(root);
 
         return new MenuSpec(
-                id, titles, titleUpdateTicks, minClickDelayMs, backOnClose, sharedPane,
+                id, titles, titleUpdateTicks, minClickDelayMs, backOnClose,
                 openActions, closeActions, layout, icons, extra, type
         );
     }

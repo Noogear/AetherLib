@@ -30,6 +30,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
 
 /**
@@ -72,6 +73,9 @@ public final class CompiledItemTemplate {
     private final boolean fullyStatic;
 
     private volatile @Nullable ItemStack bakedPrototype;
+    private final ConcurrentHashMap<Locale, LocalizedTemplate> localizedCache = new ConcurrentHashMap<>(4);
+
+    private static final int MAX_LOCALIZED_CACHE = 32;
 
     private CompiledItemTemplate(
             GuiItemSpec sourceSpec,
@@ -245,6 +249,270 @@ public final class CompiledItemTemplate {
             if (line.dynamicTemplate != null) count++;
         }
         return count;
+    }
+
+    public void clearLocalizedCache() {
+        localizedCache.clear();
+    }
+
+    public ItemStack renderLocalized(
+            @Nullable OfflinePlayer skullOwner,
+            @Nullable Player viewer,
+            @Nullable Locale locale,
+            @Nullable Map<String, List<String>> multiLineLore,
+            @Nullable UnaryOperator<String> langExpander,
+            TagResolver... resolvers
+    ) {
+        return renderOntoLocalized(null, false, skullOwner, viewer, locale, multiLineLore, langExpander, resolvers);
+    }
+
+    /**
+     * Per-Locale secondary pre-compiled rendering path (Plan 2 P1): expands {@code <lang:...>} tokens
+     * once per {@link Locale} and re-compiles the resulting {@link CompiledPlaceholderTemplate} and
+     * static {@link Component}s so localized menus never bust the template cache.
+     */
+    public ItemStack renderOntoLocalized(
+            @Nullable ItemStack prototype,
+            boolean appendLore,
+            @Nullable OfflinePlayer skullOwner,
+            @Nullable Player viewer,
+            @Nullable Locale locale,
+            @Nullable Map<String, List<String>> multiLineLore,
+            @Nullable UnaryOperator<String> langExpander,
+            TagResolver... resolvers
+    ) {
+        if (locale == null || langExpander == null) {
+            return renderOnto(prototype, appendLore, skullOwner, viewer, multiLineLore, langExpander, resolvers);
+        }
+        if (fullyStatic && (prototype == null || prototype.getType().isAir() || hasExplicitMaterial)
+                && (multiLineLore == null || multiLineLore.isEmpty())) {
+            return getOrBakePrototype();
+        }
+        LocalizedTemplate localized = localizedCache.get(locale);
+        if (localized == null) {
+            if (localizedCache.size() >= MAX_LOCALIZED_CACHE) {
+                localizedCache.clear();
+            }
+            localized = localizedCache.computeIfAbsent(locale, ignored -> compileLocalized(langExpander));
+        }
+        return renderWithLocalized(localized, prototype, appendLore, skullOwner, viewer, multiLineLore, langExpander, resolvers);
+    }
+
+    private LocalizedTemplate compileLocalized(UnaryOperator<String> langExpander) {
+        String locMat = dynamicMaterialTemplate != null ? langExpander.apply(dynamicMaterialTemplate) : null;
+        CompiledPlaceholderTemplate locMatCompiled = locMat != null ? CompiledPlaceholderTemplate.compile(locMat) : null;
+
+        Component locStaticName = staticName;
+        String locDynName = null;
+        CompiledPlaceholderTemplate locNameCompiled = null;
+        if (dynamicNameTemplate != null) {
+            String expanded = langExpander.apply(dynamicNameTemplate);
+            String normalized = GuiItems.normalizePlaceholders(expanded);
+            if (!GuiItems.containsDynamicToken(normalized)) {
+                locStaticName = GuiItems.mm(normalized);
+            } else {
+                locDynName = normalized;
+                locNameCompiled = CompiledPlaceholderTemplate.compile(normalized);
+            }
+        }
+
+        List<CompiledLoreLine> locLines = new ArrayList<>(loreLines.size());
+        boolean allStatic = true;
+        for (int i = 0, n = loreLines.size(); i < n; i++) {
+            CompiledLoreLine line = loreLines.get(i);
+            if (line.staticLine != null) {
+                locLines.add(line);
+            } else if (line.expansionKey != null) {
+                allStatic = false;
+                locLines.add(line);
+            } else if (line.dynamicTemplate != null) {
+                String expanded = langExpander.apply(line.dynamicTemplate);
+                if (expanded.isEmpty() && !line.dynamicTemplate.isEmpty()) {
+                    continue;
+                }
+                if (expanded.indexOf('\n') >= 0) {
+                    String[] parts = expanded.split("\n", -1);
+                    for (String part : parts) {
+                        String norm = GuiItems.normalizePlaceholders(part);
+                        if (!GuiItems.containsDynamicToken(norm)) {
+                            locLines.add(new CompiledLoreLine(GuiItems.mm(norm), null, null, null));
+                        } else {
+                            allStatic = false;
+                            locLines.add(new CompiledLoreLine(null, norm, CompiledPlaceholderTemplate.compile(norm), null));
+                        }
+                    }
+                } else {
+                    String norm = GuiItems.normalizePlaceholders(expanded);
+                    if (!GuiItems.containsDynamicToken(norm)) {
+                        locLines.add(new CompiledLoreLine(GuiItems.mm(norm), null, null, null));
+                    } else {
+                        allStatic = false;
+                        locLines.add(new CompiledLoreLine(null, norm, CompiledPlaceholderTemplate.compile(norm), null));
+                    }
+                }
+            }
+        }
+        List<Component> frozenLore = null;
+        if (allStatic) {
+            List<Component> list = new ArrayList<>(locLines.size());
+            for (CompiledLoreLine cl : locLines) {
+                list.add(cl.staticLine);
+            }
+            frozenLore = List.copyOf(list);
+        }
+        boolean locFullyStatic = locMat == null && !dynamicHead && locDynName == null && frozenLore != null;
+        return new LocalizedTemplate(locMat, locMatCompiled, locStaticName, locDynName, locNameCompiled,
+                frozenLore, List.copyOf(locLines), locFullyStatic);
+    }
+
+    private ItemStack renderWithLocalized(
+            LocalizedTemplate loc,
+            @Nullable ItemStack prototype,
+            boolean appendLore,
+            @Nullable OfflinePlayer skullOwner,
+            @Nullable Player viewer,
+            @Nullable Map<String, List<String>> multiLineLore,
+            UnaryOperator<String> langExpander,
+            TagResolver... resolvers
+    ) {
+        boolean hasMultiLine = multiLineLore != null && !multiLineLore.isEmpty();
+        boolean usePrototype = prototype != null && !prototype.getType().isAir() && !hasExplicitMaterial;
+        if (!usePrototype && loc.fullyStatic && !hasMultiLine) {
+            ItemStack baked = loc.bakedPrototype;
+            if (baked == null) {
+                baked = bakeLocalizedPrototype(loc);
+                loc.bakedPrototype = baked;
+            }
+            return baked;
+        }
+        ItemStack copy;
+        if (usePrototype) {
+            copy = prototype.clone();
+        } else if (loc.dynamicMaterial != null) {
+            String matExpr = loc.dynamicMaterial;
+            if (loc.compiledMaterial != null && !loc.compiledMaterial.isStatic()) {
+                matExpr = loc.compiledMaterial.evaluatePlain(GuiItems.externalPlaceholderBackend(), skullOwner, viewer);
+            }
+            ItemStack customResolved = GuiItems.resolveCustomItem(matExpr, resolvers);
+            if (customResolved != null) {
+                copy = bakeOntoStack(customResolved.clone());
+            } else {
+                ItemStack proto = getOrBakePrototype();
+                Material resolvedMat = GuiItems.resolveMaterial(matExpr, fallbackMaterial, resolvers);
+                copy = resolvedMat == proto.getType() ? proto.clone() : bakeForMaterial(resolvedMat);
+            }
+        } else {
+            copy = getOrBakePrototype().clone();
+        }
+        ItemMeta meta = copy.getItemMeta();
+        if (meta == null) {
+            return copy;
+        }
+        if (loc.dynamicName != null && loc.compiledName != null) {
+            meta.displayName(GuiItems.mmWithCompiled(loc.compiledName, skullOwner, viewer, resolvers));
+        } else if (loc.staticName != null) {
+            meta.displayName(loc.staticName);
+        }
+        if (!loc.loreLines.isEmpty()) {
+            if (!usePrototype && loc.staticLore != null && !hasMultiLine) {
+                meta.lore(loc.staticLore);
+            } else {
+                List<Component> renderedLore = new ArrayList<>(loc.loreLines.size() + 4);
+                if (usePrototype && appendLore && meta.hasLore() && meta.lore() != null) {
+                    renderedLore.addAll(meta.lore());
+                }
+                for (int i = 0, n = loc.loreLines.size(); i < n; i++) {
+                    CompiledLoreLine line = loc.loreLines.get(i);
+                    if (line.expansionKey != null && hasMultiLine && multiLineLore.containsKey(line.expansionKey)) {
+                        List<String> expanded = multiLineLore.get(line.expansionKey);
+                        if (expanded != null) {
+                            for (String sub : expanded) {
+                                if (sub != null) {
+                                    String pre = langExpander.apply(sub);
+                                    appendExpandedLines(renderedLore, pre, null, skullOwner, viewer, resolvers);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    if (line.staticLine != null) {
+                        renderedLore.add(line.staticLine);
+                    } else if (line.compiledPlaceholders != null) {
+                        renderedLore.add(GuiItems.mmWithCompiled(line.compiledPlaceholders, skullOwner, viewer, resolvers));
+                    }
+                }
+                meta.lore(renderedLore);
+            }
+        }
+        if (usePrototype) {
+            if (sourceSpec.glintOverride() != null) {
+                meta.setEnchantmentGlintOverride(sourceSpec.glintOverride());
+            } else if (glow) {
+                meta.setEnchantmentGlintOverride(true);
+            }
+            if (hideTooltip) {
+                meta.setHideTooltip(true);
+            }
+            GuiItems.applyModernComponents(meta, sourceSpec);
+            if (itemFlags.length > 0) {
+                meta.addItemFlags(itemFlags);
+            }
+            if (!enchantments.isEmpty()) {
+                GuiItems.applyEnchantments(meta, enchantments);
+            }
+        }
+        if (dynamicHead && meta instanceof SkullMeta skull) {
+            GuiItems.applySkull(skull, rawHead, skullOwner, resolvers);
+        }
+        copy.setItemMeta(meta);
+        return copy;
+    }
+
+    private ItemStack bakeLocalizedPrototype(LocalizedTemplate loc) {
+        ItemStack stack = getOrBakePrototype().clone();
+        ItemMeta meta = stack.getItemMeta();
+        if (meta != null) {
+            if (loc.staticName != null) {
+                meta.displayName(loc.staticName);
+            }
+            if (loc.staticLore != null && !loc.staticLore.isEmpty()) {
+                meta.lore(loc.staticLore);
+            }
+            stack.setItemMeta(meta);
+        }
+        return stack;
+    }
+
+    private static final class LocalizedTemplate {
+        final @Nullable String dynamicMaterial;
+        final @Nullable CompiledPlaceholderTemplate compiledMaterial;
+        final @Nullable Component staticName;
+        final @Nullable String dynamicName;
+        final @Nullable CompiledPlaceholderTemplate compiledName;
+        final @Nullable List<Component> staticLore;
+        final List<CompiledLoreLine> loreLines;
+        final boolean fullyStatic;
+        volatile @Nullable ItemStack bakedPrototype;
+
+        LocalizedTemplate(
+                @Nullable String dynamicMaterial,
+                @Nullable CompiledPlaceholderTemplate compiledMaterial,
+                @Nullable Component staticName,
+                @Nullable String dynamicName,
+                @Nullable CompiledPlaceholderTemplate compiledName,
+                @Nullable List<Component> staticLore,
+                List<CompiledLoreLine> loreLines,
+                boolean fullyStatic
+        ) {
+            this.dynamicMaterial = dynamicMaterial;
+            this.compiledMaterial = compiledMaterial;
+            this.staticName = staticName;
+            this.dynamicName = dynamicName;
+            this.compiledName = compiledName;
+            this.staticLore = staticLore;
+            this.loreLines = loreLines;
+            this.fullyStatic = fullyStatic;
+        }
     }
 
     public ItemStack render(@Nullable OfflinePlayer skullOwner, TagResolver... resolvers) {

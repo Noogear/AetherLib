@@ -410,6 +410,24 @@ public final class MessageBundle {
         return fallback != null && fallback != this && fallback.hasKey(locale, key);
     }
 
+    public List<Locale> missingLocales(String key) {
+        MessageBundle mounted = resolveMountedBundle(key);
+        if (mounted != null) return mounted.missingLocales(stripNamespace(key));
+        if (directory == null) return hasKey(defaultLocale, key) ? List.of() : List.of(defaultLocale);
+        return directory.all().values().stream().map(LocaleEntries::locale).distinct()
+                .filter(locale -> !hasExactKey(locale, key)).toList();
+    }
+
+    private boolean hasExactKey(Locale locale, String key) {
+        if (directory == null) return hasLocalKey(locale, key);
+        String nested = "messages." + key;
+        boolean local = directory.all().values().stream().anyMatch(entry -> locale.equals(entry.locale())
+                && (entry.templates().containsKey(key) || entry.templates().containsKey(nested)
+                        || entry.rich().containsKey(key) || entry.rich().containsKey(nested)));
+        MessageBundle fallback = parent;
+        return local || fallback != null && fallback != this && fallback.hasExactKey(locale, key);
+    }
+
     private boolean hasLocalKey(@Nullable Locale locale, String key) {
         String nestedKey = key.startsWith("messages.") ? null : "messages." + key;
         if (directory == null) {

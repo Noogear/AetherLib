@@ -234,8 +234,14 @@ public final class DagAddonClassLoader extends URLClassLoader {
         if (path == null) return null;
         URL resource = findResource(path);
         if (resource == null) return null;
+        String expectedPrefix = "jar:" + addonUrl.toExternalForm() + "!/";
+        if (resource.toExternalForm().startsWith(expectedPrefix)) {
+            return resource;
+        }
         try {
-            if (resource.openConnection() instanceof JarURLConnection jar
+            var connection = resource.openConnection();
+            connection.setUseCaches(false);
+            if (connection instanceof JarURLConnection jar
                     && jar.getJarFileURL().toExternalForm().equals(addonUrl.toExternalForm())) {
                 return resource;
             }

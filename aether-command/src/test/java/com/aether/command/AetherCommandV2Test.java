@@ -532,6 +532,62 @@ class AetherCommandV2Test {
                 fakeSource(fakeSender("VIP", Set.of("demo.fly"), new ArrayList<>()))));
     }
 
+    @Test
+    void permissionHandleAttachesToExistingBundlesAndCleansUpOnCloseWithoutRemovingHostBundles() throws Exception {
+        var registered = new java.util.HashMap<String, org.bukkit.permissions.Permission>();
+        var hostBundle = new org.bukkit.permissions.Permission("host.bundle.player",
+                org.bukkit.permissions.PermissionDefault.TRUE, new java.util.LinkedHashMap<>(Map.of("host.core", true)));
+        registered.put(hostBundle.getName(), hostBundle);
+        var recalculated = new ArrayList<String>();
+        var manager = (org.bukkit.plugin.PluginManager) Proxy.newProxyInstance(getClass().getClassLoader(),
+                new Class<?>[]{org.bukkit.plugin.PluginManager.class}, (proxy, method, args) -> switch (method.getName()) {
+                    case "getPermission" -> registered.get(args[0]);
+                    case "addPermission" -> {
+                        var p = (org.bukkit.permissions.Permission) args[0];
+                        assertNull(registered.put(p.getName(), p));
+                        yield null;
+                    }
+                    case "removePermission" -> {
+                        if (args[0] instanceof org.bukkit.permissions.Permission p) {
+                            registered.remove(p.getName(), p);
+                        } else if (args[0] instanceof String name) {
+                            registered.remove(name);
+                        }
+                        yield null;
+                    }
+                    case "recalculatePermissionDefaults" -> {
+                        recalculated.add(((org.bukkit.permissions.Permission) args[0]).getName());
+                        yield null;
+                    }
+                    default -> null;
+                });
+
+        AutoCloseable addonLeaf = AetherCommands.registerPermissionHandle(
+                manager, "addon.use", org.bukkit.permissions.PermissionDefault.FALSE,
+                "Use addon", Map.of("addon.sub", true), List.of("host.bundle.player", "addon.dynamic.bundle"));
+        AutoCloseable existingAugment = AetherCommands.registerPermissionHandle(
+                manager, "host.bundle.player", org.bukkit.permissions.PermissionDefault.TRUE,
+                "", Map.of("addon.extra", true), List.of());
+
+        assertNotNull(registered.get("addon.use"));
+        assertEquals(Map.of("addon.sub", true), registered.get("addon.use").getChildren());
+        assertEquals(Boolean.TRUE, hostBundle.getChildren().get("addon.use"));
+        assertEquals(Boolean.TRUE, hostBundle.getChildren().get("addon.extra"));
+        assertEquals(Map.of("addon.use", true), registered.get("addon.dynamic.bundle").getChildren());
+        assertTrue(recalculated.contains("host.bundle.player"));
+
+        existingAugment.close();
+        assertNotNull(registered.get("host.bundle.player"));
+        assertFalse(hostBundle.getChildren().containsKey("addon.extra"));
+        assertEquals(Boolean.TRUE, hostBundle.getChildren().get("host.core"));
+
+        addonLeaf.close();
+        assertNull(registered.get("addon.use"));
+        assertNull(registered.get("addon.dynamic.bundle"));
+        assertNotNull(registered.get("host.bundle.player"));
+        assertEquals(Map.of("host.core", true), hostBundle.getChildren());
+    }
+
     private static List<String> completions(CommandDispatcher<CommandSourceStack> dispatcher,
                                             CommandSourceStack source, String input) {
         return dispatcher.getCompletionSuggestions(dispatcher.parse(input, source)).join()

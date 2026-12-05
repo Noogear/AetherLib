@@ -60,8 +60,12 @@ public record GuiItemSpec(
     }
 
     public static GuiItemSpec simple(String material) {
+        return of(material, null, List.of());
+    }
+
+    public static GuiItemSpec of(String material, @Nullable String name, @Nullable List<String> lore) {
         return new GuiItemSpec(
-                material, 1, null, List.of(), false, false, null, null, null, null, List.of(), null,
+                material, 1, name, lore, false, false, null, null, null, null, List.of(), null,
                 Map.of(), null, null, null, null, null, false, null, null, null,
                 List.of(), List.of(), List.of(), List.of(), List.of()
         );

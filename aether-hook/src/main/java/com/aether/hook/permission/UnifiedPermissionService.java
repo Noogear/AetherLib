@@ -16,6 +16,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 /**
@@ -39,6 +40,7 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
     private final boolean syncCommandsOnChange;
     private final PermissionLimitResolver limits;
     private final ConcurrentHashMap<UUID, ConcurrentHashMap<String, CachedBool>> playerBoolCache = new ConcurrentHashMap<>();
+    private final CopyOnWriteArrayList<Consumer<UUID>> recalculateListeners = new CopyOnWriteArrayList<>();
 
     private volatile boolean luckPermsHooked;
     private volatile @Nullable AutoCloseable luckPermsSubscription;
@@ -109,6 +111,12 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
             double defaultLimit
     ) {
         return limits.resolveMaxDoubleLimit(player, cacheNamespace, bypassPermission, numericPrefix, groupLimits, defaultLimit);
+    }
+
+    public AutoCloseable onPermissionRecalculate(Consumer<UUID> listener) {
+        Objects.requireNonNull(listener, "listener");
+        recalculateListeners.add(listener);
+        return () -> recalculateListeners.remove(listener);
     }
 
     public void invalidatePlayer(UUID playerId) {
@@ -189,6 +197,12 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
 
     private void onLuckPermsRecalculate(UUID playerId) {
         invalidatePlayer(playerId);
+        for (Consumer<UUID> listener : recalculateListeners) {
+            try {
+                listener.accept(playerId);
+            } catch (Throwable ignored) {
+            }
+        }
         if (!syncCommandsOnChange || !plugin.isEnabled() || Bukkit.getServer() == null) {
             return;
         }

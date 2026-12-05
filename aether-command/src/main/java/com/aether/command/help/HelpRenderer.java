@@ -69,6 +69,7 @@ public final class HelpRenderer {
     public static void renderTo(
             CommandSender sender,
             String rootLabel,
+            String helpPath,
             HelpPage hp,
             @Nullable String categoryFilter,
             CommandMessages messages
@@ -112,7 +113,7 @@ public final class HelpRenderer {
             Component footer = Component.empty();
             if (hp.page() > 1) {
                 footer = footer.append(messages.render(locale, CommandMessages.KEY_HELP_PREV, TagArgs.of(
-                        "root", rootLabel, "prev_page", hp.page() - 1, "cat_suffix", catSuffix
+                        "root", rootLabel, "help_path", helpPath, "prev_page", hp.page() - 1, "cat_suffix", catSuffix
                 )));
             }
             if (hp.page() > 1 && hp.page() < hp.totalPages()) {
@@ -120,7 +121,7 @@ public final class HelpRenderer {
             }
             if (hp.page() < hp.totalPages()) {
                 footer = footer.append(messages.render(locale, CommandMessages.KEY_HELP_NEXT, TagArgs.of(
-                        "root", rootLabel, "next_page", hp.page() + 1, "cat_suffix", catSuffix
+                        "root", rootLabel, "help_path", helpPath, "next_page", hp.page() + 1, "cat_suffix", catSuffix
                 )));
             }
             sender.sendMessage(footer);

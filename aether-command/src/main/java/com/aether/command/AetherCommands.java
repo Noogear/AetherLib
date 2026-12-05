@@ -83,7 +83,7 @@ public final class AetherCommands {
             List<String> aliases,
             @Nullable String description,
             @Nullable String explicitPermission,
-            boolean autoHelp,
+            @Nullable String helpPath,
             int helpPageSize,
             String ownerId,
             Map<Class<?>, Object> slotAttributes
@@ -322,6 +322,21 @@ public final class AetherCommands {
             String ownerId,
             Map<Class<?>, Object> slotAttributes
     ) {
+        return defineRootSlot(slotId, primaryLabel, aliases, description, explicitPermission,
+                autoHelp ? "help" : null, helpPageSize, ownerId, slotAttributes);
+    }
+
+    public synchronized RegistrationHandle defineRootSlot(
+            String slotId,
+            String primaryLabel,
+            Collection<String> aliases,
+            @Nullable String description,
+            @Nullable String explicitPermission,
+            @Nullable String helpPath,
+            int helpPageSize,
+            String ownerId,
+            Map<Class<?>, Object> slotAttributes
+    ) {
         String normSlot = normalizeSlot(slotId);
         String label = Objects.requireNonNull(primaryLabel, "primaryLabel").trim().toLowerCase(Locale.ROOT);
         List<String> normAliases = aliases == null ? List.of() : aliases.stream()
@@ -336,7 +351,7 @@ public final class AetherCommands {
                 normAliases,
                 description,
                 (explicitPermission == null || explicitPermission.isBlank()) ? null : explicitPermission.trim(),
-                autoHelp,
+                helpPath,
                 Math.max(1, helpPageSize),
                 ownerId != null && !ownerId.isBlank() ? ownerId.trim() : "core",
                 slotAttributes != null ? Map.copyOf(slotAttributes) : Map.of()
@@ -393,16 +408,96 @@ public final class AetherCommands {
 
     public static void registerPermission(PluginManager manager, String node, PermissionDefault def,
                                           String description, Collection<String> bundles) {
-        if (manager.getPermission(node) == null) {
-            manager.addPermission(new Permission(node, description, def));
-        }
-        for (String bundle : bundles) {
-            Permission parent = manager.getPermission(bundle);
-            if (parent == null) {
-                manager.addPermission(new Permission(bundle, PermissionDefault.FALSE, Map.of(node, true)));
-            } else if (parent.getChildren().putIfAbsent(node, true) == null) {
-                parent.recalculatePermissibles();
+        registerPermissionHandle(manager, node, def, description, Map.of(), bundles);
+    }
+
+    public static AutoCloseable registerPermissionHandle(
+            PluginManager manager,
+            String node,
+            PermissionDefault def,
+            @Nullable String description,
+            Map<String, Boolean> children,
+            Collection<String> bundles
+    ) {
+        Objects.requireNonNull(manager, "manager");
+        Objects.requireNonNull(node, "node");
+        PermissionDefault effectiveDef = def != null ? def : PermissionDefault.OP;
+        String effectiveDesc = description != null ? description : "";
+        Permission existing = manager.getPermission(node);
+        Permission created = null;
+        List<String> addedChildren = new ArrayList<>();
+        if (existing == null) {
+            created = new Permission(node, effectiveDesc, effectiveDef,
+                    children != null && !children.isEmpty() ? new LinkedHashMap<>(children) : Map.of());
+            manager.addPermission(created);
+        } else if (children != null && !children.isEmpty()) {
+            boolean changed = false;
+            for (var entry : children.entrySet()) {
+                if (existing.getChildren().putIfAbsent(entry.getKey(), entry.getValue()) == null) {
+                    addedChildren.add(entry.getKey());
+                    changed = true;
+                }
             }
+            if (changed) {
+                recalculatePermissibles(manager, existing);
+            }
+        }
+        List<Permission> attachedBundles = new ArrayList<>();
+        List<Permission> createdBundles = new ArrayList<>();
+        if (bundles != null) {
+            for (String bundle : bundles) {
+                if (bundle == null || bundle.isBlank()) continue;
+                Permission parent = manager.getPermission(bundle);
+                if (parent == null) {
+                    var bundleChildren = new LinkedHashMap<String, Boolean>();
+                    bundleChildren.put(node, true);
+                    Permission newParent = new Permission(bundle, PermissionDefault.FALSE, bundleChildren);
+                    manager.addPermission(newParent);
+                    createdBundles.add(newParent);
+                } else if (parent.getChildren().putIfAbsent(node, true) == null) {
+                    recalculatePermissibles(manager, parent);
+                    attachedBundles.add(parent);
+                }
+            }
+        }
+        Permission createdRef = created;
+        Permission existingRef = existing;
+        return () -> {
+            for (Permission parent : attachedBundles) {
+                if (parent.getChildren().remove(node) != null) {
+                    recalculatePermissibles(manager, parent);
+                }
+            }
+            for (Permission parent : createdBundles) {
+                if (parent.getChildren().remove(node) != null) {
+                    recalculatePermissibles(manager, parent);
+                }
+                if (parent.getChildren().isEmpty()) {
+                    manager.removePermission(parent);
+                }
+            }
+            if (existingRef != null && !addedChildren.isEmpty()) {
+                boolean changed = false;
+                for (String child : addedChildren) {
+                    if (existingRef.getChildren().remove(child) != null) {
+                        changed = true;
+                    }
+                }
+                if (changed) {
+                    recalculatePermissibles(manager, existingRef);
+                }
+            }
+            if (createdRef != null) {
+                manager.removePermission(createdRef);
+            }
+        };
+    }
+
+    private static void recalculatePermissibles(PluginManager manager, Permission permission) {
+        if (Bukkit.getServer() != null) {
+            permission.recalculatePermissibles();
+        } else {
+            manager.recalculatePermissionDefaults(permission);
         }
     }
 
@@ -563,7 +658,9 @@ public final class AetherCommands {
     public void renderHelp(String slotId, String rootLabel, CommandSender sender, int page, int pageSize,
                            @Nullable String categoryFilter) {
         HelpRenderer.HelpPage hp = helpPage(slotId, sender, page, pageSize, categoryFilter);
-        HelpRenderer.renderTo(sender, rootLabel, hp, categoryFilter, messages);
+        RootSlotDef slot = rootSlots.get(normalizeSlot(slotId));
+        String helpPath = slot != null && slot.helpPath() != null ? slot.helpPath() : "help";
+        HelpRenderer.renderTo(sender, rootLabel, helpPath, hp, categoryFilter, messages);
     }
 
     boolean promptConfirmation(CommandContext context, String ownerId, int timeoutSeconds, boolean preferDialog,
@@ -649,15 +746,15 @@ public final class AetherCommands {
                 slot.primaryLabel(), rootRequires, rootProxy, entries, argumentRegistry);
         root.requires(root.getRequirement().and(src -> rootSlots.containsKey(id)));
 
-        if (slot.autoHelp() && root.getCommand() == null) {
+        if (slot.helpPath() != null && root.getCommand() == null) {
             root.executes(ctx -> {
                 renderHelp(id, ctx.getSource().getSender(), 1, null);
                 return 1;
             });
         }
 
-        if (slot.autoHelp() && !hasHelpSubcommand(entries)) {
-            attachAutoHelpBranch(root, id);
+        if (slot.helpPath() != null && (!"help".equals(slot.helpPath()) || !hasHelpSubcommand(entries))) {
+            attachAutoHelpBranch(root, id, slot.helpPath());
         }
 
         return Optional.of(root.build());
@@ -712,8 +809,9 @@ public final class AetherCommands {
         }
     }
 
-    private void attachAutoHelpBranch(LiteralArgumentBuilder<CommandSourceStack> root, String slotId) {
-        root.then(Commands.literal("help")
+    private void attachAutoHelpBranch(LiteralArgumentBuilder<CommandSourceStack> root, String slotId, String helpPath) {
+        String[] path = helpPath.split(" ");
+        var help = Commands.literal(path[path.length - 1])
                 .executes(ctx -> {
                     renderHelp(slotId, ctx.getSource().getSender(), 1, null);
                     return 1;
@@ -738,7 +836,11 @@ public final class AetherCommands {
                             renderHelp(slotId, ctx.getSource().getSender(),
                                     1, StringArgumentType.getString(ctx, "category"));
                             return 1;
-                        })));
+                        }));
+        for (int i = path.length - 2; i >= 0; i--) {
+            help = Commands.literal(path[i]).then(help);
+        }
+        root.then(help);
     }
 
     private List<String> collectCategories(String slotId, CommandSender viewer) {

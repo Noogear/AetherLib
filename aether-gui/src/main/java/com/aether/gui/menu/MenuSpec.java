@@ -21,7 +21,6 @@ public record MenuSpec(
         int titleUpdateTicks,
         long minClickDelayMs,
         boolean backOnClose,
-        boolean sharedPane,
         List<String> openActions,
         List<String> closeActions,
         List<String> layout,
@@ -156,14 +155,18 @@ public record MenuSpec(
         return false;
     }
 
+    boolean hasValidLayout() {
+        return layout.size() >= type.minRows() && layout.size() <= type.maxRows()
+                && layout.stream().allMatch(row -> row.length() == type.expectedWidth());
+    }
+
+    String layoutError() {
+        return "Menu '" + id + "' (" + type + ") requires " + type.minRows() + "–" + type.maxRows()
+                + " rows of " + type.expectedWidth() + " slots each";
+    }
+
     public List<String> sanitizedLayoutList(List<String> fallback) {
-        if (!layout.isEmpty()
-                && layout.size() >= type.minRows()
-                && layout.size() <= type.maxRows()
-                && layout.stream().allMatch(r -> r != null && r.length() == type.expectedWidth())) {
-            return layout;
-        }
-        return fallback;
+        return hasValidLayout() ? layout : fallback;
     }
 
     public static MenuSpec orFallback(
@@ -194,7 +197,6 @@ public record MenuSpec(
                 List.of(fallbackTitle),
                 0,
                 minClickDelayMs,
-                false,
                 false,
                 List.of(),
                 List.of(),

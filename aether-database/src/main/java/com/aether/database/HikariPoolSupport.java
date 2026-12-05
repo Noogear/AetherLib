@@ -56,6 +56,13 @@ final class HikariPoolSupport {
             hc.addDataSourceProperty("prepStmtCacheSize", "250");
             hc.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
             hc.addDataSourceProperty("useServerPrepStmts", "true");
+            hc.addDataSourceProperty("rewriteBatchedStatements", "true");
+            hc.addDataSourceProperty("cacheResultSetMetadata", "true");
+            hc.addDataSourceProperty("elideSetAutoCommits", "true");
+            hc.addDataSourceProperty("maintainTimeStats", "false");
+        } else if (dbType == DatabaseType.POSTGRESQL) {
+            hc.addDataSourceProperty("reWriteBatchedInserts", "true");
+            hc.addDataSourceProperty("prepareThreshold", "3");
         }
         for (var entry : config.jdbcParams().entrySet()) {
             hc.addDataSourceProperty(entry.getKey(), entry.getValue());

@@ -5,7 +5,6 @@ import com.aether.text.placeholder.PlaceholderEvalScope;
 import com.aether.item.CompiledItemTemplate;
 import com.aether.item.GuiItemSpec;
 import com.aether.item.GuiItems;
-import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
@@ -14,6 +13,7 @@ import net.momirealms.sparrow.ui.item.Item;
 import net.momirealms.sparrow.ui.item.ItemBuilder;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
 import net.momirealms.sparrow.ui.item.guard.ItemGuards;
+import net.momirealms.sparrow.ui.item.provider.ItemProvider;
 import net.momirealms.sparrow.ui.pane.Element;
 import net.momirealms.sparrow.ui.pane.NormalPane;
 import net.momirealms.sparrow.ui.pane.Pane;
@@ -21,60 +21,75 @@ import net.momirealms.sparrow.ui.pane.Structure;
 import net.momirealms.sparrow.ui.pane.page.Page;
 import net.momirealms.sparrow.ui.state.KeyedSignal;
 import net.momirealms.sparrow.ui.state.Signal;
+import net.momirealms.sparrow.ui.visual.animation.TitleAnimationDefinition;
 import net.momirealms.sparrow.ui.window.DispenserWindow;
 import net.momirealms.sparrow.ui.window.DropperWindow;
 import net.momirealms.sparrow.ui.window.HopperWindow;
 import net.momirealms.sparrow.ui.window.NormalWindow;
 import net.momirealms.sparrow.ui.window.Window;
-import net.momirealms.sparrow.ui.window.WindowSession;
+import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
 
 /**
- * Pre-compiled declarative menu with shared {@link Structure}, shared static {@link Item}s,
- * optional shared frozen {@link NormalPane}, {@code <lang:key>} localization, animated titles,
- * declarative {@code source:} bulk data pagination, {@code slot-type: virtual-inventory},
- * session-bound reactive {@link Signal}s, and typed/parameterized {@code call:} click dispatch.
+ * Pre-compiled declarative menu with automatic non-frozen shared {@link NormalPane} reuse
+ * ({@link PaneSharingMode#SHARED_PANE} vs {@link PaneSharingMode#PER_OPEN_PANE}), Per-Locale
+ * secondary template caching (P1), pre-compiled extension &amp; fallback templates (P2/P3),
+ * frame-scoped render caching (P4), native Sparrow {@link TitleAnimationDefinition},
+ * {@code RenderContext#remember(Object)} click binding, and {@code Pane#setBackground} optimization.
  */
 public final class CompiledMenu {
 
+    public enum PaneSharingMode {
+        /** No per-open stateful components: single compile-time non-frozen NormalPane shared by all viewers. */
+        SHARED_PANE,
+        /** Contains Page/Tab/Scroll/VirtualInventory or per-open signals: lightweight pane built per open. */
+        PER_OPEN_PANE
+    }
+
     private static final Object EMPTY_SENTINEL = new Object();
+    private static final int MAX_EXTENSION_TEMPLATE_CACHE = 256;
+    private static final int MAX_LOCALIZED_TITLE_CACHE = 32;
 
     private final MenuSpec spec;
     private final MenuRegistry registry;
     private final Structure sharedStructure;
-    private final Pane.Builder<NormalPane, ?> templatePaneBuilder;
-    private final @Nullable NormalPane sharedPane;
     private final @Nullable Component staticTitle;
     private final CompiledPlaceholderTemplate[] compiledTitles;
+    private final ConcurrentHashMap<Locale, CompiledPlaceholderTemplate[]> localizedTitlesCache = new ConcurrentHashMap<>(4);
+    private final ConcurrentHashMap<GuiItemSpec, CompiledItemTemplate> extensionTemplateCache = new ConcurrentHashMap<>(16);
     private final List<MenuAction> openActions;
     private final List<MenuAction> closeActions;
-    private final boolean hasDataSources;
-    private final boolean hasVirtualInventories;
+    private final List<MenuIconSpec> layoutIcons;
     private final Map<Character, List<CompiledVariant>> compiledVariantsBySymbol;
+    private final Map<Character, CompiledVariant> compiledFallbackBySymbol;
+    private final @Nullable Character backgroundFillerSymbol;
+    private final @Nullable GuiItemSpec backgroundFillerSpec;
+    private volatile @Nullable ItemStack backgroundFillerStack;
+    private final PaneSharingMode sharingMode;
+    private final @Nullable NormalPane sharedPane;
 
     CompiledMenu(MenuSpec spec, MenuRegistry registry) {
         this.spec = Objects.requireNonNull(spec, "spec");
         this.registry = Objects.requireNonNull(registry, "registry");
-        if (spec.layout().isEmpty()) {
-            throw new IllegalArgumentException("Menu '" + spec.id() + "' has an empty Layout");
+        if (!spec.hasValidLayout()) {
+            throw new IllegalArgumentException(spec.layoutError());
         }
         this.sharedStructure = registry.sharedCache().structure(spec.layout());
         this.staticTitle = (!spec.hasAnimatedTitle() && !GuiItems.containsDynamicToken(spec.primaryTitle()))
@@ -89,49 +104,143 @@ public final class CompiledMenu {
         this.openActions = compileActionList(spec.openActions(), registry);
         this.closeActions = compileActionList(spec.closeActions(), registry);
 
-        boolean foundDataSource = false;
-        boolean foundVirtualInv = false;
         Map<Character, List<CompiledVariant>> variantMap = new LinkedHashMap<>();
+        List<MenuIconSpec> usedIcons = new ArrayList<>();
+        boolean requiresPerOpenPane = false;
         for (MenuIconSpec icon : spec.icons().values()) {
-            variantMap.put(icon.symbol(), compileVariants(icon));
-            if (sharedStructure.contains(String.valueOf(icon.symbol()))) {
-                if (icon.isDataSource()) foundDataSource = true;
-                if (icon.isVirtualInventory()) foundVirtualInv = true;
+            if (!icon.isPureStaticDisplay() || registry.signalsForSymbol(spec.id(), icon.symbol()).length > 0
+                    || registry.viewerSignalsForSymbol(spec.id(), icon.symbol()).length > 0) {
+                variantMap.put(icon.symbol(), compileVariants(icon));
+            } else if (Bukkit.getServer() != null) {
+                registry.sharedStaticItem(icon.display());
+            }
+            if (spec.hasSymbol(icon.symbol())) {
+                usedIcons.add(icon);
+                if (icon.isDataSource() || icon.isVirtualInventory()) {
+                    requiresPerOpenPane = true;
+                }
             }
         }
-        this.hasDataSources = foundDataSource;
-        this.hasVirtualInventories = foundVirtualInv;
-        this.compiledVariantsBySymbol = variantMap;
+        this.layoutIcons = List.copyOf(usedIcons);
+        this.compiledVariantsBySymbol = Map.copyOf(variantMap);
 
-        Pane.Builder<NormalPane, ?> builder = Pane.builder(sharedStructure);
-        for (Map.Entry<Character, MenuIconSpec> entry : spec.icons().entrySet()) {
-            char symbol = entry.getKey();
-            if (!sharedStructure.contains(String.valueOf(symbol))) {
-                continue;
+        // P3: Pre-compile all fallback / empty-icon variants once at menu compile time
+        Map<Character, CompiledVariant> fallbackMap = new LinkedHashMap<>();
+        for (MenuIconSpec icon : spec.icons().values()) {
+            if (icon.emptyIcon() != null) {
+                MenuIconSpec fb = spec.icon(icon.emptyIcon());
+                if (fb != null) {
+                    fallbackMap.put(icon.symbol(), compileVariant(fb));
+                }
             }
-            MenuIconSpec icon = entry.getValue();
-            if (icon.isDataSource() || icon.isVirtualInventory()) {
+        }
+        this.compiledFallbackBySymbol = Map.copyOf(fallbackMap);
+
+        // Optimize pure-static '#' filler onto Pane.setBackground only when layout has no unmapped empty slots
+        MenuIconSpec hashIcon = spec.icon('#');
+        if (hashIcon != null && hashIcon.isPureStaticDisplay() && spec.hasSymbol('#')
+                && registry.signalsForSymbol(spec.id(), '#').length == 0
+                && registry.viewerSignalsForSymbol(spec.id(), '#').length == 0
+                && registry.sharedSubPane(spec.id(), '#') == null
+                && allLayoutSymbolsMapped(spec, registry)) {
+            this.backgroundFillerSymbol = '#';
+            this.backgroundFillerSpec = hashIcon.display();
+            this.backgroundFillerStack = Bukkit.getServer() != null
+                    ? GuiItems.fromSpec(hashIcon.display(), Material.GRAY_STAINED_GLASS_PANE, Component.text(" "), List.of(), false, null)
+                    : null;
+        } else {
+            this.backgroundFillerSymbol = null;
+            this.backgroundFillerSpec = null;
+            this.backgroundFillerStack = null;
+        }
+
+        // Plan 2 §1.2: Automatically build a single shared non-frozen NormalPane for Tier 1 menus
+        if (!requiresPerOpenPane) {
+            this.sharingMode = PaneSharingMode.SHARED_PANE;
+            this.sharedPane = buildSharedNonFrozenPane();
+        } else {
+            this.sharingMode = PaneSharingMode.PER_OPEN_PANE;
+            this.sharedPane = null;
+        }
+    }
+
+    private static boolean allLayoutSymbolsMapped(MenuSpec spec, MenuRegistry registry) {
+        for (String row : spec.layout()) {
+            if (row == null) continue;
+            for (int i = 0; i < row.length(); i++) {
+                char ch = row.charAt(i);
+                if (spec.icons().containsKey(ch) || registry.sharedSubPane(spec.id(), ch) != null) {
+                    continue;
+                }
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private ItemProvider backgroundProvider() {
+        ItemStack baked = this.backgroundFillerStack;
+        if (baked != null) {
+            return ItemProvider.constant(baked);
+        }
+        return ItemProvider.sync(ctx -> {
+            ItemStack cached = this.backgroundFillerStack;
+            if (cached == null) {
+                cached = GuiItems.fromSpec(backgroundFillerSpec, Material.GRAY_STAINED_GLASS_PANE, Component.text(" "), List.of(), false, null);
+                this.backgroundFillerStack = cached;
+            }
+            return cached;
+        });
+    }
+
+    private NormalPane buildSharedNonFrozenPane() {
+        Pane.Builder<NormalPane, ?> pane = Pane.builder(sharedStructure);
+        if (backgroundFillerSymbol != null) {
+            pane.setBackground(backgroundProvider());
+        }
+        for (MenuIconSpec icon : layoutIcons) {
+            char symbol = icon.symbol();
+            if (backgroundFillerSymbol != null && symbol == backgroundFillerSymbol) {
                 continue;
             }
             Pane sharedSubPane = registry.sharedSubPane(spec.id(), symbol);
             if (sharedSubPane != null) {
-                builder.addIngredient(symbol, sharedSubPane);
+                pane.addIngredient(symbol, sharedSubPane);
                 continue;
             }
-            builder.addIngredient(symbol, compileStaticOrSharedIcon(icon, List.of(), List.of(), List.of()));
+            pane.addIngredient(symbol, compileStaticOrSharedIcon(icon, List.of(), List.of(), List.of()));
         }
-
         for (Map.Entry<Character, Pane> subEntry : registry.sharedSubPanes().entrySet()) {
             char symbol = subEntry.getKey();
             if (!spec.icons().containsKey(symbol) && sharedStructure.contains(String.valueOf(symbol))) {
-                builder.addIngredient(symbol, subEntry.getValue());
+                pane.addIngredient(symbol, subEntry.getValue());
             }
         }
+        // Invariant: NEVER call setFrozen(true) on interactive shared panes!
+        return pane.build();
+    }
 
-        this.templatePaneBuilder = builder;
-        this.sharedPane = (spec.sharedPane() && !hasDataSources && !hasVirtualInventories)
-                ? builder.copy().setFrozen(true).build()
-                : null;
+    public PaneSharingMode sharingMode() {
+        return sharingMode;
+    }
+
+    public @Nullable NormalPane sharedPane() {
+        return sharedPane;
+    }
+
+    public void clearLocalizedCaches() {
+        localizedTitlesCache.clear();
+        for (List<CompiledVariant> list : compiledVariantsBySymbol.values()) {
+            for (CompiledVariant v : list) {
+                if (v.template != null) v.template.clearLocalizedCache();
+            }
+        }
+        for (CompiledVariant fb : compiledFallbackBySymbol.values()) {
+            if (fb.template != null) fb.template.clearLocalizedCache();
+        }
+        for (CompiledItemTemplate tpl : extensionTemplateCache.values()) {
+            tpl.clearLocalizedCache();
+        }
     }
 
     public MenuSpec spec() {
@@ -140,14 +249,6 @@ public final class CompiledMenu {
 
     public Structure structure() {
         return sharedStructure;
-    }
-
-    public @Nullable NormalPane sharedPane() {
-        return sharedPane;
-    }
-
-    public Pane.Builder<NormalPane, ?> copyPaneBuilder() {
-        return templatePaneBuilder.copy();
     }
 
     public void open(Player player) {
@@ -175,17 +276,7 @@ public final class CompiledMenu {
     ) {
         try (PlaceholderEvalScope ignored = PlaceholderEvalScope.open()) {
             MenuSession safeSession = session != null ? session : MenuSession.EMPTY;
-            boolean needsPerOpenPane = hasDataSources
-                    || hasVirtualInventories
-                    || !safeSession.signals().isEmpty()
-                    || !safeSession.viewerSignals().isEmpty();
-
-            Pane pane;
-            if (!needsPerOpenPane) {
-                pane = sharedPane != null ? sharedPane : templatePaneBuilder.copy().setFrozen(true).build();
-            } else {
-                pane = buildDynamicPane(player, safeSession);
-            }
+            Pane pane = buildPane(player, safeSession);
             Consumer<NormalWindow.Builder> mergedCustomizer = combineCustomizers(safeSession.windowCustomizer(), customizer);
             openPane(parent, player, pane, titleOverride, safeSession, mergedCustomizer);
         }
@@ -207,23 +298,24 @@ public final class CompiledMenu {
         openPane(parent, player, customPane, titleOverride, safeSession, combineCustomizers(safeSession.windowCustomizer(), customizer));
     }
 
-    private Pane buildDynamicPane(Player player, MenuSession session) {
+    private Pane buildPane(Player player, MenuSession session) {
+        if (sharedPane != null && !session.hasPerOpenBindings()) {
+            return sharedPane;
+        }
         Pane.Builder<NormalPane, ?> pane = Pane.builder(sharedStructure);
-        List<Page<?>> openedPages = new ArrayList<>(2);
-        List<Signal<?>> pageSignals = new ArrayList<>(4);
+        if (backgroundFillerSymbol != null) {
+            pane.setBackground(backgroundProvider());
+        }
+        List<Signal<?>> pageSignals = null;
 
         // Pass 1: Bind data sources and virtual inventories first so bound Pages & signals exist
         // when compiling navigation / reactive sibling icons in Pass 2.
-        for (Map.Entry<Character, MenuIconSpec> entry : spec.icons().entrySet()) {
-            char symbol = entry.getKey();
-            if (!sharedStructure.contains(String.valueOf(symbol))) {
-                continue;
-            }
-            MenuIconSpec icon = entry.getValue();
+        for (MenuIconSpec icon : layoutIcons) {
+            char symbol = icon.symbol();
             if (icon.isDataSource()) {
                 Page<?> page = bindDataSource(pane, icon, player, session);
                 if (page != null) {
-                    openedPages.add(page);
+                    if (pageSignals == null) pageSignals = new ArrayList<>(4);
                     pageSignals.add(page.page());
                     pageSignals.add(page.count());
                 }
@@ -239,13 +331,13 @@ public final class CompiledMenu {
         List<KeyedSignal<UUID, ?>> sessionViewerSignals = session.viewerSignals();
 
         // Pass 2: Bind all regular icons (reusing shared static items where possible)
-        for (Map.Entry<Character, MenuIconSpec> entry : spec.icons().entrySet()) {
-            char symbol = entry.getKey();
-            if (!sharedStructure.contains(String.valueOf(symbol))) {
+        List<Signal<?>> boundPageSignals = pageSignals != null ? pageSignals : List.of();
+        for (MenuIconSpec icon : layoutIcons) {
+            char symbol = icon.symbol();
+            if (icon.isDataSource() || icon.isVirtualInventory()) {
                 continue;
             }
-            MenuIconSpec icon = entry.getValue();
-            if (icon.isDataSource() || icon.isVirtualInventory()) {
+            if (backgroundFillerSymbol != null && symbol == backgroundFillerSymbol) {
                 continue;
             }
             Pane sharedSubPane = registry.sharedSubPane(spec.id(), symbol);
@@ -253,7 +345,7 @@ public final class CompiledMenu {
                 pane.addIngredient(symbol, sharedSubPane);
                 continue;
             }
-            pane.addIngredient(symbol, compileStaticOrSharedIcon(icon, sessionSignals, sessionViewerSignals, pageSignals));
+            pane.addIngredient(symbol, compileStaticOrSharedIcon(icon, sessionSignals, sessionViewerSignals, boundPageSignals));
         }
 
         for (Map.Entry<Character, Pane> subEntry : registry.sharedSubPanes().entrySet()) {
@@ -299,7 +391,7 @@ public final class CompiledMenu {
             bindPageToSession(icon, windowSession, page);
             pane.addIngredient(icon.symbol(), page, item -> {
                 EntryData entry = listSrc.projector().project(viewer, windowSession, item);
-                return Element.item(buildDataSourceItem(icon, variants, entry, null, null, extraSignals, extraViewerSignals, throttle));
+                return Element.item(buildDataSourceItem(icon, variants, entry, item, extraSignals, extraViewerSignals, throttle));
             });
             return page;
         }
@@ -340,7 +432,7 @@ public final class CompiledMenu {
                 }
                 T typed = (T) rawObj;
                 EntryData entry = sigSrc.projector().project(viewer, windowSession, typed);
-                return Element.item(buildDataSourceItem(icon, variants, entry, null, null, extraSignals, extraViewerSignals, throttle));
+                return Element.item(buildDataSourceItem(icon, variants, entry, typed, extraSignals, extraViewerSignals, throttle));
             });
             return page;
         }
@@ -370,7 +462,7 @@ public final class CompiledMenu {
                 }
                 T item = (T) rawObj;
                 EntryData entry = asyncSrc.projector().project(viewer, windowSession, item);
-                return Element.item(buildDataSourceItem(icon, variants, entry, null, null, extraSignals, extraViewerSignals, throttle));
+                return Element.item(buildDataSourceItem(icon, variants, entry, item, extraSignals, extraViewerSignals, throttle));
             });
             return page;
         }
@@ -451,15 +543,20 @@ public final class CompiledMenu {
             MenuIconSpec iconSpec,
             List<CompiledVariant> variants,
             EntryData entry,
-            @Nullable MenuDataSource.EntryProjector<?> unusedProjector,
-            @Nullable Object unusedItem,
+            @Nullable Object rawItem,
             List<Signal<?>> extraSignals,
             List<KeyedSignal<UUID, ?>> extraViewerSignals,
             long throttle
     ) {
         MenuSession entrySession = entry.session();
+        Object remembered = entry.rememberedValue() != null ? entry.rememberedValue() : rawItem;
         ItemBuilder builder = Item.builder()
-                .setItemProvider(ctx -> renderEntryStack(iconSpec, variants, entry, ctx.player()));
+                .setItemProvider(ctx -> {
+                    if (remembered != null) {
+                        ctx.remember(remembered);
+                    }
+                    return renderEntryStack(iconSpec, variants, entry, ctx.player());
+                });
         for (Signal<?> sig : extraSignals) {
             builder.dependsOn(sig);
         }
@@ -493,6 +590,8 @@ public final class CompiledMenu {
         ItemBuilder builder = Item.builder()
                 .setItemProvider(ctx -> {
                     EntryData fresh = projector.project(ctx.player(), windowSession, item);
+                    Object toRemember = fresh.rememberedValue() != null ? fresh.rememberedValue() : fresh;
+                    ctx.remember(toRemember);
                     return renderEntryStack(iconSpec, variants, fresh, ctx.player());
                 });
         for (Signal<?> sig : extraSignals) {
@@ -506,10 +605,13 @@ public final class CompiledMenu {
         }
         if (iconSpec.hasActions()) {
             builder.addClickHandler(click -> {
-                EntryData fresh = projector.project(click.player(), windowSession, item);
-                CompiledVariant active = selectVariant(variants, click.player(), fresh.session());
+                Object remembered = click.window() != null ? click.window().rememberedAt(click.windowSlot()) : null;
+                EntryData resolved = remembered instanceof EntryData ed
+                        ? ed
+                        : projector.project(click.player(), windowSession, item);
+                CompiledVariant active = selectVariant(variants, click.player(), resolved.session());
                 if (active != null) {
-                    active.dispatchClick(click, fresh.session(), registry);
+                    active.dispatchClick(click, resolved.session(), registry);
                 }
             });
         }
@@ -535,17 +637,18 @@ public final class CompiledMenu {
             return prototype != null ? prototype.clone() : ItemStack.empty();
         }
         MenuSession.ResolvedRender render = entrySession.resolveRender(viewer);
-        TagResolver[] merged = mergePlayerResolver(viewer, render.resolvers());
         OfflinePlayer skull = entry.skullOwner() != null ? entry.skullOwner() : viewer;
-        UnaryOperator<String> langPre = s -> MenuLocalization.expand(s, viewer, registry);
-        return active.template.renderOnto(
+        Locale locale = registry.resolveLocale(viewer);
+        UnaryOperator<String> langPre = s -> MenuLocalization.expand(s, locale, registry.messages());
+        return active.template.renderOntoLocalized(
                 prototype,
                 iconSpec.appendLore(),
                 skull,
                 viewer,
+                locale,
                 render.multiLineLore(),
                 langPre,
-                merged
+                render.resolvers()
         );
     }
 
@@ -585,45 +688,33 @@ public final class CompiledMenu {
             case CHEST -> NormalWindow.builder().setUpperPane(pane);
         };
         builder.setTitle(title)
-                .setSessionKind(WindowSession.Kind.TREE)
+                .setSessionKind(safeSession.sessionKind())
                 .setBackOnPlayerClose(spec.backOnClose())
                 .setData(safeSession);
+        if (safeSession.offhandFrozen()) {
+            builder.addModifier(w -> w.offhandFrozen(true));
+        }
+        if (safeSession.outsideClickHandler() != null) {
+            builder.addOutsideClickHandler(safeSession.outsideClickHandler());
+        }
+        if (safeSession.sessionEndHandler() != null) {
+            builder.addSessionEndHandler(safeSession.sessionEndHandler());
+        }
         if (!openActions.isEmpty()) {
             builder.addOpenHandler(w -> MenuAction.executeChain(openActions, null, player, safeSession, registry));
         }
         if (!closeActions.isEmpty()) {
             builder.addCloseHandler((w, reason) -> MenuAction.executeChain(closeActions, null, player, safeSession, registry));
         }
+        // Plan 2 §2.4: Replaced manual player scheduler title loop with Sparrow native TitleAnimationDefinition
         if (titleOverride == null && spec.hasAnimatedTitle()) {
-            Plugin plugin = registry.plugin();
-            if (plugin != null && plugin.isEnabled()) {
-                AtomicReference<ScheduledTask> animTask = new AtomicReference<>();
-                AtomicReference<Component> lastRenderedTitle = new AtomicReference<>(title);
-                AtomicInteger frame = new AtomicInteger(0);
-                long period = Math.max(1L, spec.titleUpdateTicks());
-                builder.addOpenHandler(window -> {
-                    ScheduledTask task = player.getScheduler().runAtFixedRate(plugin, t -> {
-                        if (!player.isOnline()) {
-                            t.cancel();
-                            return;
-                        }
-                        try (PlaceholderEvalScope ignored = PlaceholderEvalScope.open()) {
-                            int idx = frame.incrementAndGet() % spec.titles().size();
-                            Component nextTitle = resolveTitle(player, safeSession, idx);
-                            if (!Objects.equals(lastRenderedTitle.getAndSet(nextTitle), nextTitle)) {
-                                window.setTitle(nextTitle);
-                            }
-                        }
-                    }, null, period, period);
-                    animTask.set(task);
-                });
-                builder.addCloseHandler((window, reason) -> {
-                    ScheduledTask task = animTask.getAndSet(null);
-                    if (task != null) {
-                        task.cancel();
-                    }
-                });
+            long period = Math.max(10L, spec.titleUpdateTicks());
+            List<Component> frames = new ArrayList<>(spec.titles().size());
+            for (int i = 0; i < spec.titles().size(); i++) {
+                frames.add(resolveTitle(player, safeSession, i));
             }
+            TitleAnimationDefinition animation = TitleAnimationDefinition.loop(period, frames);
+            builder.addOpenHandler(window -> window.playTitleAnimation(animation));
         }
         return builder;
     }
@@ -633,13 +724,32 @@ public final class CompiledMenu {
             return staticTitle;
         }
         int slot = index % spec.titles().size();
-        String raw = spec.titles().get(slot);
-        String expanded = MenuLocalization.expand(raw, player, registry);
-        TagResolver[] merged = mergePlayerResolver(player, session.resolveResolvers(player));
-        if (expanded.equals(raw) && slot < compiledTitles.length) {
-            return GuiItems.mmWithCompiled(compiledTitles[slot], player, player, merged);
+        Locale locale = registry.resolveLocale(player);
+        TagResolver[] resolvers = session.resolveRender(player).resolvers();
+        if (locale != null && registry.messages() != null) {
+            CompiledPlaceholderTemplate[] localized = localizedTitlesCache.get(locale);
+            if (localized == null) {
+                if (localizedTitlesCache.size() >= MAX_LOCALIZED_TITLE_CACHE) {
+                    localizedTitlesCache.clear();
+                }
+                localized = localizedTitlesCache.computeIfAbsent(locale, loc -> {
+                    List<String> rawTitles = spec.titles();
+                    CompiledPlaceholderTemplate[] arr = new CompiledPlaceholderTemplate[rawTitles.size()];
+                    for (int i = 0; i < rawTitles.size(); i++) {
+                        String expanded = MenuLocalization.expand(rawTitles.get(i), loc, registry.messages());
+                        arr[i] = CompiledPlaceholderTemplate.compile(GuiItems.normalizePlaceholders(expanded));
+                    }
+                    return arr;
+                });
+            }
+            if (slot < localized.length) {
+                return GuiItems.mmWithCompiled(localized[slot], player, player, resolvers);
+            }
         }
-        return GuiItems.mmWithPlaceholders(player, player, expanded, merged);
+        if (slot < compiledTitles.length) {
+            return GuiItems.mmWithCompiled(compiledTitles[slot], player, player, resolvers);
+        }
+        return GuiItems.mmWithPlaceholders(player, player, spec.titles().get(slot), resolvers);
     }
 
     private Item compileStaticOrSharedIcon(
@@ -655,11 +765,11 @@ public final class CompiledMenu {
             return registry.sharedStaticItem(iconSpec.display());
         }
 
-        List<CompiledVariant> variants = compiledVariantsBySymbol.getOrDefault(iconSpec.symbol(), compileVariants(iconSpec));
+        List<CompiledVariant> compiled = compiledVariantsBySymbol.get(iconSpec.symbol());
+        List<CompiledVariant> variants = compiled != null ? compiled : compileVariants(iconSpec);
         CompiledVariant primary = variants.getLast();
 
-        MenuIconSpec fallbackIcon = iconSpec.emptyIcon() != null ? spec.icon(iconSpec.emptyIcon()) : null;
-        CompiledVariant fallbackVariant = fallbackIcon != null ? compileVariant(fallbackIcon) : null;
+        CompiledVariant fallbackVariant = compiledFallbackBySymbol.get(iconSpec.symbol());
         if (iconSpec.isPinnedExtension()) {
             return compilePinnedExtensionIcon(iconSpec, fallbackVariant, sessionSignals, sessionViewerSignals, pageSignals);
         }
@@ -675,7 +785,8 @@ public final class CompiledMenu {
                 && primary.condition == MenuCondition.ALWAYS_TRUE
                 && MenuIconSpec.isDisplayStatic(primary.display)
                 && iconSpec.updateTicks() == 0
-                && !iconSpec.refreshOnClick()) {
+                && !iconSpec.refreshOnClick()
+                && Bukkit.getServer() != null) {
             ItemStack constant = primary.staticStack != null
                     ? primary.staticStack
                     : GuiItems.fromSpec(primary.display, Material.STONE, null, List.of(), false, null);
@@ -744,9 +855,9 @@ public final class CompiledMenu {
             return variant.staticStack;
         }
         MenuSession.ResolvedRender render = session.resolveRender(viewer);
-        TagResolver[] merged = mergePlayerResolver(viewer, render.resolvers());
-        UnaryOperator<String> langPre = s -> MenuLocalization.expand(s, viewer, registry);
-        return variant.template.render(viewer, render.multiLineLore(), langPre, merged);
+        Locale locale = registry.resolveLocale(viewer);
+        UnaryOperator<String> langPre = s -> MenuLocalization.expand(s, locale, registry.messages());
+        return variant.template.renderLocalized(viewer, viewer, locale, render.multiLineLore(), langPre, render.resolvers());
     }
 
     private ItemStack renderExtensionItem(MenuExtensionItem ext, Player viewer, MenuSession session) {
@@ -754,11 +865,18 @@ public final class CompiledMenu {
         if (display == null) {
             return ItemStack.empty();
         }
-        CompiledItemTemplate template = CompiledItemTemplate.compile(display, Material.STONE);
+        // P2: Bounded pre-compiled template cache for extension items (0 compile cost on render hot path)
+        CompiledItemTemplate template = extensionTemplateCache.get(display);
+        if (template == null) {
+            if (extensionTemplateCache.size() >= MAX_EXTENSION_TEMPLATE_CACHE) {
+                extensionTemplateCache.clear();
+            }
+            template = extensionTemplateCache.computeIfAbsent(display, spec -> CompiledItemTemplate.compile(spec, Material.STONE));
+        }
         MenuSession.ResolvedRender render = session.resolveRender(viewer);
-        TagResolver[] merged = mergePlayerResolver(viewer, render.resolvers());
-        UnaryOperator<String> langPre = s -> MenuLocalization.expand(s, viewer, registry);
-        return template.render(viewer, render.multiLineLore(), langPre, merged);
+        Locale locale = registry.resolveLocale(viewer);
+        UnaryOperator<String> langPre = s -> MenuLocalization.expand(s, locale, registry.messages());
+        return template.renderLocalized(viewer, viewer, locale, render.multiLineLore(), langPre, render.resolvers());
     }
 
     private Item compilePinnedExtensionIcon(
@@ -818,7 +936,7 @@ public final class CompiledMenu {
                 ? (player, session) -> player != null && player.hasPermission(perm) && exprCond.test(player, session)
                 : exprCond;
 
-        ItemStack staticStack = (iconSpec.display() != null && MenuIconSpec.isDisplayStatic(iconSpec.display()))
+        ItemStack staticStack = (Bukkit.getServer() != null && iconSpec.display() != null && MenuIconSpec.isDisplayStatic(iconSpec.display()))
                 ? GuiItems.fromSpec(iconSpec.display(), Material.STONE, null, List.of(), false, null)
                 : null;
 

@@ -4,14 +4,12 @@ import com.aether.config.core.ConfigManager;
 import com.aether.config.core.ResourceProvider;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.paper.PaperDiagnostics;
-import com.aether.gui.dialog.GuiPrompts;
-import com.aether.prompt.ChatPromptManager;
+import com.aether.gui.dialog.InteractionPromptService;
+import com.aether.prompt.PromptHub;
 import com.aether.prompt.DialogAdapter;
-import net.kyori.adventure.text.Component;
 import net.momirealms.sparrow.ui.SparrowUI;
 import net.momirealms.sparrow.ui.window.Window;
 import org.bukkit.Bukkit;
-import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
@@ -22,14 +20,12 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
-import java.util.function.Consumer;
 import java.util.function.Function;
-import java.util.function.Predicate;
 
 /**
  * Unified declarative menu runtime host combining {@link MenuRegistry}, {@link MenuModule}
  * composition, optional {@link MenuDirectoryLoader} hot-reload + validation logging,
- * Paper 1.21.8+ {@link DialogAdapter}, and {@link ChatPromptManager} prompts.
+ * and shared interaction prompts.
  */
 public final class DeclarativeMenuHost {
 
@@ -37,8 +33,7 @@ public final class DeclarativeMenuHost {
     private final MenuRegistry registry;
     private final @Nullable MenuDirectoryLoader loader;
     private final @Nullable DialogAdapter dialogAdapter;
-    private final @Nullable ChatPromptManager chatPrompts;
-    private final boolean preferDialog;
+    private final @Nullable InteractionPromptService prompts;
     private final java.util.Map<String, MountedSource> mountedSources = new java.util.concurrent.ConcurrentHashMap<>();
 
     private record MountedSource(
@@ -53,16 +48,13 @@ public final class DeclarativeMenuHost {
             @Nullable Plugin plugin,
             MenuRegistry registry,
             @Nullable MenuDirectoryLoader loader,
-            @Nullable DialogAdapter dialogAdapter,
-            @Nullable ChatPromptManager chatPrompts,
-            boolean preferDialog
+            @Nullable DialogAdapter dialogAdapter
     ) {
         this.plugin = plugin;
         this.registry = registry;
         this.loader = loader;
         this.dialogAdapter = dialogAdapter;
-        this.chatPrompts = chatPrompts;
-        this.preferDialog = preferDialog;
+        this.prompts = plugin != null ? new InteractionPromptService(plugin, dialogAdapter) : null;
     }
 
     public static Builder builder(@Nullable Plugin plugin) {
@@ -85,16 +77,12 @@ public final class DeclarativeMenuHost {
         return dialogAdapter;
     }
 
-    public @Nullable ChatPromptManager chatPrompts() {
-        return chatPrompts;
-    }
-
     public boolean isDialogSupported() {
         return dialogAdapter != null;
     }
 
-    public boolean preferDialog() {
-        return preferDialog;
+    public InteractionPromptService prompts() {
+        return Objects.requireNonNull(prompts, "A plugin is required to open prompts");
     }
 
     public DeclarativeMenuHost install(MenuModule... modules) {
@@ -137,12 +125,15 @@ public final class DeclarativeMenuHost {
                 defaultMenuResources
         );
         java.util.Set<String> ownedMenus = java.util.concurrent.ConcurrentHashMap.newKeySet();
-        MenuDirectoryLoader.LoadReport report = extraLoader.loadAll(false);
-        ownedMenus.addAll(report.menuIds());
-        if (plugin != null) {
-            for (String error : report.errors()) {
-                plugin.getComponentLogger().warn("Addon menu '{}' load error: {}", normId, error);
-            }
+        var previous = registry.menusSnapshot();
+        try {
+            MenuDirectoryLoader.LoadReport report = extraLoader.loadAll(false);
+            validate(report.errors());
+            ownedMenus.addAll(report.menuIds());
+        } catch (RuntimeException failure) {
+            restore(previous);
+            closeNamespace(msgHandle);
+            throw failure;
         }
         MountedSource mounted = new MountedSource(normId, extraLoader, ownedMenus, msgHandle);
         mountedSources.put(normId, mounted);
@@ -151,12 +142,7 @@ public final class DeclarativeMenuHost {
                 for (String menuId : mounted.loadedMenuIds()) {
                     registry.unregisterMenu(menuId);
                 }
-                if (mounted.messageNamespaceHandle() != null) {
-                    try {
-                        mounted.messageNamespaceHandle().close();
-                    } catch (Exception ignored) {
-                    }
-                }
+                closeNamespace(mounted.messageNamespaceHandle());
             }
         };
     }
@@ -169,59 +155,70 @@ public final class DeclarativeMenuHost {
         if (loader == null && mountedSources.isEmpty()) {
             return null;
         }
+        var previous = registry.menusSnapshot();
         List<String> allLoaded = new ArrayList<>();
         List<String> allErrors = new ArrayList<>();
-        if (loader != null) {
-            MenuDirectoryLoader.LoadReport report = loader.loadAll(true);
-            allLoaded.addAll(report.menuIds());
-            allErrors.addAll(report.errors());
-        } else {
+        var sourceReports = new java.util.LinkedHashMap<MountedSource, MenuDirectoryLoader.LoadReport>();
+        try {
+            if (loader != null) {
+                MenuDirectoryLoader.LoadReport report = loader.loadAll(true);
+                allLoaded.addAll(report.menuIds());
+                allErrors.addAll(report.errors());
+            } else {
+                registry.clearMenus();
+            }
+            for (MountedSource source : mountedSources.values()) {
+                var report = source.loader().loadAll(false);
+                sourceReports.put(source, report);
+                allLoaded.addAll(report.menuIds());
+                allErrors.addAll(report.errors());
+            }
+            validate(allErrors);
+            sourceReports.forEach((source, report) -> {
+                source.loadedMenuIds().clear();
+                source.loadedMenuIds().addAll(report.menuIds());
+            });
+            return new MenuDirectoryLoader.LoadReport(allLoaded.size(), allLoaded, List.of());
+        } catch (RuntimeException failure) {
+            restore(previous);
+            throw failure;
+        }
+    }
+
+    public void compileSpecs(Collection<MenuSpec> specs, @Nullable MessageBundle refreshedMessages) {
+        var previous = registry.menusSnapshot();
+        MessageBundle previousMessages = registry.messages();
+        if (refreshedMessages != null) registry.bindMessages(refreshedMessages);
+        try {
             registry.clearMenus();
+            for (MenuSpec spec : specs) registry.compile(spec);
+            validate(List.of());
+        } catch (RuntimeException failure) {
+            restore(previous);
+            if (refreshedMessages != null) registry.bindMessages(previousMessages);
+            throw failure;
         }
-        for (MountedSource src : mountedSources.values()) {
-            MenuDirectoryLoader.LoadReport extra = src.loader().loadAll(false);
-            src.loadedMenuIds().clear();
-            src.loadedMenuIds().addAll(extra.menuIds());
-            allLoaded.addAll(extra.menuIds());
-            allErrors.addAll(extra.errors());
-        }
-        if (plugin != null) {
-            for (String error : allErrors) {
-                plugin.getComponentLogger().warn("Menu load error: {}", error);
-            }
-        }
-        logValidationWarnings();
-        return new MenuDirectoryLoader.LoadReport(allLoaded.size(), allLoaded, allErrors);
     }
 
-    /**
-     * Recompiles an in-memory collection of {@link MenuSpec}s (e.g. loaded by a plugin's own
-     * config manager), optionally refreshing the bound {@link MessageBundle}, and logs any
-     * validation warnings.
-     */
-    public List<String> compileSpecs(Collection<MenuSpec> specs, @Nullable MessageBundle refreshedMessages) {
-        if (refreshedMessages != null) {
-            registry.bindMessages(refreshedMessages);
+    private void validate(List<String> errors) {
+        List<String> issues = new ArrayList<>(errors);
+        issues.addAll(registry.validateMenus());
+        if (!issues.isEmpty()) {
+            throw new IllegalArgumentException("Invalid menus:\n" + String.join("\n", issues));
         }
+    }
+
+    private void restore(java.util.Map<String, CompiledMenu> previous) {
         registry.clearMenus();
-        if (specs != null) {
-            for (MenuSpec spec : specs) {
-                if (spec != null) {
-                    registry.compile(spec);
-                }
-            }
-        }
-        return logValidationWarnings();
+        previous.forEach(registry::restoreMenu);
     }
 
-    public List<String> logValidationWarnings() {
-        List<String> warnings = registry.validateMenus();
-        if (plugin != null) {
-            for (String warning : warnings) {
-                plugin.getComponentLogger().warn("Menu validation warning: {}", warning);
-            }
+    private static void closeNamespace(@Nullable AutoCloseable handle) {
+        if (handle == null) return;
+        try {
+            handle.close();
+        } catch (Exception ignored) {
         }
-        return warnings;
     }
 
     public @Nullable MenuSpec menuSpec(String id) {
@@ -240,193 +237,10 @@ public final class DeclarativeMenuHost {
         return registry.openOrNavigate(menuId, parent, player, session);
     }
 
-    public void openTextInput(
-            Player player,
-            Component title,
-            Component prompt,
-            String initial,
-            Component submitLabel,
-            Component cancelLabel,
-            Component chatPromptMessage,
-            Component chatCancelledMessage,
-            Consumer<String> onSubmit
-    ) {
-        openTextInput(
-                player, preferDialog, title, prompt, initial, submitLabel, cancelLabel,
-                chatPromptMessage, chatCancelledMessage, null, onSubmit
-        );
-    }
-
-    public void openTextInput(
-            Player player,
-            boolean preferDialog,
-            Component title,
-            Component prompt,
-            String initial,
-            Component submitLabel,
-            Component cancelLabel,
-            Component chatPromptMessage,
-            Component chatCancelledMessage,
-            Consumer<String> onSubmit
-    ) {
-        openTextInput(
-                player, preferDialog, title, prompt, initial, submitLabel, cancelLabel,
-                chatPromptMessage, chatCancelledMessage, null, onSubmit
-        );
-    }
-
-    public void openTextInput(
-            Player player,
-            boolean preferDialog,
-            Component title,
-            Component prompt,
-            String initial,
-            Component submitLabel,
-            Component cancelLabel,
-            Component chatPromptMessage,
-            Component chatCancelledMessage,
-            @Nullable Runnable onCancel,
-            Consumer<String> onSubmit
-    ) {
-        if (plugin == null) {
-            throw new IllegalStateException("DeclarativeMenuHost requires a Plugin to open text prompts");
-        }
-        if (chatPrompts == null) {
-            throw new IllegalStateException("ChatPromptManager is not enabled on this DeclarativeMenuHost");
-        }
-        GuiPrompts.openTextInput(
-                plugin,
-                dialogAdapter,
-                chatPrompts,
-                preferDialog,
-                player,
-                title,
-                prompt,
-                initial,
-                submitLabel,
-                cancelLabel,
-                chatPromptMessage,
-                chatCancelledMessage,
-                onCancel,
-                onSubmit
-        );
-    }
-
-    /**
-     * Opens a Paper 1.21.8+ native Dialog text input when supported, otherwise falls back to
-     * SparrowUI's Anvil text input inside the parent window's navigation tree.
-     *
-     * <p>{@code onSubmit} returns {@code true} when accepted (triggering {@code parent.backOrClose()}
-     * in Anvil mode).
-     */
-    public void openAnvilOrDialog(
-            @Nullable Window parent,
-            Player player,
-            Component title,
-            Component prompt,
-            String initialText,
-            Component submitLabel,
-            Component cancelLabel,
-            List<Component> anvilConfirmLore,
-            @Nullable Runnable onSubmitClick,
-            Predicate<String> onSubmit
-    ) {
-        openAnvilOrDialog(
-                parent, player, this.preferDialog, title, prompt, initialText,
-                submitLabel, cancelLabel, anvilConfirmLore, onSubmitClick, onSubmit
-        );
-    }
-
-    public void openAnvilOrDialog(
-            @Nullable Window parent,
-            Player player,
-            boolean preferDialog,
-            Component title,
-            Component prompt,
-            String initialText,
-            Component submitLabel,
-            Component cancelLabel,
-            List<Component> anvilConfirmLore,
-            @Nullable Runnable onSubmitClick,
-            Predicate<String> onSubmit
-    ) {
-        if (preferDialog && dialogAdapter != null && plugin != null) {
-            dialogAdapter.showTextInput(
-                    plugin,
-                    player,
-                    title,
-                    prompt,
-                    initialText,
-                    submitLabel,
-                    cancelLabel,
-                    typed -> {
-                        if (onSubmitClick != null) {
-                            onSubmitClick.run();
-                        }
-                        onSubmit.test(typed);
-                    }
-            );
-            return;
-        }
-        GuiPrompts.openAnvilInput(
-                parent,
-                player,
-                title,
-                initialText,
-                submitLabel,
-                anvilConfirmLore,
-                onSubmitClick,
-                typed -> {
-                    if (onSubmit.test(typed) && parent != null) {
-                        parent.backOrClose();
-                    }
-                }
-        );
-    }
-
-    public void openConfirm(
-            Player player,
-            boolean preferDialog,
-            @Nullable MenuSpec confirmMenu,
-            Material defaultFiller,
-            long clickThrottleMs,
-            Component title,
-            Component body,
-            Component yesLabel,
-            Component noLabel,
-            Runnable onConfirm
-    ) {
-        if (plugin == null) {
-            throw new IllegalStateException("DeclarativeMenuHost requires a Plugin to open confirmation prompts");
-        }
-        GuiPrompts.openConfirm(
-                plugin,
-                dialogAdapter,
-                preferDialog,
-                player,
-                confirmMenu,
-                registry.sharedCache(),
-                registry,
-                defaultFiller,
-                clickThrottleMs,
-                title,
-                body,
-                yesLabel,
-                noLabel,
-                onConfirm
-        );
-    }
-
     public static final class Builder {
 
         private final @Nullable Plugin plugin;
         private boolean setupSparrowUi;
-        private boolean enableDialog;
-        private boolean preferDialog = true;
-        private boolean enableChatPrompts;
-        private boolean registerChatPromptListener = true;
-        private @Nullable Collection<String> chatCancelKeywords;
-        private @Nullable java.time.Duration chatPromptTimeout;
         private @Nullable MenuParser.MenuDefaults menuDefaults;
         private @Nullable MessageBundle messages;
         private @Nullable Function<Player, Locale> localeResolver;
@@ -442,37 +256,6 @@ public final class DeclarativeMenuHost {
 
         public Builder setupSparrowUi() {
             this.setupSparrowUi = true;
-            return this;
-        }
-
-        public Builder enableDialogPrompts() {
-            this.enableDialog = true;
-            return this;
-        }
-
-        public Builder preferDialog(boolean preferDialog) {
-            this.preferDialog = preferDialog;
-            return this;
-        }
-
-        public Builder enableChatPrompts() {
-            this.enableChatPrompts = true;
-            return this;
-        }
-
-        public Builder enableChatPrompts(boolean registerBukkitListener) {
-            this.enableChatPrompts = true;
-            this.registerChatPromptListener = registerBukkitListener;
-            return this;
-        }
-
-        public Builder chatCancelKeywords(@Nullable Collection<String> keywords) {
-            this.chatCancelKeywords = keywords;
-            return this;
-        }
-
-        public Builder chatPromptTimeout(@Nullable java.time.Duration timeout) {
-            this.chatPromptTimeout = timeout;
             return this;
         }
 
@@ -549,18 +332,7 @@ public final class DeclarativeMenuHost {
             }
             registry.installAll(modules);
 
-            DialogAdapter adapter = enableDialog ? GuiPrompts.loadPaperDialogAdapter() : null;
-            ChatPromptManager chatPrompts = null;
-            if (enableChatPrompts && plugin != null) {
-                chatPrompts = new ChatPromptManager(
-                        plugin,
-                        chatCancelKeywords != null ? chatCancelKeywords : ChatPromptManager.DEFAULT_CANCEL_KEYWORDS,
-                        chatPromptTimeout != null ? chatPromptTimeout : ChatPromptManager.DEFAULT_TIMEOUT
-                );
-                if (registerChatPromptListener && Bukkit.getServer() != null) {
-                    Bukkit.getPluginManager().registerEvents(chatPrompts, plugin);
-                }
-            }
+            DialogAdapter adapter = plugin != null ? PromptHub.loadPaperDialogAdapter() : null;
 
             MenuDirectoryLoader loader = null;
             if (menusDir != null && configManager != null) {
@@ -573,7 +345,7 @@ public final class DeclarativeMenuHost {
                 );
             }
 
-            return new DeclarativeMenuHost(plugin, registry, loader, adapter, chatPrompts, preferDialog);
+            return new DeclarativeMenuHost(plugin, registry, loader, adapter);
         }
 
         public DeclarativeMenuHost buildAndLoad() {

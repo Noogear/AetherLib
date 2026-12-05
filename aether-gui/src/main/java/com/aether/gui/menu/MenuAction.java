@@ -1,6 +1,7 @@
 package com.aether.gui.menu;
 
 import com.aether.config.paper.MessageBundle;
+import com.aether.economy.AetherEconomySPI;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.text.placeholder.PlaceholderEvalScope;
 import com.aether.item.GuiItemSpec;
@@ -17,6 +18,8 @@ import net.momirealms.sparrow.ui.pane.NormalPane;
 import net.momirealms.sparrow.ui.pane.Pane;
 import net.momirealms.sparrow.ui.pane.Structure;
 import net.momirealms.sparrow.ui.pane.page.Page;
+import net.momirealms.sparrow.ui.pane.page.Scroll;
+import net.momirealms.sparrow.ui.pane.page.Tab;
 import net.momirealms.sparrow.ui.window.NormalWindow;
 import net.momirealms.sparrow.ui.window.Window;
 import net.momirealms.sparrow.ui.window.WindowSession;
@@ -84,6 +87,23 @@ public interface MenuAction {
             return NOOP;
         }
         String trimmed = raw.trim();
+        // Plan 2 §4.4: Support unified [IF <ConditionExpr>] conditional guard prefix via aether-action
+        if (trimmed.regionMatches(true, 0, "[IF ", 0, 4)) {
+            int close = trimmed.indexOf(']');
+            if (close > 4 && close + 1 < trimmed.length()) {
+                String condText = trimmed.substring(4, close).trim();
+                String innerRaw = trimmed.substring(close + 1).trim();
+                MenuCondition cond = MenuCondition.compile(condText, registry != null ? registry.conditionEvaluators() : Map.of());
+                MenuAction inner = compile(innerRaw, registry);
+                return new ResultAwareAction() {
+                    @Override
+                    public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
+                        Player actor = player != null ? player : (click != null ? click.player() : null);
+                        return cond.test(actor, session) ? inner.executeWithResult(click, actor, session, reg) : ActionResult.OK;
+                    }
+                };
+            }
+        }
         String lower = trimmed.toLowerCase(Locale.ROOT);
 
         if ("close".equals(lower)) return CLOSE;
@@ -105,6 +125,9 @@ public interface MenuAction {
             case "title" -> compileTitleAction(payload);
             case "open" -> compileOpenAction(payload.toLowerCase(Locale.ROOT), registry);
             case "page" -> compilePageAction(payload);
+            case "tab" -> compileTabAction(payload);
+            case "scroll" -> compileScrollAction(payload);
+            case "cost" -> compileCostAction(payload);
             case "delay" -> compileDelayAction(payload);
             case "command" -> compilePlayerCommandAction(payload);
             case "console" -> compileConsoleCommandAction(payload);
@@ -266,7 +289,10 @@ public interface MenuAction {
         NormalWindow.Builder builder = NormalWindow.builder()
                 .setTitle(title)
                 .setUpperPane(pane)
-                .setSessionKind(WindowSession.Kind.TREE);
+                .setSessionKind(session != null ? session.sessionKind() : WindowSession.Kind.RETAINED_STACK);
+        if (session == null || session.offhandFrozen()) {
+            builder.addModifier(w -> w.offhandFrozen(true));
+        }
         if (session != null) {
             builder.setData(session);
         }
@@ -470,6 +496,114 @@ public interface MenuAction {
                     }
                 }
                 return ActionResult.OK;
+            }
+        };
+    }
+
+    @SuppressWarnings({"unchecked", "rawtypes"})
+    private static MenuAction compileTabAction(String payload) {
+        List<String> tokens = splitTokens(payload);
+        if (tokens.isEmpty()) return NOOP;
+        String tabId = tokens.size() > 1 ? tokens.get(0) : null;
+        String targetKey = tokens.size() > 1 ? tokens.get(1) : tokens.get(0);
+        return new ResultAwareAction() {
+            @Override
+            public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
+                Tab raw = session.tab(tabId);
+                if (raw == null) {
+                    return ActionResult.SKIPPED;
+                }
+                Object cur = raw.selected().get();
+                if (cur instanceof Enum<?> enumVal) {
+                    for (Enum<?> c : enumVal.getDeclaringClass().getEnumConstants()) {
+                        if (c.name().equalsIgnoreCase(targetKey)) {
+                            raw.select(c);
+                            return ActionResult.OK;
+                        }
+                    }
+                    return ActionResult.FAIL;
+                }
+                raw.select(targetKey);
+                return ActionResult.OK;
+            }
+        };
+    }
+
+    private static MenuAction compileScrollAction(String payload) {
+        List<String> tokens = splitTokens(payload);
+        if (tokens.isEmpty()) return NOOP;
+        String dir = tokens.getFirst().toLowerCase(Locale.ROOT);
+        int steps = 1;
+        String scrollId = null;
+        if (tokens.size() > 1) {
+            try {
+                steps = Math.max(1, Integer.parseInt(tokens.get(1)));
+                if (tokens.size() > 2) scrollId = tokens.get(2);
+            } catch (NumberFormatException ignored) {
+                scrollId = tokens.get(1);
+            }
+        }
+        int delta = switch (dir) {
+            case "up", "left", "prev", "back" -> -steps;
+            case "down", "right", "next", "forward" -> steps;
+            default -> 0;
+        };
+        String finalScrollId = scrollId;
+        return new ResultAwareAction() {
+            @Override
+            public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
+                Scroll<?> scroll = session.scroll(finalScrollId);
+                if (scroll == null || delta == 0) return ActionResult.SKIPPED;
+                scroll.advance(delta);
+                return ActionResult.OK;
+            }
+        };
+    }
+
+    private static MenuAction compileCostAction(String payload) {
+        List<String> tokens = splitTokens(payload);
+        if (tokens.isEmpty()) return NOOP;
+        long amountScaled;
+        try {
+            amountScaled = Math.round(Double.parseDouble(tokens.getFirst()) * 100.0d);
+        } catch (NumberFormatException ex) {
+            return NOOP;
+        }
+        if (amountScaled <= 0L) return NOOP;
+        AetherEconomySPI.FundingPolicy policy = AetherEconomySPI.FundingPolicy.TREASURY_FIRST;
+        if (tokens.size() > 1) {
+            try {
+                policy = AetherEconomySPI.FundingPolicy.valueOf(tokens.get(1).trim().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        AetherEconomySPI.FundingPolicy finalPolicy = policy;
+        return new ResultAwareAction() {
+            @Override
+            public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
+                if (player == null) return ActionResult.FAIL;
+                AetherEconomySPI economy = reg.economySpi();
+                if (economy == null) return ActionResult.SKIPPED;
+                AetherEconomySPI.TxContext ctx = new AetherEconomySPI.TxContext(
+                        java.util.UUID.randomUUID(),
+                        reg.plugin() != null ? reg.plugin().getName() : "AetherGUI",
+                        AetherEconomySPI.TxCategory.ISLAND_ACTION,
+                        player.getUniqueId(),
+                        player.getUniqueId(),
+                        null,
+                        new AetherEconomySPI.AnchorLocation(
+                                player.getWorld().getName(),
+                                player.getLocation().getBlockX(),
+                                player.getLocation().getBlockY(),
+                                player.getLocation().getBlockZ()
+                        ),
+                        finalPolicy,
+                        true,
+                        false,
+                        "menu-cost"
+                );
+                var handle = economy.beginDebit(ctx, amountScaled).join();
+                return (handle != null && handle.receipt().success()) ? ActionResult.OK : ActionResult.FAIL;
             }
         };
     }

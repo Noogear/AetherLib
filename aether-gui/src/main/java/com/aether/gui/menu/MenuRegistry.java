@@ -2,7 +2,9 @@ package com.aether.gui.menu;
 
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.view.ConfigSection;
+import com.aether.economy.AetherEconomySPI;
 import com.aether.item.GuiItemSpec;
+import com.aether.text.MiniMessageLinter;
 import net.momirealms.sparrow.ui.item.Item;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
 import net.momirealms.sparrow.ui.pane.Pane;
@@ -57,6 +59,7 @@ public final class MenuRegistry {
     private final Set<String> loggedMissingContextWarnings = ConcurrentHashMap.newKeySet();
     private volatile @Nullable Plugin plugin;
     private volatile @Nullable MessageBundle messages;
+    private volatile @Nullable AetherEconomySPI economySpi;
     private volatile Function<Player, Locale> localeResolver = Player::locale;
     private volatile MenuParser.MenuDefaults menuDefaults = MenuParser.MenuDefaults.DEFAULT;
     private volatile @Nullable BiPredicate<Player, String> soundPresetPlayer;
@@ -77,15 +80,32 @@ public final class MenuRegistry {
         return plugin;
     }
 
+    public MenuRegistry bindEconomy(@Nullable AetherEconomySPI economySpi) {
+        this.economySpi = economySpi;
+        return this;
+    }
+
+    public @Nullable AetherEconomySPI economySpi() {
+        return economySpi;
+    }
+
     public MenuRegistry bindMessages(@Nullable MessageBundle messages) {
         this.messages = messages;
+        invalidateLocalizedCaches();
         return this;
     }
 
     public MenuRegistry bindMessages(@Nullable MessageBundle messages, @Nullable Function<Player, Locale> localeResolver) {
         this.messages = messages;
         this.localeResolver = localeResolver != null ? localeResolver : Player::locale;
+        invalidateLocalizedCaches();
         return this;
+    }
+
+    public void invalidateLocalizedCaches() {
+        for (CompiledMenu menu : menus.values()) {
+            menu.clearLocalizedCaches();
+        }
     }
 
     public @Nullable MessageBundle messages() {
@@ -499,12 +519,18 @@ public final class MenuRegistry {
     }
 
     private void validateMenuSpec(MenuSpec spec, Set<String> knownMenuIds, List<String> warnings) {
+        if (!spec.hasValidLayout()) warnings.add(spec.layoutError());
         for (String t : spec.titles()) {
             validateLangTokens(spec.id(), "title", t, warnings);
+            lintMiniMessage(spec.id(), "title", t, warnings);
         }
         validateActionLines(spec.id(), "events.open", spec.openActions(), knownMenuIds, warnings);
         validateActionLines(spec.id(), "events.close", spec.closeActions(), knownMenuIds, warnings);
         for (MenuIconSpec icon : spec.icons().values()) {
+            if (icon.hasActions() && (!spec.hasSymbol(icon.symbol()) || icon.isVirtualInventory()
+                    || icon.isPinnedExtension() || icon.isExtensionSource() || sharedSubPane(spec.id(), icon.symbol()) != null)) {
+                warnings.add("Menu '" + spec.id() + "' icon '" + icon.symbol() + "' cannot dispatch actions");
+            }
             validateIconSpec(spec, icon, knownMenuIds, warnings);
         }
     }
@@ -512,8 +538,10 @@ public final class MenuRegistry {
     private void validateIconSpec(MenuSpec spec, MenuIconSpec icon, Set<String> knownMenuIds, List<String> warnings) {
         if (icon.display() != null) {
             validateLangTokens(spec.id(), "icons." + icon.symbol() + ".display.name", icon.display().name(), warnings);
+            lintMiniMessage(spec.id(), "icons." + icon.symbol() + ".display.name", icon.display().name(), warnings);
             for (String line : icon.display().lore()) {
                 validateLangTokens(spec.id(), "icons." + icon.symbol() + ".display.lore", line, warnings);
+                lintMiniMessage(spec.id(), "icons." + icon.symbol() + ".display.lore", line, warnings);
             }
         }
         if (icon.source() != null && !hasDataSource(icon.source())) {
@@ -523,10 +551,25 @@ public final class MenuRegistry {
             warnings.add("Menu '" + spec.id() + "' icon '" + icon.symbol() + "' references undefined empty-icon '" + icon.emptyIcon() + "'");
         }
         for (Map.Entry<String, List<String>> e : icon.actions().entrySet()) {
+            if (!"all".equals(e.getKey()) && MenuAction.mapClickTypes(e.getKey()).isEmpty()) {
+                warnings.add("Menu '" + spec.id() + "' icon '" + icon.symbol() + "' has unknown click type '" + e.getKey() + "'");
+            }
             validateActionLines(spec.id(), "icons." + icon.symbol() + "." + e.getKey(), e.getValue(), knownMenuIds, warnings);
         }
         for (MenuIconSpec sub : icon.subIcons()) {
             validateIconSpec(spec, sub, knownMenuIds, warnings);
+        }
+    }
+
+    private static void lintMiniMessage(String menuId, String location, @Nullable String text, List<String> warnings) {
+        if (text == null || text.isEmpty() || text.indexOf('<') < 0) {
+            return;
+        }
+        // Strip <lang:...> tokens before linting since they expand at render time
+        String stripped = text.replaceAll("(?i)<lang:[^>]+>", "placeholder");
+        List<MiniMessageLinter.LintIssue> issues = MiniMessageLinter.lint(stripped);
+        for (MiniMessageLinter.LintIssue issue : issues) {
+            warnings.add("Menu '" + menuId + "' (" + location + ") invalid MiniMessage markup: " + issue.message());
         }
     }
 
@@ -545,8 +588,12 @@ public final class MenuRegistry {
                 int keyEnd = text.indexOf(close, keyStart);
                 if (keyEnd > keyStart) {
                     String key = text.substring(keyStart, keyEnd).trim();
-                    if (!key.isEmpty() && !key.contains("{") && !key.contains("<") && !bundle.hasKey(null, key)) {
-                        warnings.add("Menu '" + menuId + "' (" + location + ") references missing lang key '" + key + "'");
+                    if (!key.isEmpty() && !key.contains("{") && !key.contains("<")) {
+                        List<Locale> missing = bundle.missingLocales(key);
+                        if (!missing.isEmpty()) {
+                            warnings.add("Menu '" + menuId + "' (" + location + ") references missing lang key '"
+                                    + key + "' in " + missing);
+                        }
                     }
                     i = keyEnd + 1;
                     continue;
@@ -560,6 +607,12 @@ public final class MenuRegistry {
         for (String raw : lines) {
             if (raw == null || raw.isBlank()) continue;
             String trimmed = raw.trim();
+            if (trimmed.regionMatches(true, 0, "[IF ", 0, 4)) {
+                int close = trimmed.indexOf(']');
+                if (close > 4 && close + 1 < trimmed.length()) {
+                    trimmed = trimmed.substring(close + 1).trim();
+                }
+            }
             String lower = trimmed.toLowerCase(Locale.ROOT);
             if ("close".equals(lower) || "back".equals(lower) || "refresh".equals(lower)) continue;
             int colon = trimmed.indexOf(':');
@@ -587,7 +640,7 @@ public final class MenuRegistry {
                         warnings.add("Menu '" + menuId + "' (" + location + ") opens unknown menu '" + target + "'");
                     }
                 }
-                case "sound", "tell", "actionbar", "title", "page", "delay", "command", "console" -> {}
+                case "sound", "tell", "actionbar", "title", "page", "tab", "scroll", "cost", "delay", "command", "console" -> {}
                 default -> {
                     if (!hasActionPrefix(prefix) && !hasAction(lower)) {
                         warnings.add("Menu '" + menuId + "' (" + location + ") calls unregistered action '" + trimmed + "'");
