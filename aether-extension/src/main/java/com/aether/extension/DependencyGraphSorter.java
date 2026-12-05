@@ -11,6 +11,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
+import java.util.Comparator;
+import java.util.PriorityQueue;
 import java.util.Set;
 import java.util.function.Function;
 
@@ -57,6 +59,13 @@ public final class DependencyGraphSorter {
             Function<T, List<String>> dependExtractor,
             Function<T, List<String>> softDependExtractor,
             Set<String> externalAvailableIds
+    ) {
+        return sort(items, idExtractor, dependExtractor, softDependExtractor, externalAvailableIds, null);
+    }
+
+    public static <T> SortResult<T> sort(
+            Collection<T> items, Function<T, String> idExtractor, Function<T, List<String>> dependExtractor,
+            Function<T, List<String>> softDependExtractor, Set<String> externalAvailableIds, Comparator<T> readyOrder
     ) {
         Objects.requireNonNull(items, "items");
         Objects.requireNonNull(idExtractor, "idExtractor");
@@ -134,7 +143,8 @@ public final class DependencyGraphSorter {
             }
         }
 
-        Queue<String> ready = new ArrayDeque<>();
+        Queue<String> ready = readyOrder == null ? new ArrayDeque<>() : new PriorityQueue<>(
+                Comparator.<String, T>comparing(byId::get, readyOrder).thenComparing(Comparator.naturalOrder()));
         for (Map.Entry<String, Integer> e : inDegree.entrySet()) {
             if (e.getValue() == 0) {
                 ready.add(e.getKey());
