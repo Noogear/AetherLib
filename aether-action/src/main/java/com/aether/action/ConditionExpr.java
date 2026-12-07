@@ -256,7 +256,17 @@ public interface ConditionExpr {
                 return expanded.equals(token) ? "" : expanded;
             };
         }
-        return ctx -> ctx.expand(token);
+        if (token.indexOf('{') >= 0) {
+            return ctx -> ctx.expand(token);
+        }
+        if (token.indexOf('%') < 0) {
+            return ctx -> token;
+        }
+        var template = com.aether.text.placeholder.CompiledPlaceholderTemplate.compile(token);
+        return ctx -> {
+            var player = ctx.player();
+            return template.evaluatePlain(com.aether.text.AetherText.externalPlaceholderBackend(), player, player);
+        };
     }
 
     private static boolean isTruthy(@Nullable String val) {

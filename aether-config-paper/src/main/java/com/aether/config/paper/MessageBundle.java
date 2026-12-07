@@ -71,7 +71,9 @@ public final class MessageBundle {
     private volatile @Nullable Plugin ownerPlugin;
     private volatile @Nullable MessageBundle parent;
     private volatile @Nullable java.util.function.Function<Player, Locale> localeResolver;
-    private volatile @Nullable ExternalPlaceholderBackend externalPlaceholderBackend;
+    private volatile @Nullable com.aether.text.placeholder.registry.PlaceholderPolicy placeholderPolicy;
+    private final java.util.concurrent.ConcurrentHashMap<Locale, List<String>> localeCandidates =
+            new java.util.concurrent.ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, MessageBundle> mountedNamespaces = new ConcurrentHashMap<>();
     private volatile String missingKeyFormat = "<err>Missing message key: {key}</err>";
     private volatile boolean customMissingKeyFormat;
@@ -142,6 +144,7 @@ public final class MessageBundle {
 
     public void setDefaultLocale(Locale defaultLocale) {
         this.defaultLocale = Objects.requireNonNull(defaultLocale, "defaultLocale");
+        localeCandidates.clear();
     }
 
     public ConfigDiagnostics diagnostics() {
@@ -152,14 +155,19 @@ public final class MessageBundle {
         if (directory == null) {
             return new ReloadResult<>(true, false, Map.of(), new ConfigDiagnostics());
         }
-        return unwrapReloadResult(directory.reload());
+        var result = unwrapReloadResult(directory.reload());
+        localeCandidates.clear();
+        return result;
     }
 
     public CompletableFuture<ReloadResult<Map<String, Map<String, CompiledMessage>>>> reloadAsync(Executor executor) {
         if (directory == null) {
             return CompletableFuture.completedFuture(new ReloadResult<>(true, false, Map.of(), new ConfigDiagnostics()));
         }
-        return directory.reloadAsync(executor).thenApply(MessageBundle::unwrapReloadResult);
+        return directory.reloadAsync(executor).thenApply(result -> {
+            localeCandidates.clear();
+            return unwrapReloadResult(result);
+        });
     }
 
     private static ReloadResult<Map<String, Map<String, CompiledMessage>>> unwrapReloadResult(
@@ -205,11 +213,8 @@ public final class MessageBundle {
         this.localeResolver = localeResolver;
     }
 
-    public void setExternalPlaceholderBackend(@Nullable ExternalPlaceholderBackend backend) {
-        this.externalPlaceholderBackend = backend;
-        if (backend != null) {
-            AetherText.setExternalPlaceholderBackend(backend);
-        }
+    public void setPlaceholderPolicy(com.aether.text.placeholder.registry.PlaceholderPolicy policy) {
+        this.placeholderPolicy = policy;
     }
 
     public @Nullable ExternalPlaceholderBackend externalPlaceholderBackend() {
@@ -217,9 +222,9 @@ public final class MessageBundle {
     }
 
     private @Nullable ExternalPlaceholderBackend effectiveExternalPlaceholderBackend() {
-        ExternalPlaceholderBackend local = this.externalPlaceholderBackend;
-        if (local != null) {
-            return local;
+        var policy = this.placeholderPolicy;
+        if (policy != null) {
+            return AetherText.placeholderView(policy);
         }
         MessageBundle p = this.parent;
         if (p != null) {
@@ -228,7 +233,8 @@ public final class MessageBundle {
                 return parentBackend;
             }
         }
-        return AetherText.externalPlaceholderBackend();
+        return ownerPlugin == null ? AetherText.externalPlaceholderBackend()
+                : AetherText.externalPlaceholderBackend(ownerPlugin);
     }
 
     public String applyExternalPlaceholders(@Nullable OfflinePlayer player, String text) {
@@ -254,7 +260,8 @@ public final class MessageBundle {
             TagResolver... resolvers
     ) {
         Locale loc = viewer != null ? resolveLocale(viewer) : defaultLocale;
-        return AetherText.renderFor(owner, viewer, loc, raw, resolvers);
+        return AetherText.withPlaceholderBackend(effectiveExternalPlaceholderBackend(),
+                () -> AetherText.renderFor(owner, viewer, loc, raw, resolvers));
     }
 
     public Locale resolveLocale(@Nullable Player player) {
@@ -502,7 +509,21 @@ public final class MessageBundle {
     }
 
     public String raw(@Nullable Locale locale, String key) {
-        return hasKey(locale, key) ? template(locale, key).raw() : "";
+        String raw = rawOrNull(locale, key);
+        return raw == null ? "" : raw;
+    }
+
+    public @Nullable String rawOrNull(@Nullable Locale locale, String key) {
+        MessageBundle mounted = resolveMountedBundle(key);
+        if (mounted != null) {
+            return mounted.rawOrNull(locale, stripNamespace(key));
+        }
+        CompiledMessage local = findLocalTemplate(locale, key);
+        if (local != null) {
+            return local.raw();
+        }
+        MessageBundle fallback = parent;
+        return fallback == null ? null : fallback.rawOrNull(locale, key);
     }
 
     public List<String> list(String key) {
@@ -655,6 +676,10 @@ public final class MessageBundle {
     }
 
     private List<String> candidateLocaleKeys(Locale locale) {
+        return localeCandidates.computeIfAbsent(locale, this::computeLocaleKeys);
+    }
+
+    private List<String> computeLocaleKeys(Locale locale) {
         List<String> candidates = new ArrayList<>(4);
         String lang = locale.getLanguage().toLowerCase(Locale.ROOT);
         String country = locale.getCountry().toUpperCase(Locale.ROOT);
@@ -683,7 +708,7 @@ public final class MessageBundle {
         if (!defLang.isEmpty() && !candidates.contains(defLang)) {
             candidates.add(defLang);
         }
-        return candidates;
+        return List.copyOf(candidates);
     }
 
     private static LocaleEntries flattenSection(String localeId, ConfigSection root) {

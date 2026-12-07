@@ -269,7 +269,59 @@ public final class CompiledItemTemplate {
             return getOrBakePrototype();
         }
         LocalizedTemplate localized = localizedCache.get(locale, loc -> compileLocalized(loc, langExpander));
-        return renderWithLocalized(localized, prototype, appendLore, skullOwner, viewer, multiLineLore, langExpander, resolvers);
+        return renderWithLocalized(localized, prototype, appendLore, skullOwner, viewer, multiLineLore, langExpander, null, resolvers);
+    }
+
+    public @Nullable ExternalSnapshot evaluateExternalSnapshot(@Nullable OfflinePlayer owner, Player viewer,
+                                                                @Nullable Locale locale,
+                                                                @Nullable UnaryOperator<String> langExpander) {
+        if (locale == null || langExpander == null || dynamicHead) {
+            return null;
+        }
+        LocalizedTemplate localized = localizedCache.get(locale, loc -> compileLocalized(loc, langExpander));
+        if (!localized.snapshotEligible) {
+            return null;
+        }
+        var backend = GuiItems.externalPlaceholderBackend();
+        String[][] values = new String[2 + localized.loreLines.size()][];
+        values[0] = tokenValues(localized.compiledMaterial, backend, owner, viewer);
+        values[1] = tokenValues(localized.compiledName, backend, owner, viewer);
+        for (int i = 0; i < localized.loreLines.size(); i++) {
+            values[i + 2] = tokenValues(localized.loreLines.get(i).compiledPlaceholders, backend, owner, viewer);
+        }
+        return new ExternalSnapshot(localized, values, prototypeEpoch(), backend);
+    }
+
+    private static @Nullable String[] tokenValues(@Nullable CompiledPlaceholderTemplate template,
+                                                   @Nullable com.aether.text.placeholder.ExternalPlaceholderBackend backend,
+                                                   @Nullable OfflinePlayer owner, Player viewer) {
+        return template == null ? null : template.evaluateTokenValues(backend, owner, viewer);
+    }
+
+    public ItemStack renderFromSnapshot(ExternalSnapshot snapshot, @Nullable OfflinePlayer owner, Player viewer,
+                                        UnaryOperator<String> langExpander, TagResolver... resolvers) {
+        return renderWithLocalized(snapshot.localized, null, false, owner, viewer, null, langExpander,
+                snapshot.values, resolvers);
+    }
+
+    public static final class ExternalSnapshot {
+        private final LocalizedTemplate localized;
+        private final String[][] values;
+        private final long epoch;
+        private final @Nullable com.aether.text.placeholder.ExternalPlaceholderBackend backend;
+
+        private ExternalSnapshot(LocalizedTemplate localized, String[][] values, long epoch,
+                                 @Nullable com.aether.text.placeholder.ExternalPlaceholderBackend backend) {
+            this.localized = localized;
+            this.values = values;
+            this.epoch = epoch;
+            this.backend = backend;
+        }
+
+        public boolean sameValues(ExternalSnapshot other) {
+            return localized == other.localized && epoch == other.epoch && backend == other.backend
+                    && java.util.Arrays.deepEquals(values, other.values);
+        }
     }
 
     LocalizedTemplate compileLocalized(@Nullable Locale locale, UnaryOperator<String> langExpander) {
@@ -347,6 +399,7 @@ public final class CompiledItemTemplate {
             @Nullable Player viewer,
             @Nullable Map<String, List<String>> multiLineLore,
             UnaryOperator<String> langExpander,
+            @Nullable String[][] values,
             TagResolver... resolvers
     ) {
         boolean hasMultiLine = multiLineLore != null && !multiLineLore.isEmpty();
@@ -371,7 +424,9 @@ public final class CompiledItemTemplate {
         } else if (loc.dynamicMaterial != null) {
             String matExpr = loc.dynamicMaterial;
             if (loc.compiledMaterial != null && !loc.compiledMaterial.isStatic()) {
-                matExpr = loc.compiledMaterial.evaluatePlain(GuiItems.externalPlaceholderBackend(), skullOwner, viewer);
+                matExpr = values == null
+                        ? loc.compiledMaterial.evaluatePlain(GuiItems.externalPlaceholderBackend(), skullOwner, viewer)
+                        : loc.compiledMaterial.plainFromValues(values[0]);
             }
             ItemStack customResolved = GuiItems.resolveCustomItem(matExpr, resolvers);
             if (customResolved != null) {
@@ -388,7 +443,9 @@ public final class CompiledItemTemplate {
             return copy;
         }
         if (loc.dynamicName != null && loc.compiledName != null) {
-            ItemComponents.setCustomName(copy, GuiItems.mmWithCompiled(loc.compiledName, skullOwner, viewer, resolvers));
+            ItemComponents.setCustomName(copy, values == null
+                    ? GuiItems.mmWithCompiled(loc.compiledName, skullOwner, viewer, resolvers)
+                    : GuiItems.mmWithSnapshot(loc.compiledName, values[1], skullOwner, viewer, resolvers));
         } else if (loc.staticName != null) {
             ItemComponents.setCustomName(copy, loc.staticName);
         }
@@ -417,7 +474,9 @@ public final class CompiledItemTemplate {
                     if (line.staticLine != null) {
                         renderedLore.add(line.staticLine);
                     } else if (line.compiledPlaceholders != null) {
-                        renderedLore.add(GuiItems.mmWithCompiled(line.compiledPlaceholders, skullOwner, viewer, resolvers));
+                        renderedLore.add(values == null
+                                ? GuiItems.mmWithCompiled(line.compiledPlaceholders, skullOwner, viewer, resolvers)
+                                : GuiItems.mmWithSnapshot(line.compiledPlaceholders, values[i + 2], skullOwner, viewer, resolvers));
                     }
                 }
                 ItemComponents.setLore(copy, renderedLore);
@@ -463,6 +522,7 @@ public final class CompiledItemTemplate {
         final @Nullable List<Component> staticLore;
         final List<CompiledLoreLine> loreLines;
         final boolean fullyStatic;
+        final boolean snapshotEligible;
         volatile @Nullable Prototype bakedPrototype;
 
         LocalizedTemplate(
@@ -483,6 +543,13 @@ public final class CompiledItemTemplate {
             this.staticLore = staticLore;
             this.loreLines = loreLines;
             this.fullyStatic = fullyStatic;
+            this.snapshotEligible = !fullyStatic && externallyDriven(compiledMaterial) && externallyDriven(compiledName)
+                    && loreLines.stream().allMatch(line -> line.expansionKey == null && externallyDriven(line.compiledPlaceholders));
+        }
+
+        private static boolean externallyDriven(@Nullable CompiledPlaceholderTemplate template) {
+            return template == null || template.raw().indexOf('{') < 0
+                    && !GuiItems.containsUnresolvedMiniMessageTag(template.raw());
         }
     }
 

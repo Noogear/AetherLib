@@ -65,14 +65,6 @@ public final class GuiItems {
     private GuiItems() {
     }
 
-    public static void setExternalPlaceholderBackend(@Nullable org.bukkit.plugin.Plugin owner,
-                                                     @Nullable ExternalPlaceholderBackend backend) {
-        if (owner == null || !com.aether.runtime.hub.AetherServiceHub.isModularPlugin(owner)
-                || com.aether.runtime.hub.AetherServiceHub.hostFor(owner) == owner) {
-            AetherText.setExternalPlaceholderBackend(backend);
-        }
-    }
-
     public static @Nullable ExternalPlaceholderBackend externalPlaceholderBackend() {
         return AetherText.externalPlaceholderBackend();
     }
@@ -105,7 +97,7 @@ public final class GuiItems {
             return Component.empty();
         }
         String normalized = normalizePlaceholders(template);
-        return AetherText.renderFor(owner, viewer, normalized, resolvers)
+        return AetherText.renderNormalizedFor(owner, viewer, viewer != null ? viewer.locale() : null, normalized, resolvers)
                 .decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
     }
 
@@ -131,6 +123,13 @@ public final class GuiItems {
         return parsed.decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
     }
 
+    static Component mmWithSnapshot(CompiledPlaceholderTemplate compiled, String[] values,
+                                    @Nullable OfflinePlayer owner, @Nullable Player viewer, TagResolver... resolvers) {
+        return compiled.renderComponentFromValues(values, externalPlaceholderBackend(), owner, viewer,
+                AetherText.miniMessage(viewer != null ? viewer.locale() : null), resolvers)
+                .decorationIfAbsent(TextDecoration.ITALIC, TextDecoration.State.FALSE);
+    }
+
     public static String normalizeTagKey(String key) {
         return key.trim().toLowerCase(Locale.ROOT).replace('.', '_');
     }
@@ -143,6 +142,12 @@ public final class GuiItems {
         StringBuilder sb = new StringBuilder(len);
         int i = 0;
         while (i < len) {
+            int tokenEnd = CompiledPlaceholderTemplate.externalTokenEnd(input, i);
+            if (tokenEnd > i) {
+                sb.append(input, i, tokenEnd + 1);
+                i = tokenEnd + 1;
+                continue;
+            }
             if (input.charAt(i) == '{') {
                 int start = i + 1;
                 int end = start;
@@ -291,7 +296,7 @@ public final class GuiItems {
         return containsUnresolvedMiniMessageTag(text);
     }
 
-    private static boolean containsUnresolvedMiniMessageTag(String text) {
+    static boolean containsUnresolvedMiniMessageTag(String text) {
         int len = text.length();
         int idx = text.indexOf('<');
         if (idx < 0) {
@@ -330,7 +335,7 @@ public final class GuiItems {
                 char delim = text.charAt(end);
                 if (delim == '>' || delim == ':') {
                     String tagName = text.substring(start, end).toLowerCase(Locale.ROOT);
-                    if (!knownTags.has(tagName)) {
+                    if (!knownTags.has(tagName) && !com.aether.text.placeholder.PlaceholderTagResolvers.isPapiTag(tagName)) {
                         return true;
                     }
                 }

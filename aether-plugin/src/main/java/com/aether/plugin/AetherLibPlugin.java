@@ -1,6 +1,7 @@
 package com.aether.plugin;
 
-import com.aether.hook.placeholder.ModularPlaceholderBridge;
+import com.aether.hook.placeholder.AetherPlaceholders;
+import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.hook.skin.SkinService;
 import com.aether.item.CustomContentReloadBridge;
 import com.aether.loop.ShardedEventLoopGroup;
@@ -28,7 +29,7 @@ public final class AetherLibPlugin extends JavaPlugin implements Listener {
         saveDefaultConfig();
         runtime = AetherServiceHub.install(this);
         AetherText.setPlugin(this);
-        AetherText.setExternalPlaceholderBackend(ModularPlaceholderBridge.attachExternalEngine(this));
+        var placeholders = AetherPlaceholders.runtime(this);
         LoadedChunkRegistry.sharedOrLocal(this);
         CustomContentReloadBridge.attach(this);
         var skins = SkinService.sharedOrLocal(this);
@@ -75,10 +76,26 @@ public final class AetherLibPlugin extends JavaPlugin implements Listener {
                             context.getSource().getSender().sendMessage("插件 " + runtime.activePlugins());
                             return 1;
                         }))
+                        .then(Commands.literal("placeholders").executes(context -> {
+                            var sender = context.getSource().getSender();
+                            var expansions = placeholders.hub().expansions();
+                            sender.sendMessage("占位符扩展 " + expansions.size());
+                            for (var expansion : expansions) {
+                                var stats = expansion.stats();
+                                long requests = stats.hits() + stats.misses();
+                                long hitPercent = requests == 0 ? 0 : Math.round(100.0 * stats.hits() / requests);
+                                sender.sendMessage(stats.identifier() + " exact=" + stats.exact() + " patterns=" + stats.patterns()
+                                        + " papi=" + placeholders.isExported(stats.identifier())
+                                        + " hit=" + hitPercent + "% epochs=" + stats.epochBuckets());
+                            }
+                            return 1;
+                        }))
                         .then(Commands.literal("gc-caches").executes(context -> {
                             skins.clearCache();
+                            CompiledPlaceholderTemplate.clearTemplateCache();
+                            placeholders.hub().clearCaches();
                             com.aether.protection.ProtectionService.clearSharedCache(runtime);
-                            context.getSource().getSender().sendMessage("已清理皮肤和保护判定缓存");
+                            context.getSource().getSender().sendMessage("已清理皮肤、保护判定和占位符缓存");
                             return 1;
                         })).build()));
     }
@@ -92,13 +109,12 @@ public final class AetherLibPlugin extends JavaPlugin implements Listener {
 
     @Override
     public void onDisable() {
-        ModularPlaceholderBridge.detachExternalEngine(this);
-        AetherText.setExternalPlaceholderBackend(null);
         AetherText.setPlugin(null);
-        getServer().getServicesManager().unregisterAll(this);
         if (runtime != null) {
             runtime.close();
             runtime = null;
         }
+        AetherText.setExternalPlaceholderBackend(null);
+        getServer().getServicesManager().unregisterAll(this);
     }
 }

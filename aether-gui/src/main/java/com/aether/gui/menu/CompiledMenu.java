@@ -333,16 +333,17 @@ public final class CompiledMenu {
             MenuSession session,
             @Nullable Consumer<NormalWindow.Builder> customizer
     ) {
-        PlaceholderEvalScope.run(() -> {
-            MenuSession safeSession = (session != null ? session : MenuSession.EMPTY).forWindow();
+        MenuSession safeSession = (session != null ? session : MenuSession.EMPTY).forWindow();
+        safeSession.withRenderScope(player, () -> registry.withPlaceholders(() -> {
             if (spec.renderType() == MenuSpec.RenderType.DIALOG) {
                 openDialog(parent, player, titleOverride, safeSession);
-                return;
+                return null;
             }
             Pane pane = buildPane(player, safeSession);
             Consumer<NormalWindow.Builder> mergedCustomizer = combineCustomizers(safeSession.windowCustomizer(), customizer);
             openPane(parent, player, pane, titleOverride, safeSession, mergedCustomizer);
-        });
+            return null;
+        }));
     }
 
     private void openDialog(@Nullable Window parent, Player player, @Nullable Component titleOverride, MenuSession session) {
@@ -405,7 +406,10 @@ public final class CompiledMenu {
             @Nullable Consumer<NormalWindow.Builder> customizer
     ) {
         MenuSession safeSession = (session != null ? session : MenuSession.EMPTY).forWindow();
-        openPane(parent, player, customPane, titleOverride, safeSession, combineCustomizers(safeSession.windowCustomizer(), customizer));
+        safeSession.withRenderScope(player, () -> registry.withPlaceholders(() -> {
+            openPane(parent, player, customPane, titleOverride, safeSession, combineCustomizers(safeSession.windowCustomizer(), customizer));
+            return null;
+        }));
     }
 
     private Pane buildPane(Player player, MenuSession session) {
@@ -683,16 +687,22 @@ public final class CompiledMenu {
         bindPageToSession(layoutId, icon, windowSession, page);
         pane.addIngredient(icon.symbol(), page, ext -> {
             ItemBuilder b = Item.builder()
-                    .setItemProvider(ctx -> renderExtensionItem(ext, ctx.player(), windowSession));
+                    .setItemProvider(ctx -> extractSession(ctx.window).withRenderScope(ctx.player(),
+                            () -> registry.withPlaceholders(() -> renderExtensionItem(ext, ctx.player(), windowSession))));
             if (throttle > 0L) {
                 b.addClickGuard(ItemGuards.throttle(throttle));
             }
             if (ext.clickHandler() != null) {
                 b.addClickHandler(click -> {
                     SlotStateController.clearOther(click);
-                    ext.clickHandler().accept(
-                            new ActionContext(click, click.player(), windowSession, registry, List.of())
-                    );
+                    try {
+                        ext.clickHandler().accept(
+                                new ActionContext(click, click.player(), windowSession, registry, List.of())
+                        );
+                    } finally {
+                        windowSession.invalidateRenderFrame();
+                        extractSession(click.window()).invalidateRenderFrame();
+                    }
                 });
             }
             return Element.item(b.build());
@@ -742,9 +752,9 @@ public final class CompiledMenu {
                     if (remembered != null) {
                         ctx.remember(remembered);
                     }
-                    return MenuSession.withRenderScope(ctx.player(), () -> {
+                    return extractSession(ctx.window).withRenderScope(ctx.player(), () -> registry.withPlaceholders(() -> {
                         return renderEntryStack(iconSpec, variants, entry, ctx, remembered);
-                    });
+                    }));
                 });
         for (Signal<?> sig : extraSignals) {
             builder.dependsOn(sig);
@@ -758,9 +768,14 @@ public final class CompiledMenu {
         if (iconSpec.hasActions() || hasSlotState) {
             builder.addClickHandler(click -> {
                 SlotStateController.clearOther(click);
-                CompiledVariant active = selectVariant(variants, click.player(), entrySession, click.windowSlot(), click.window(), remembered);
-                if (active != null) {
-                    active.dispatch(click, click.player(), entrySession, registry);
+                try {
+                    CompiledVariant active = selectVariant(variants, click.player(), entrySession, click.windowSlot(), click.window(), remembered);
+                    if (active != null) {
+                        active.dispatch(click, click.player(), entrySession, registry);
+                    }
+                } finally {
+                    entrySession.invalidateRenderFrame();
+                    extractSession(click.window()).invalidateRenderFrame();
                 }
             });
         }
@@ -782,9 +797,9 @@ public final class CompiledMenu {
                     EntryData fresh = projector.project(ctx.player(), windowSession, item);
                     Object toRemember = fresh.rememberedValue() != null ? fresh.rememberedValue() : (hasSlotState ? item : fresh);
                     ctx.remember(toRemember);
-                    return MenuSession.withRenderScope(ctx.player(), () -> {
+                    return extractSession(ctx.window).withRenderScope(ctx.player(), () -> registry.withPlaceholders(() -> {
                         return renderEntryStack(iconSpec, variants, fresh, ctx, toRemember);
-                    });
+                    }));
                 });
         for (Signal<?> sig : extraSignals) {
             builder.dependsOn(sig);
@@ -798,14 +813,19 @@ public final class CompiledMenu {
         if (iconSpec.hasActions() || hasSlotState) {
             builder.addClickHandler(click -> {
                 SlotStateController.clearOther(click);
-                Object remembered = click.window() != null ? click.window().rememberedAt(click.windowSlot()) : null;
-                EntryData resolved = remembered instanceof EntryData ed
-                        ? ed
-                        : projector.project(click.player(), windowSession, item);
-                CompiledVariant active = selectVariant(variants, click.player(), resolved.session(), click.windowSlot(), click.window(),
-                        resolved.rememberedValue() != null ? resolved.rememberedValue() : item);
-                if (active != null) {
-                    active.dispatch(click, click.player(), resolved.session(), registry);
+                try {
+                    Object remembered = click.window() != null ? click.window().rememberedAt(click.windowSlot()) : null;
+                    EntryData resolved = remembered instanceof EntryData ed
+                            ? ed
+                            : projector.project(click.player(), windowSession, item);
+                    CompiledVariant active = selectVariant(variants, click.player(), resolved.session(), click.windowSlot(), click.window(),
+                            resolved.rememberedValue() != null ? resolved.rememberedValue() : item);
+                    if (active != null) {
+                        active.dispatch(click, click.player(), resolved.session(), registry);
+                    }
+                } finally {
+                    windowSession.invalidateRenderFrame();
+                    extractSession(click.window()).invalidateRenderFrame();
                 }
             });
         }
@@ -1016,15 +1036,20 @@ public final class CompiledMenu {
             builder.setItemProviderConstant(constant);
         } else {
             builder.setItemProvider(ctx -> {
-                return MenuSession.withRenderScope(ctx.player(), () -> {
+                return extractSession(ctx.window).withRenderScope(ctx.player(), () -> registry.withPlaceholders(() -> {
                     Player viewer = ctx.player();
                     MenuSession session = extractSession(ctx.window);
                     if (iconSpec.visibleIf() != null && !registry.evaluateCondition(iconSpec.visibleIf(), viewer, session)) {
                         return renderVariantStack(fallbackVariant, viewer, session, ctx);
                     }
                     CompiledVariant active = selectVariant(variants, viewer, session, ctx.windowSlot, ctx.window);
-                    return renderVariantStack(active, viewer, session, ctx);
-                });
+                    boolean preDiff = iconSpec.updateTicks() > 0 && !hasSlotState && !hasExternalSignals
+                            && iconSpec.visibleIf() == null && active != null && active.permission == null
+                            && active.condition == MenuCondition.ALWAYS_TRUE && variants.size() == 1;
+                    return preDiff && !session.hasLiveRenderInputs()
+                            ? renderPeriodicStack(active, viewer, session, ctx)
+                            : renderVariantStack(active, viewer, session, ctx);
+                }));
             });
         }
 
@@ -1060,13 +1085,17 @@ public final class CompiledMenu {
             builder.addClickHandler(click -> {
                 SlotStateController.clearOther(click);
                 MenuSession session = extractSession(click.window());
-                if (iconSpec.visibleIf() != null && !registry.evaluateCondition(iconSpec.visibleIf(), click.player(), session)) {
-                    return;
-                }
-                CompiledVariant active = selectVariant(variants, click.player(), session, click.windowSlot(), click.window());
-                if (active != null) {
-                    if (isDialogButton(iconSpec.symbol()) && !session.answerDialog()) return;
-                    active.dispatch(click, click.player(), session, registry);
+                try {
+                    if (iconSpec.visibleIf() != null && !registry.evaluateCondition(iconSpec.visibleIf(), click.player(), session)) {
+                        return;
+                    }
+                    CompiledVariant active = selectVariant(variants, click.player(), session, click.windowSlot(), click.window());
+                    if (active != null) {
+                        if (isDialogButton(iconSpec.symbol()) && !session.answerDialog()) return;
+                        active.dispatch(click, click.player(), session, registry);
+                    }
+                } finally {
+                    session.invalidateRenderFrame();
                 }
             });
         }
@@ -1091,6 +1120,30 @@ public final class CompiledMenu {
         return variant.template.renderLocalized(viewer, viewer, locale, render.multiLineLore(), registry.langPre(locale), variant.renderResolvers(ctx, render.resolvers(), null));
     }
 
+    private record PeriodicSnapshot(CompiledVariant variant, Locale locale,
+                                    CompiledItemTemplate.ExternalSnapshot values, ItemStack stack) { }
+
+    private ItemStack renderPeriodicStack(CompiledVariant variant, Player viewer, MenuSession session, RenderContext ctx) {
+        if (variant.template == null || variant.staticStack != null || session == MenuSession.EMPTY) {
+            return renderVariantStack(variant, viewer, session, ctx);
+        }
+        Locale locale = registry.resolveLocale(viewer);
+        var lang = registry.langPre(locale);
+        var values = variant.template.evaluateExternalSnapshot(viewer, viewer, locale, lang);
+        if (values == null) {
+            return renderVariantStack(variant, viewer, session, ctx);
+        }
+        var previous = (PeriodicSnapshot) session.periodicSnapshot(ctx.windowSlot);
+        if (previous != null && previous.variant() == variant && java.util.Objects.equals(locale, previous.locale())
+                && values.sameValues(previous.values())) {
+            return previous.stack();
+        }
+        var render = session.resolveRender(viewer);
+        var stack = variant.template.renderFromSnapshot(values, viewer, viewer, lang, render.resolvers());
+        session.periodicSnapshot(ctx.windowSlot, new PeriodicSnapshot(variant, locale, values, stack));
+        return stack;
+    }
+
     private ItemStack renderExtensionItem(MenuExtensionItem ext, Player viewer, MenuSession session) {
         GuiItemSpec display = ext.displaySupplier().apply(session);
         if (display == null) {
@@ -1112,7 +1165,7 @@ public final class CompiledMenu {
             List<Signal<?>> pageSignals
     ) {
         ItemBuilder builder = Item.builder()
-                .setItemProvider(ctx -> {
+                .setItemProvider(ctx -> extractSession(ctx.window).withRenderScope(ctx.player(), () -> registry.withPlaceholders(() -> {
                     Player viewer = ctx.player();
                     MenuSession session = extractSession(ctx.window);
                     if (iconSpec.visibleIf() != null && !registry.evaluateCondition(iconSpec.visibleIf(), viewer, session)) {
@@ -1123,7 +1176,7 @@ public final class CompiledMenu {
                         return renderVariantStack(fallbackVariant, viewer, session, ctx);
                     }
                     return renderExtensionItem(ext, viewer, session);
-                });
+                })));
         for (Signal<?> sig : sessionSignals) builder.dependsOn(sig);
         for (KeyedSignal<UUID, ?> ks : sessionViewerSignals) builder.dependsOn(ks, ctx -> ctx.player().getUniqueId());
         for (Signal<?> sig : pageSignals) builder.dependsOn(sig);
@@ -1134,12 +1187,16 @@ public final class CompiledMenu {
         builder.addClickHandler(click -> {
             SlotStateController.clearOther(click);
             MenuSession session = extractSession(click.window());
-            if (iconSpec.visibleIf() != null && !registry.evaluateCondition(iconSpec.visibleIf(), click.player(), session)) {
-                return;
-            }
-            MenuExtensionItem ext = registry.findMenuExtension(spec.id(), iconSpec.extensionRef()).orElse(null);
-            if (ext != null && ext.isVisible(click.player(), session, registry) && ext.clickHandler() != null) {
-                ext.clickHandler().accept(new ActionContext(click, click.player(), session, registry, List.of()));
+            try {
+                if (iconSpec.visibleIf() != null && !registry.evaluateCondition(iconSpec.visibleIf(), click.player(), session)) {
+                    return;
+                }
+                MenuExtensionItem ext = registry.findMenuExtension(spec.id(), iconSpec.extensionRef()).orElse(null);
+                if (ext != null && ext.isVisible(click.player(), session, registry) && ext.clickHandler() != null) {
+                    ext.clickHandler().accept(new ActionContext(click, click.player(), session, registry, List.of()));
+                }
+            } finally {
+                session.invalidateRenderFrame();
             }
         });
         return builder.build();
@@ -1183,13 +1240,13 @@ public final class CompiledMenu {
                 new CompiledReactionPlan(iconSpec.actions(), registry), stateInDisplay);
     }
 
-    private static @Nullable CompiledVariant selectVariant(
+    private @Nullable CompiledVariant selectVariant(
             List<CompiledVariant> variants, @Nullable Player player, MenuSession session, int slot, @Nullable Window window
     ) {
         return selectVariant(variants, player, session, slot, window, null);
     }
 
-    private static @Nullable CompiledVariant selectVariant(
+    private @Nullable CompiledVariant selectVariant(
             List<CompiledVariant> variants, @Nullable Player player, MenuSession session, int slot,
             @Nullable Window window, @Nullable Object entry
     ) {
@@ -1199,7 +1256,8 @@ public final class CompiledMenu {
                     && (player == null || !player.hasPermission(variant.permission))) continue;
             SlotStateController state = variant.condition.usesSlotState() ? SlotStateController.fromWindow(window) : null;
             if (state != null && !state.isEntry(slot, entry)) state = null;
-            if (variant.condition.test(player, session, slot, state, null)) return variant;
+            var slotState = state;
+            if (registry.withPlaceholders(() -> variant.condition.test(player, session, slot, slotState, null))) return variant;
         }
         return null;
     }

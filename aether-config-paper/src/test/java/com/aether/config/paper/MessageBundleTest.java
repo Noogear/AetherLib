@@ -51,4 +51,20 @@ class MessageBundleTest {
         String missingText = PlainTextComponentSerializer.plainText().serialize(customMissing.message("no.such.key"));
         assertEquals("缺少键: no.such.key", missingText);
     }
+
+    @Test
+    void setDefaultLocaleClearsCachedLocaleFallbackCandidates(@org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
+        java.nio.file.Files.writeString(dir.resolve("en_US.yml"), "hello: Hello\n");
+        java.nio.file.Files.writeString(dir.resolve("zh_CN.yml"), "hello: 你好\n");
+        var manager = com.aether.config.core.ConfigManager.builder()
+                .format(com.aether.config.yaml.YamlFormat.create())
+                .build();
+        MessageBundle bundle = MessageBundle.builder(manager, dir)
+                .defaultLocale(java.util.Locale.US)
+                .load();
+
+        assertEquals("Hello", bundle.rawOrNull(java.util.Locale.FRENCH, "hello"));
+        bundle.setDefaultLocale(java.util.Locale.SIMPLIFIED_CHINESE);
+        assertEquals("你好", bundle.rawOrNull(java.util.Locale.FRENCH, "hello"));
+    }
 }

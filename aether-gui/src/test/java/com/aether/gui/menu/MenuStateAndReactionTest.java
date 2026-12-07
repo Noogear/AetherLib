@@ -212,7 +212,7 @@ class MenuStateAndReactionTest {
         }).build();
 
         for (int slot = 0; slot < 28; slot++) {
-            MenuSession.withRenderScope(viewer, () -> {
+            session.withRenderScope(viewer, () -> {
                 assertEquals("10", session.resolveConditionValue("price", viewer));
                 session.resolveRender(viewer);
                 return null;
@@ -220,17 +220,40 @@ class MenuStateAndReactionTest {
         }
         assertEquals(1, calls.get());
         Player other = viewer(new AtomicInteger(10));
-        MenuSession.withRenderScope(other, () -> {
+        session.withRenderScope(other, () -> {
             session.resolveRender(other);
             return null;
         });
         assertEquals(2, calls.get());
         tick.incrementAndGet();
-        MenuSession.withRenderScope(viewer, () -> {
+        session.withRenderScope(viewer, () -> {
             assertEquals("11", session.resolveConditionValue("price", viewer));
             return null;
         });
         assertEquals(3, calls.get());
+    }
+
+    @Test
+    void tenSlotCallbacksShareTheCompiledConditionValueForOneTick() {
+        AtomicInteger tick = new AtomicInteger(10);
+        AtomicInteger calls = new AtomicInteger();
+        Player viewer = viewer(tick);
+        MenuSession session = MenuSession.builder().build();
+        MenuCondition condition = MenuCondition.compile("%vault_eco_balance% >= 1000", Map.of());
+        com.aether.text.placeholder.ExternalPlaceholderBackend backend = (target, id, params) -> {
+            calls.incrementAndGet();
+            return tick.get() == 10 ? "2500" : "500";
+        };
+        com.aether.text.AetherText.withPlaceholderBackend(backend, () -> {
+            for (int slot = 0; slot < 10; slot++) {
+                assertTrue(session.withRenderScope(viewer, () -> condition.test(viewer, session)));
+            }
+            assertEquals(1, calls.get());
+            tick.incrementAndGet();
+            assertFalse(session.withRenderScope(viewer, () -> condition.test(viewer, session)));
+            assertEquals(2, calls.get());
+            return null;
+        });
     }
 
     @Test

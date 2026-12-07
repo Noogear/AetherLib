@@ -49,7 +49,6 @@ public final class MenuSession {
 
     public static final MenuSession EMPTY = new MenuSession(null, new TagResolver[0], Map.of());
     private static final String DEFAULT_PAGE_KEY = "__default__";
-    private static final Object SPARROW_RENDER_TICK = new Object();
     private static final Tag EMPTY_ARGUMENT = Tag.inserting(Component.empty());
     private static final TagResolver MISSING_ARGUMENTS = new TagResolver() {
         @Override
@@ -64,7 +63,28 @@ public final class MenuSession {
     };
 
     private volatile @Nullable SlotStateController slotState;
-    private volatile @Nullable LiveRenderVars liveRenderVars;
+    private volatile @Nullable TickEvalFrame tickEvalFrame;
+    private final Map<Integer, Object> periodicSnapshots = new java.util.HashMap<>();
+
+    void invalidateRenderFrame() {
+        tickEvalFrame = null;
+        if (parent != null) {
+            parent.invalidateRenderFrame();
+        }
+    }
+
+    Object periodicSnapshot(int slot) {
+        return periodicSnapshots.get(slot);
+    }
+
+    void periodicSnapshot(int slot, Object snapshot) {
+        periodicSnapshots.put(slot, snapshot);
+    }
+
+    boolean hasLiveRenderInputs() {
+        return liveVarProvider != null || !multiLineLore.isEmpty() || !boundPages.isEmpty() || !boundTabs.isEmpty()
+                || parent != null && parent.hasLiveRenderInputs();
+    }
     private boolean dialogAnswered;
     private final @Nullable MenuSession parent;
     private final @Nullable String contextTag;
@@ -458,32 +478,24 @@ public final class MenuSession {
         return "";
     }
 
-    static <T> T withRenderScope(Player viewer, java.util.function.Supplier<T> action) {
-        return PlaceholderEvalScope.call(() -> {
-            // Sparrow evaluates slots separately during its entity tick.
-            PlaceholderEvalScope.current().putFrameAttr(SPARROW_RENDER_TICK, viewer.getTicksLived());
-            return action.get();
-        });
+    <T> T withRenderScope(Player viewer, java.util.function.Supplier<T> action) {
+        if (this == EMPTY) {
+            return PlaceholderEvalScope.call(action);
+        }
+        UUID viewerId = viewer.getUniqueId();
+        int tick = viewer.getTicksLived();
+        TickEvalFrame frame = tickEvalFrame;
+        if (frame == null || frame.tick() != tick || !frame.viewer().equals(viewerId)) {
+            frame = new TickEvalFrame(viewerId, tick, new PlaceholderEvalScope());
+            tickEvalFrame = frame;
+        }
+        return PlaceholderEvalScope.callWith(frame.scope(), action);
     }
 
     private VarSink liveVars(Player viewer) {
         PlaceholderEvalScope scope = PlaceholderEvalScope.current();
-        if (scope == null) return computeLiveVars(viewer);
-        UUID viewerId = viewer.getUniqueId();
-        FrameRenderKey key = new FrameRenderKey(this, viewerId, true);
-        VarSink cached = scope.frameAttr(key);
-        if (cached != null) return cached;
-        Integer renderTick = scope.frameAttr(SPARROW_RENDER_TICK);
-        LiveRenderVars frame = liveRenderVars;
-        VarSink vars;
-        if (renderTick != null && frame != null && frame.tick() == renderTick && frame.viewer().equals(viewerId)) {
-            vars = frame.vars();
-        } else {
-            vars = computeLiveVars(viewer);
-            if (renderTick != null) liveRenderVars = new LiveRenderVars(viewerId, renderTick, vars);
-        }
-        scope.putFrameAttr(key, vars);
-        return vars;
+        return scope == null ? computeLiveVars(viewer) : scope.computeFrameAttr(
+                new FrameRenderKey(this, viewer.getUniqueId(), true), () -> computeLiveVars(viewer));
     }
 
     private VarSink computeLiveVars(Player viewer) {
@@ -494,7 +506,7 @@ public final class MenuSession {
 
     public ResolvedRender resolveRender(@Nullable Player viewer) {
         PlaceholderEvalScope scope = PlaceholderEvalScope.current();
-        if (scope != null) {
+        if (scope != null && !hasLiveRenderInputs()) {
             FrameRenderKey key = new FrameRenderKey(this, viewer != null ? viewer.getUniqueId() : null, false);
             return scope.computeFrameAttr(key, () -> computeResolvedRender(viewer));
         }
@@ -536,7 +548,7 @@ public final class MenuSession {
         );
     }
 
-    private record LiveRenderVars(UUID viewer, int tick, VarSink vars) {}
+    private record TickEvalFrame(UUID viewer, int tick, PlaceholderEvalScope scope) {}
 
     private record FrameRenderKey(MenuSession session, @Nullable UUID viewerId, boolean liveOnly) {}
 

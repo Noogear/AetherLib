@@ -171,6 +171,28 @@ class CompiledPlaceholderEngineTest {
     }
 
     @Test
+    void nativeSnapshotsRenderNestedHoverAndSafeParsedTagsWithoutCallingBackendAgain() {
+        AtomicInteger calls = new AtomicInteger();
+        ExternalPlaceholderBackend backend = (target, id, params) -> {
+            calls.incrementAndGet();
+            return id.equals("checkitem") ? params : "<gold>Trusted</gold><click:run_command:test> text</click>";
+        };
+        var template = CompiledPlaceholderTemplate.compile(
+                "<hover:show_text:'<papi:\"checkitem_mat:STONE\">'>Item=<papi:\"checkitem_mat:STONE\"> "
+                        + "<papi_parsed:rich_tag></hover>");
+        assertEquals(2, template.tokenCount());
+        String[] values = template.evaluateTokenValues(backend, null, null);
+        assertEquals(2, calls.get());
+        Component rendered = template.renderComponentFromValues(values, backend, null, null, MM);
+        assertEquals(2, calls.get());
+        assertTrue(PLAIN.serialize(rendered).startsWith("Item=mat:STONE Trusted"));
+        Component item = rendered.children().stream().filter(child -> child.hoverEvent() != null).findFirst().orElse(rendered);
+        assertNotNull(item.hoverEvent());
+        assertEquals("mat:STONE", PLAIN.serialize((Component) item.hoverEvent().value()));
+        assertFalse(rendered.children().stream().anyMatch(child -> child.clickEvent() != null));
+    }
+
+    @Test
     void compiledMessageKeepsStaticFastPathAliveWhenExternalBackendEnabled() {
         AtomicInteger backendCalls = new AtomicInteger();
         ExternalPlaceholderBackend backend = (target, id, params) -> {

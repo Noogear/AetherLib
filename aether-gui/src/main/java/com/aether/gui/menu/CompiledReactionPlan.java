@@ -76,6 +76,16 @@ final class CompiledReactionPlan {
 
     private static ActionResult executeFrom(CompiledReaction[] code, int pc, @Nullable ItemClick click,
                                             @Nullable Player player, MenuSession session, MenuRegistry registry) {
+        int start = pc;
+        try {
+            return registry.withPlaceholders(() -> run(code, start, click, player, session, registry));
+        } finally {
+            session.invalidateRenderFrame();
+        }
+    }
+
+    private static ActionResult run(CompiledReaction[] code, int pc, @Nullable ItemClick click,
+                                    @Nullable Player player, MenuSession session, MenuRegistry registry) {
         while (pc < code.length) {
             switch (code[pc++]) {
                 case CompiledReaction.Branch branch -> {

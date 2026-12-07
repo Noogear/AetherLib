@@ -186,14 +186,14 @@ class AetherItemTest {
         assertFalse(CustomBlockRegistry.hasPrefix("DIAMOND_ORE"));
 
         try {
-            GuiItems.setExternalPlaceholderBackend(null, (player, id, params) ->
+            com.aether.text.AetherText.setExternalPlaceholderBackend((player, id, params) ->
                     "test".equals(id) && "val".equals(params) ? "42" : null);
             assertEquals("Value: 42", GuiItems.applyExternalPlaceholders(null, "Value: %test_val%"));
             assertEquals("No tokens", GuiItems.applyExternalPlaceholders(null, "No tokens"));
             assertTrue(GuiItems.containsDynamicToken("Cost: <papi:test_val>"));
             assertTrue(GuiItems.containsDynamicToken("Rel: <rel_papi:aethersky_role>"));
         } finally {
-            GuiItems.setExternalPlaceholderBackend(null, null);
+            com.aether.text.AetherText.setExternalPlaceholderBackend(null);
         }
     }
 

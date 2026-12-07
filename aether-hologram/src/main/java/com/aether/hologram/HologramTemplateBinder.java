@@ -36,7 +36,7 @@ public final class HologramTemplateBinder {
 
     private final CompiledPlaceholderTemplate template;
     private final boolean viewerMode;
-    private final Supplier<@Nullable ExternalPlaceholderBackend> backendSupplier;
+    private final @Nullable org.bukkit.plugin.Plugin plugin;
     private final Supplier<@Nullable OfflinePlayer> ownerSupplier;
     private final @Nullable Function<@Nullable Player, TagResolver> localResolverFactory;
 
@@ -47,13 +47,13 @@ public final class HologramTemplateBinder {
     public HologramTemplateBinder(
             CompiledPlaceholderTemplate template,
             boolean defaultPerViewer,
-            Supplier<@Nullable ExternalPlaceholderBackend> backendSupplier,
+            @Nullable org.bukkit.plugin.Plugin plugin,
             Supplier<@Nullable OfflinePlayer> ownerSupplier,
             @Nullable Function<@Nullable Player, TagResolver> localResolverFactory
     ) {
         this.template = Objects.requireNonNull(template, "template");
         this.viewerMode = !template.isStatic() && (defaultPerViewer || template.requiresViewer());
-        this.backendSupplier = Objects.requireNonNull(backendSupplier, "backendSupplier");
+        this.plugin = plugin;
         this.ownerSupplier = Objects.requireNonNull(ownerSupplier, "ownerSupplier");
         this.localResolverFactory = localResolverFactory;
     }
@@ -104,7 +104,7 @@ public final class HologramTemplateBinder {
      * placeholder values have not changed and {@code forceLocalStateDirty} is {@code false}.
      */
     public boolean refreshGlobal(TextHologram hologram, @Nullable PacketDispatcher dispatcher, boolean forceLocalStateDirty) {
-        ExternalPlaceholderBackend backend = backendSupplier.get();
+        ExternalPlaceholderBackend backend = com.aether.text.AetherText.externalPlaceholderBackend(plugin);
         OfflinePlayer owner = ownerSupplier.get();
         if (template.isStatic() || backend == null || !backend.isAvailable()) {
             if (!forceLocalStateDirty && lastGlobalComponent != null) {
@@ -130,7 +130,7 @@ public final class HologramTemplateBinder {
     }
 
     public Component renderForViewer(Player viewer) {
-        ExternalPlaceholderBackend backend = backendSupplier.get();
+        ExternalPlaceholderBackend backend = com.aether.text.AetherText.externalPlaceholderBackend(plugin);
         OfflinePlayer owner = ownerSupplier.get();
         UUID viewerId = viewer.getUniqueId();
         CachedRender prev = perViewerCache.get(viewerId);

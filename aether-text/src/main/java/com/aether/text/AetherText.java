@@ -27,6 +27,7 @@ public final class AetherText {
     private static volatile ThemePalette globalPalette = ThemePalette.DEFAULT;
     private static volatile @Nullable ExternalPlaceholderBackend externalPlaceholderBackend;
     private static volatile @Nullable Plugin defaultPlugin;
+    private static final ScopedValue<ExternalPlaceholderBackend> PLACEHOLDER_VIEW = ScopedValue.newInstance();
 
     private static volatile MiniMessage defaultMiniMessage = buildMiniMessage(ThemePalette.DEFAULT, Locale.US);
     private static volatile MiniMessage zhMiniMessage = buildMiniMessage(ThemePalette.DEFAULT, Locale.SIMPLIFIED_CHINESE);
@@ -47,7 +48,32 @@ public final class AetherText {
     }
 
     public static @Nullable ExternalPlaceholderBackend externalPlaceholderBackend() {
-        return externalPlaceholderBackend;
+        return PLACEHOLDER_VIEW.isBound() ? PLACEHOLDER_VIEW.get() : externalPlaceholderBackend;
+    }
+
+    public static @Nullable ExternalPlaceholderBackend externalPlaceholderBackend(@Nullable Plugin owner) {
+        var backend = externalPlaceholderBackend;
+        return backend instanceof com.aether.text.placeholder.registry.AetherPlaceholderHub hub
+                ? hub.viewFor(owner) : backend;
+    }
+
+    public static @Nullable ExternalPlaceholderBackend placeholderView(
+            com.aether.text.placeholder.registry.PlaceholderPolicy policy
+    ) {
+        var backend = externalPlaceholderBackend;
+        if (backend instanceof com.aether.text.placeholder.registry.AetherPlaceholderHub hub) {
+            return hub.view(policy);
+        }
+        return policy == com.aether.text.placeholder.registry.PlaceholderPolicy.ALL
+                ? backend : com.aether.text.placeholder.registry.AetherPlaceholderHub.disabledView();
+    }
+
+    public static <T> T withPlaceholderBackend(@Nullable ExternalPlaceholderBackend backend,
+                                                java.util.function.Supplier<T> action) {
+        if (backend == null || externalPlaceholderBackend() == backend) {
+            return action.get();
+        }
+        return ScopedValue.where(PLACEHOLDER_VIEW, backend).call(action::get);
     }
 
     public static void setExternalPlaceholderBackend(@Nullable ExternalPlaceholderBackend backend) {
@@ -136,7 +162,13 @@ public final class AetherText {
         }
         TagResolver combined = TagArgs.combine(resolvers);
         String normalized = normalizePlaceholders(markup, combined == TagResolver.empty() ? null : combined);
-        ExternalPlaceholderBackend backend = externalPlaceholderBackend;
+        return renderNormalizedFor(owner, viewer, locale, normalized, combined);
+    }
+
+    public static Component renderNormalizedFor(@Nullable OfflinePlayer owner, @Nullable Player viewer,
+                                                 @Nullable Locale locale, String normalized, TagResolver... resolvers) {
+        TagResolver combined = TagArgs.combine(resolvers);
+        ExternalPlaceholderBackend backend = externalPlaceholderBackend();
         MiniMessage mm = miniMessage(locale);
         if (backend != null && backend.isAvailable() && CompiledPlaceholderTemplate.hasPotentialToken(normalized)) {
             return CompiledPlaceholderTemplate.compileCached(normalized)
@@ -152,7 +184,7 @@ public final class AetherText {
         if (text == null || text.isEmpty()) {
             return text != null ? text : "";
         }
-        ExternalPlaceholderBackend backend = externalPlaceholderBackend;
+        ExternalPlaceholderBackend backend = externalPlaceholderBackend();
         if (backend == null || !backend.isAvailable() || !CompiledPlaceholderTemplate.hasPotentialToken(text)) {
             return text;
         }
@@ -188,6 +220,12 @@ public final class AetherText {
                         continue;
                     }
                 }
+            }
+            int tokenEnd = CompiledPlaceholderTemplate.externalTokenEnd(input, i);
+            if (tokenEnd > i) {
+                sb.append(input, i, tokenEnd + 1);
+                i = tokenEnd + 1;
+                continue;
             }
             if (input.charAt(i) == '{') {
                 int start = i + 1;

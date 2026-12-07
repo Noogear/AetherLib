@@ -1,6 +1,5 @@
 package com.aether.hook.placeholder;
 
-import com.aether.text.AetherText;
 import com.aether.text.placeholder.ExternalPlaceholderBackend;
 import com.aether.hook.DeferredPluginHook;
 import me.clip.placeholderapi.PlaceholderAPIPlugin;
@@ -16,13 +15,11 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
-import org.bukkit.event.server.PluginDisableEvent;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Collection;
 import java.util.Locale;
-import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -46,7 +43,6 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
 
     private final ConcurrentHashMap<String, Object> expansions = new ConcurrentHashMap<>();
     private final AtomicLong generation = new AtomicLong(1L);
-    private final ConcurrentHashMap<Plugin, AutoCloseable> attachedHooks = new ConcurrentHashMap<>();
 
     private volatile @Nullable Object liveMirror;
     private volatile boolean papiActive;
@@ -58,53 +54,25 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
         return INSTANCE;
     }
 
-    /**
-     * Attaches this engine to a plugin's lifecycle using {@link DeferredPluginHook}.
-     * Idempotent per plugin; safely detaches when the plugin or PlaceholderAPI disables.
-     */
-    public AutoCloseable attach(Plugin owner) {
-        Objects.requireNonNull(owner, "owner");
-        return attachedHooks.computeIfAbsent(owner, plugin -> DeferredPluginHook.whenEnabled(
-                plugin,
-                "PlaceholderAPI",
-                () -> {
-                    ensureMirrorBound(plugin);
-                    AetherText.setExternalPlaceholderBackend(this);
-                },
-                this::onPlaceholderApiDisabled
-        ));
-    }
-
-    public void detach(Plugin owner) {
-        if (owner == null) {
-            return;
-        }
-        AutoCloseable handle = attachedHooks.remove(owner);
-        if (handle != null) {
+    AutoCloseable attach(Plugin host) {
+        AutoCloseable hook = DeferredPluginHook.whenEnabled(host, "PlaceholderAPI",
+                () -> bindMirror(host), this::unbindMirror);
+        return () -> {
             try {
-                handle.close();
-            } catch (Throwable ignored) {
+                hook.close();
+            } finally {
+                unbindMirror();
             }
-        }
-        if (attachedHooks.isEmpty()) {
-            unbindMirror();
-        }
+        };
     }
 
     @Override
     public long generation() {
-        return papiActive ? generation.get() : 0L;
+        return generation.get();
     }
 
     @Override
     public boolean isAvailable() {
-        if (papiActive) {
-            return true;
-        }
-        if (Bukkit.getServer() == null || !Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
-            return false;
-        }
-        tryAutoBind();
         return papiActive;
     }
 
@@ -113,19 +81,7 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
         if (!isAvailable() || identifier == null || identifier.isEmpty()) {
             return null;
         }
-        Object cached = expansions.get(identifier);
-        if (cached != null) {
-            return cached;
-        }
-        Object mirror = this.liveMirror;
-        if (mirror != null) {
-            Object fetched = PapiLiveMirror.fetchFallback(mirror, identifier);
-            if (fetched != null) {
-                expansions.putIfAbsent(identifier, fetched);
-                return fetched;
-            }
-        }
-        return null;
+        return expansions.get(identifier);
     }
 
     @Override
@@ -166,12 +122,11 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
         return PapiLiveMirror.invokeRelational(handle, viewer, target, params);
     }
 
-    private synchronized void ensureMirrorBound(Plugin owner) {
+    private synchronized void bindMirror(Plugin owner) {
         if (!owner.isEnabled() || Bukkit.getServer() == null || !Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             return;
         }
         if (this.liveMirror != null && this.papiActive) {
-            PapiLiveMirror.reseed(this.liveMirror);
             return;
         }
         try {
@@ -184,31 +139,6 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
         } catch (Throwable ignored) {
             this.papiActive = false;
         }
-    }
-
-    private void tryAutoBind() {
-        for (Plugin p : attachedHooks.keySet()) {
-            if (p.isEnabled()) {
-                ensureMirrorBound(p);
-                if (papiActive) {
-                    return;
-                }
-            }
-        }
-        if (Bukkit.getServer() != null) {
-            for (Plugin p : Bukkit.getPluginManager().getPlugins()) {
-                if (p.isEnabled()) {
-                    ensureMirrorBound(p);
-                    if (papiActive) {
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    private synchronized void onPlaceholderApiDisabled() {
-        unbindMirror();
     }
 
     private synchronized void unbindMirror() {
@@ -244,31 +174,15 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
             Collection<PlaceholderExpansion> all = papi.getLocalExpansionManager().getExpansions();
             engine.expansions.clear();
             for (PlaceholderExpansion exp : all) {
-                if (exp != null && exp.getIdentifier() != null) {
+                if (exp != null && !(exp instanceof PapiAutoExporter.Adapter) && exp.getIdentifier() != null) {
                     engine.expansions.put(exp.getIdentifier().toLowerCase(Locale.ROOT), exp);
                 }
             }
             engine.generation.incrementAndGet();
         }
 
-        static void reseed(Object mirrorObj) {
-            ((PapiLiveMirror) mirrorObj).seedAll();
-        }
-
         static void unregister(Object mirrorObj) {
             HandlerList.unregisterAll((PapiLiveMirror) mirrorObj);
-        }
-
-        static @Nullable Object fetchFallback(Object mirrorObj, String lowerId) {
-            try {
-                PlaceholderAPIPlugin papi = PlaceholderAPIPlugin.getInstance();
-                if (papi == null) {
-                    return null;
-                }
-                return papi.getLocalExpansionManager().getExpansion(lowerId);
-            } catch (Throwable ignored) {
-                return null;
-            }
         }
 
         static @Nullable String invokeStandard(Object handle, @Nullable OfflinePlayer target, String params) {
@@ -293,7 +207,7 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
         @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
         public void onRegister(ExpansionRegisterEvent event) {
             PlaceholderExpansion exp = event.getExpansion();
-            if (exp != null && exp.getIdentifier() != null) {
+            if (exp != null && !(exp instanceof PapiAutoExporter.Adapter) && exp.getIdentifier() != null) {
                 engine.expansions.put(exp.getIdentifier().toLowerCase(Locale.ROOT), exp);
                 engine.generation.incrementAndGet();
             }
@@ -302,7 +216,7 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
         @EventHandler(priority = EventPriority.MONITOR)
         public void onUnregister(ExpansionUnregisterEvent event) {
             PlaceholderExpansion exp = event.getExpansion();
-            if (exp != null && exp.getIdentifier() != null) {
+            if (exp != null && !(exp instanceof PapiAutoExporter.Adapter) && exp.getIdentifier() != null) {
                 engine.expansions.remove(exp.getIdentifier().toLowerCase(Locale.ROOT), exp);
                 engine.generation.incrementAndGet();
             }
@@ -311,18 +225,12 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
         @EventHandler(priority = EventPriority.MONITOR)
         public void onLoaded(ExpansionsLoadedEvent event) {
             for (PlaceholderExpansion exp : event.getExpansions()) {
-                if (exp != null && exp.getIdentifier() != null) {
+                if (exp != null && !(exp instanceof PapiAutoExporter.Adapter) && exp.getIdentifier() != null) {
                     engine.expansions.put(exp.getIdentifier().toLowerCase(Locale.ROOT), exp);
                 }
             }
             engine.generation.incrementAndGet();
         }
 
-        @EventHandler(priority = EventPriority.MONITOR)
-        public void onPluginDisable(PluginDisableEvent event) {
-            if ("PlaceholderAPI".equalsIgnoreCase(event.getPlugin().getName())) {
-                engine.onPlaceholderApiDisabled();
-            }
-        }
     }
 }

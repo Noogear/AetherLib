@@ -12,7 +12,6 @@ import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Locale;
 
 /**
  * Compact single-allocation {@link TagResolver} exposing external placeholders as native
@@ -57,70 +56,55 @@ public final class PlaceholderTagResolvers {
 
         @Override
         public @Nullable Tag resolve(String name, ArgumentQueue arguments, Context ctx) throws ParsingException {
-            return switch (name) {
-                case "papi" -> resolveTag(CompiledPlaceholderTemplate.TokenKind.DEFAULT, false, arguments);
-                case "papi_parsed" -> resolveTag(CompiledPlaceholderTemplate.TokenKind.DEFAULT, true, arguments);
-                case "owner_papi" -> resolveTag(CompiledPlaceholderTemplate.TokenKind.OWNER, false, arguments);
-                case "owner_papi_parsed" -> resolveTag(CompiledPlaceholderTemplate.TokenKind.OWNER, true, arguments);
-                case "viewer_papi" -> resolveTag(CompiledPlaceholderTemplate.TokenKind.VIEWER, false, arguments);
-                case "viewer_papi_parsed" -> resolveTag(CompiledPlaceholderTemplate.TokenKind.VIEWER, true, arguments);
-                case "rel_papi" -> resolveTag(CompiledPlaceholderTemplate.TokenKind.RELATIONAL, false, arguments);
-                case "rel_papi_parsed" -> resolveTag(CompiledPlaceholderTemplate.TokenKind.RELATIONAL, true, arguments);
-                default -> null;
-            };
+            if (!has(name) || !arguments.hasNext()) {
+                return null;
+            }
+            String argument = joinArguments(arguments);
+            var token = compileToken(name, argument);
+            if (token == null) {
+                return null;
+            }
+            String value = token.evaluate(backend, owner, viewer, PlaceholderEvalScope.current());
+            Component inserted = value == null ? Component.text('%' + argument + '%')
+                    : name.endsWith("_parsed") ? SafeMiniMessage.deserialize(parsedProfile, value)
+                    : LegacyTextConverter.toSafeComponent(value);
+            return Tag.selfClosingInserting(inserted);
         }
 
         @Override
         public boolean has(String name) {
-            return switch (name) {
-                case "papi", "papi_parsed",
-                     "owner_papi", "owner_papi_parsed",
-                     "viewer_papi", "viewer_papi_parsed",
-                     "rel_papi", "rel_papi_parsed" -> true;
-                default -> false;
-            };
+            return isPapiTag(name);
         }
+    }
 
-        private @Nullable Tag resolveTag(
-                CompiledPlaceholderTemplate.TokenKind kind,
-                boolean parseMiniMessage,
-                ArgumentQueue args
-        ) {
-            if (!args.hasNext()) {
-                return null;
-            }
-            StringBuilder joined = new StringBuilder(args.pop().value());
-            while (args.hasNext()) {
-                joined.append(':').append(args.pop().value());
-            }
-            String rawArg = joined.toString().trim();
-            if (rawArg.isEmpty()) {
-                return null;
-            }
-            String prefixed = switch (kind) {
-                case OWNER -> "owner:" + rawArg;
-                case VIEWER -> "viewer:" + rawArg;
-                case RELATIONAL -> rawArg.regionMatches(true, 0, "rel_", 0, 4) ? rawArg : "rel_" + rawArg;
-                case DEFAULT -> rawArg;
-            };
-            CompiledPlaceholderTemplate.CompiledToken token = CompiledPlaceholderTemplate.parseTokenBody(
-                    prefixed,
-                    '%' + rawArg + '%',
-                    false,
-                    true,
-                    0
-            );
-            if (token == null) {
-                return null;
-            }
-            String resolved = token.evaluate(backend, owner, viewer, PlaceholderEvalScope.current());
-            if (resolved == null) {
-                return Tag.selfClosingInserting(Component.text('%' + rawArg + '%'));
-            }
-            if (parseMiniMessage) {
-                return Tag.selfClosingInserting(SafeMiniMessage.deserialize(parsedProfile, resolved));
-            }
-            return Tag.selfClosingInserting(LegacyTextConverter.toSafeComponent(resolved));
+    public static boolean isPapiTag(String name) {
+        return switch (name) {
+            case "papi", "papi_parsed", "owner_papi", "owner_papi_parsed", "viewer_papi",
+                 "viewer_papi_parsed", "rel_papi", "rel_papi_parsed" -> true;
+            default -> false;
+        };
+    }
+
+    static String joinArguments(ArgumentQueue args) {
+        String first = args.pop().value();
+        if (!args.hasNext()) {
+            return first.trim();
         }
+        StringBuilder joined = new StringBuilder(first);
+        while (args.hasNext()) {
+            joined.append(':').append(args.pop().value());
+        }
+        return joined.toString().trim();
+    }
+
+    static @Nullable CompiledPlaceholderTemplate.CompiledToken compileToken(String name, String argument) {
+        String prefixed = switch (name) {
+            case "owner_papi", "owner_papi_parsed" -> "owner:" + argument;
+            case "viewer_papi", "viewer_papi_parsed" -> "viewer:" + argument;
+            case "rel_papi", "rel_papi_parsed" -> argument.regionMatches(true, 0, "rel_", 0, 4)
+                    ? argument : "rel_" + argument;
+            default -> argument;
+        };
+        return CompiledPlaceholderTemplate.parseTokenBody(prefixed, '%' + argument + '%', false, true, 0);
     }
 }

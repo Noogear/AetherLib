@@ -29,6 +29,14 @@ public interface ExternalPlaceholderBackend {
         return null;
     }
 
+    default @Nullable Object lookupEntryHandle(String identifier, @Nullable String staticParams) {
+        return lookupHandle(identifier);
+    }
+
+    default @Nullable Object lookupEntryHandle(String identifier, @Nullable String staticParams, boolean relational) {
+        return lookupEntryHandle(identifier, staticParams);
+    }
+
     default @Nullable Object lookupHandle(String identifier) {
         return null;
     }

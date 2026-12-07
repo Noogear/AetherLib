@@ -1,7 +1,6 @@
 package com.aether.gui.menu;
 
 import com.aether.text.placeholder.ExternalPlaceholderBackend;
-import com.aether.item.GuiItems;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
@@ -41,7 +40,7 @@ class MenuConditionPapiTest {
         };
 
         try {
-            GuiItems.setExternalPlaceholderBackend(null, backend);
+            com.aether.text.AetherText.setExternalPlaceholderBackend(backend);
             MenuCondition rich = MenuCondition.compile("%vault_eco_balance% >= 1000 && %player_world% == 'skyblock'", Map.of());
             assertTrue(rich.test(player, MenuSession.EMPTY));
 
@@ -54,7 +53,7 @@ class MenuConditionPapiTest {
             MenuCondition inCheck = MenuCondition.compile("%player_world% in hub,skyblock,survival", Map.of());
             assertTrue(inCheck.test(player, MenuSession.EMPTY));
         } finally {
-            GuiItems.setExternalPlaceholderBackend(null, null);
+            com.aether.text.AetherText.setExternalPlaceholderBackend(null);
         }
     }
 }

@@ -423,6 +423,13 @@ public final class MenuRegistry {
         return menus.remove(menuId.trim().toLowerCase(Locale.ROOT)) != null;
     }
 
+    <T> T withPlaceholders(java.util.function.Supplier<T> render) {
+        var bundle = messages;
+        var backend = bundle == null ? com.aether.text.AetherText.externalPlaceholderBackend(plugin)
+                : bundle.externalPlaceholderBackend();
+        return com.aether.text.AetherText.withPlaceholderBackend(backend, render);
+    }
+
     public boolean evaluateCondition(@Nullable String expression, @Nullable Player player, MenuSession session) {
         if (expression == null || expression.isBlank()) {
             return true;
@@ -431,7 +438,7 @@ public final class MenuRegistry {
                 expression.trim(),
                 expr -> MenuCondition.compile(expr, conditionEvaluators())
         );
-        return compiled.test(player, session != null ? session : MenuSession.EMPTY);
+        return withPlaceholders(() -> compiled.test(player, session != null ? session : MenuSession.EMPTY));
     }
 
     public MenuRegistry registerSharedSubPane(char symbol, Pane sharedPane) {

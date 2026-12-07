@@ -21,7 +21,7 @@ public final class PlaceholderEvalScope {
     private @Nullable Map<EvalKey, String> cache;
     private @Nullable Map<Object, Object> frameAttrs;
 
-    private PlaceholderEvalScope() {
+    public PlaceholderEvalScope() {
     }
 
     public static void run(Runnable action) {
@@ -36,12 +36,25 @@ public final class PlaceholderEvalScope {
         return ACTIVE.isBound() ? action.get() : ScopedValue.where(ACTIVE, new PlaceholderEvalScope()).call(action::get);
     }
 
+    public static void runWith(PlaceholderEvalScope frame, Runnable action) {
+        if (ACTIVE.isBound() && ACTIVE.get() == frame) {
+            action.run();
+        } else {
+            ScopedValue.where(ACTIVE, frame).run(action);
+        }
+    }
+
+    public static <T> T callWith(PlaceholderEvalScope frame, java.util.function.Supplier<T> action) {
+        return ACTIVE.isBound() && ACTIVE.get() == frame ? action.get() : ScopedValue.where(ACTIVE, frame).call(action::get);
+    }
+
     public static @Nullable PlaceholderEvalScope current() {
         return ACTIVE.isBound() ? ACTIVE.get() : null;
     }
 
-    public @Nullable String resolveStandard(
+    @Nullable String resolveStandard(
             ExternalPlaceholderBackend backend,
+            long generation,
             @Nullable Object pinnedHandle,
             boolean usePinnedHandle,
             @Nullable OfflinePlayer target,
@@ -49,7 +62,7 @@ public final class PlaceholderEvalScope {
             String params
     ) {
         UUID targetId = target != null ? target.getUniqueId() : null;
-        EvalKey key = new EvalKey(false, targetId, null, identifier, params);
+        EvalKey key = new EvalKey(backend, generation, false, targetId, null, identifier, params);
         Map<EvalKey, String> map = ensureCache();
         String cached = map.get(key);
         if (cached != null) {
@@ -62,8 +75,9 @@ public final class PlaceholderEvalScope {
         return resolved;
     }
 
-    public @Nullable String resolveRelational(
+    @Nullable String resolveRelational(
             ExternalPlaceholderBackend backend,
+            long generation,
             @Nullable Object pinnedHandle,
             boolean usePinnedHandle,
             @Nullable Player viewer,
@@ -73,7 +87,7 @@ public final class PlaceholderEvalScope {
     ) {
         UUID viewerId = viewer != null ? viewer.getUniqueId() : null;
         UUID targetId = target != null ? target.getUniqueId() : null;
-        EvalKey key = new EvalKey(true, viewerId, targetId, identifier, params);
+        EvalKey key = new EvalKey(backend, generation, true, viewerId, targetId, identifier, params);
         Map<EvalKey, String> map = ensureCache();
         String cached = map.get(key);
         if (cached != null) {
@@ -156,16 +170,18 @@ public final class PlaceholderEvalScope {
         }
         Object existing = frameAttrs.get(key);
         if (existing != null) {
-            return (T) existing;
+            return existing == NULL_SENTINEL ? null : (T) existing;
         }
         T computed = supplier.get();
-        if (computed != null && frameAttrs.size() < 256) {
-            frameAttrs.put(key, computed);
+        if (frameAttrs.size() < 256) {
+            frameAttrs.put(key, computed != null ? computed : NULL_SENTINEL);
         }
         return computed;
     }
 
     private record EvalKey(
+            ExternalPlaceholderBackend backend,
+            long generation,
             boolean relational,
             @Nullable UUID firstId,
             @Nullable UUID secondId,

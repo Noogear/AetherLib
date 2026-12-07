@@ -14,7 +14,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.HashMap;
+import java.util.Map;
+import com.aether.text.SafeMiniMessage;
+import com.aether.text.SafeProfile;
+import net.kyori.adventure.text.minimessage.Context;
+import net.kyori.adventure.text.minimessage.tag.resolver.ArgumentQueue;
 
 /**
  * Compile-once, zero-regex placeholder template supporting:
@@ -31,12 +36,17 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class CompiledPlaceholderTemplate {
 
     public static final CompiledPlaceholderTemplate EMPTY = new CompiledPlaceholderTemplate(
-            "", "", new Segment[0], new CompiledToken[0], false, false, false
+            "", "", new Segment[0], new CompiledToken[0], false, Map.of(), false
     );
 
     private static final int MAX_CACHE_SIZE = 4096;
     private static final int MAX_NEST_DEPTH = 2;
-    private static final String SYNTHETIC_TAG_PREFIX = "__ap";
+    private static final String[] SYNTHETIC_TAGS = java.util.stream.IntStream.range(0, 64)
+            .mapToObj(i -> "__ap" + i).toArray(String[]::new);
+
+    private static String syntheticTag(int index) {
+        return index < SYNTHETIC_TAGS.length ? SYNTHETIC_TAGS[index] : "__ap" + index;
+    }
     private static final String[] EMPTY_VALUES = new String[0];
     private static final Cache<String, CompiledPlaceholderTemplate> TEMPLATE_CACHE =
             Caffeine.newBuilder().maximumSize(MAX_CACHE_SIZE).build();
@@ -75,8 +85,14 @@ public final class CompiledPlaceholderTemplate {
         private final boolean inTagAttribute;
         private final boolean nativeTag;
 
-        private volatile long pinnedGeneration = -1L;
-        private volatile @Nullable Object pinnedHandle;
+        private volatile @Nullable Pin pin;
+        private volatile @Nullable Pin alternatePin;
+
+        private record Pin(ExternalPlaceholderBackend backend, long generation, @Nullable Object handle) {
+            boolean matches(ExternalPlaceholderBackend backend, long generation) {
+                return this.backend == backend && this.generation == generation;
+            }
+        }
 
         CompiledToken(
                 TokenKind kind,
@@ -129,12 +145,21 @@ public final class CompiledPlaceholderTemplate {
             boolean usePinned = gen > 0L;
             Object handle = null;
             if (usePinned) {
-                if (this.pinnedGeneration == gen) {
-                    handle = this.pinnedHandle;
+                Pin current = pin;
+                Pin alternate = alternatePin;
+                if (current != null && current.matches(backend, gen)) {
+                    handle = current.handle();
+                } else if (alternate != null && alternate.matches(backend, gen)) {
+                    handle = alternate.handle();
                 } else {
-                    handle = backend.lookupHandle(identifier);
-                    this.pinnedHandle = handle;
-                    this.pinnedGeneration = gen;
+                    handle = backend.lookupEntryHandle(identifier, staticParams, kind == TokenKind.RELATIONAL);
+                    var replacement = new Pin(backend, gen, handle);
+                    if (current != null && current.backend() != backend && (alternate == null || alternate.backend() == backend)) {
+                        alternatePin = replacement;
+                    } else {
+                        if (current != null && current.backend() != backend) alternatePin = current;
+                        pin = replacement;
+                    }
                 }
                 if (handle == null) {
                     return null;
@@ -147,7 +172,7 @@ public final class CompiledPlaceholderTemplate {
                     return null;
                 }
                 if (scope != null) {
-                    return scope.resolveRelational(backend, handle, usePinned, viewer, targetPlayer, identifier, params);
+                    return scope.resolveRelational(backend, gen, handle, usePinned, viewer, targetPlayer, identifier, params);
                 }
                 return PlaceholderEvalScope.invokeRelational(backend, handle, usePinned, viewer, targetPlayer, identifier, params);
             }
@@ -159,7 +184,7 @@ public final class CompiledPlaceholderTemplate {
                 case RELATIONAL -> null;
             };
             if (scope != null) {
-                return scope.resolveStandard(backend, handle, usePinned, subject, identifier, params);
+                return scope.resolveStandard(backend, gen, handle, usePinned, subject, identifier, params);
             }
             return PlaceholderEvalScope.invokeStandard(backend, handle, usePinned, subject, identifier, params);
         }
@@ -192,7 +217,7 @@ public final class CompiledPlaceholderTemplate {
     private final CompiledToken[] tokens;
     private final boolean hasPercentTokens;
     private final boolean hasAttributeTokens;
-    private final boolean hasNativePapiTags;
+    private final Map<NativeKey, Integer> nativeTags;
     private final boolean requiresViewer;
 
     private CompiledPlaceholderTemplate(
@@ -201,7 +226,7 @@ public final class CompiledPlaceholderTemplate {
             Segment[] segments,
             CompiledToken[] tokens,
             boolean hasAttributeTokens,
-            boolean hasNativePapiTags,
+            Map<NativeKey, Integer> nativeTags,
             boolean requiresViewer
     ) {
         this.raw = raw;
@@ -217,7 +242,7 @@ public final class CompiledPlaceholderTemplate {
         }
         this.hasPercentTokens = anyPercent;
         this.hasAttributeTokens = hasAttributeTokens;
-        this.hasNativePapiTags = hasNativePapiTags;
+        this.nativeTags = nativeTags;
         this.requiresViewer = requiresViewer;
     }
 
@@ -234,6 +259,23 @@ public final class CompiledPlaceholderTemplate {
             return true;
         }
         return containsNativePapiTagHint(raw);
+    }
+
+    public static int externalTokenEnd(String text, int open) {
+        char marker = text.charAt(open);
+        if (marker == '%') {
+            int close = findClosingPercent(text, open + 1);
+            int separator = close < 0 ? -1 : text.indexOf('_', open + 1);
+            return separator > open + 1 && separator < close ? close : -1;
+        }
+        if (marker == '<') {
+            int colon = text.indexOf(':', open + 1);
+            if (colon > open + 1 && colon - open <= 20
+                    && PlaceholderTagResolvers.isPapiTag(text.substring(open + 1, colon).toLowerCase(Locale.ROOT))) {
+                return findClosingAngle(text, open);
+            }
+        }
+        return -1;
     }
 
     public static CompiledPlaceholderTemplate compileCached(@Nullable String raw) {
@@ -264,7 +306,7 @@ public final class CompiledPlaceholderTemplate {
         StringBuilder mmTemplateBuf = new StringBuilder(raw.length() + 16);
 
         boolean hasAttrTokens = false;
-        boolean hasNativeTags = false;
+        Map<NativeKey, Integer> nativeTags = new HashMap<>();
         boolean needsViewer = false;
 
         int len = raw.length();
@@ -282,59 +324,40 @@ public final class CompiledPlaceholderTemplate {
                 i++;
                 continue;
             }
-            if (c == '\\' && tagDepth > 0) {
+            if (c == '\\' && (tagDepth > 0 || i + 1 < len && raw.charAt(i + 1) == '<')) {
                 literalBuf.append(c);
                 mmTemplateBuf.append(c);
                 escaped = true;
                 i++;
                 continue;
             }
-            if (tagDepth > 0) {
-                if (c == '<') {
-                    int nestedEnd = findClosingAngle(raw, i);
-                    if (nestedEnd > i) {
-                        NativeTagMatch nativeMatch = tryParseNativePapiTag(raw, i, nestedEnd);
-                        if (nativeMatch != null) {
-                            hasNativeTags = true;
-                            if (nativeMatch.token != null) {
-                                tokens.add(nativeMatch.token);
-                                if (nativeMatch.token.requiresViewer()) {
-                                    needsViewer = true;
-                                }
-                            } else if (nativeMatch.requiresViewer) {
-                                needsViewer = true;
-                            }
-                        }
-                    }
-                }
-                if (quoteChar != 0) {
-                    if (c == quoteChar) {
-                        quoteChar = 0;
-                    }
-                } else if (c == '\'' || c == '"') {
-                    quoteChar = c;
-                } else if (c == '>') {
-                    tagDepth--;
-                } else if (c == '<') {
-                    tagDepth++;
-                }
-            } else if (c == '<') {
+            if (c == '<') {
                 int tagEnd = findClosingAngle(raw, i);
                 if (tagEnd > i) {
-                    NativeTagMatch nativeMatch = tryParseNativePapiTag(raw, i, tagEnd);
-                    if (nativeMatch != null) {
-                        hasNativeTags = true;
-                        if (nativeMatch.token != null) {
-                            tokens.add(nativeMatch.token);
-                            if (nativeMatch.token.requiresViewer()) {
-                                needsViewer = true;
-                            }
-                        } else if (nativeMatch.requiresViewer) {
-                            needsViewer = true;
+                    NativeTagMatch match = tryParseNativePapiTag(raw, i, tagEnd);
+                    if (match != null) {
+                        if (!nativeTags.containsKey(match.key())) {
+                            nativeTags.put(match.key(), tokens.size());
+                            tokens.add(match.token());
+                            needsViewer |= match.token().requiresViewer();
                         }
+                        literalBuf.append(raw, i, tagEnd + 1);
+                        mmTemplateBuf.append(raw, i, tagEnd + 1);
+                        i = tagEnd + 1;
+                        continue;
                     }
-                    tagDepth++;
                 }
+            }
+            if (tagDepth > 0 && quoteChar != 0) {
+                if (c == quoteChar) {
+                    quoteChar = 0;
+                }
+            } else if (tagDepth > 0 && (c == '\'' || c == '"')) {
+                quoteChar = c;
+            } else if (tagDepth > 0 && c == '>') {
+                tagDepth--;
+            } else if (c == '<' && findClosingAngle(raw, i) > i) {
+                tagDepth++;
             }
 
             if (c == '%' && i + 2 < len) {
@@ -353,7 +376,7 @@ public final class CompiledPlaceholderTemplate {
                         if (tagDepth > 0) {
                             hasAttrTokens = true;
                         } else {
-                            mmTemplateBuf.append('<').append(SYNTHETIC_TAG_PREFIX).append(idx).append('>');
+                            mmTemplateBuf.append('<').append(syntheticTag(idx)).append('>');
                         }
                         if (parsed.requiresViewer()) {
                             needsViewer = true;
@@ -373,7 +396,7 @@ public final class CompiledPlaceholderTemplate {
             segments.add(new LiteralSegment(literalBuf.toString()));
         }
 
-        if (tokens.isEmpty() && !hasNativeTags) {
+        if (tokens.isEmpty()) {
             return staticOf(raw);
         }
 
@@ -383,13 +406,13 @@ public final class CompiledPlaceholderTemplate {
                 segments.toArray(Segment[]::new),
                 tokens.toArray(CompiledToken[]::new),
                 hasAttrTokens,
-                hasNativeTags,
+                Map.copyOf(nativeTags),
                 needsViewer
         );
     }
 
     private static CompiledPlaceholderTemplate staticOf(String raw) {
-        return new CompiledPlaceholderTemplate(raw, raw, new Segment[0], new CompiledToken[0], false, false, false);
+        return new CompiledPlaceholderTemplate(raw, raw, new Segment[0], new CompiledToken[0], false, Map.of(), false);
     }
 
     public String raw() {
@@ -397,7 +420,7 @@ public final class CompiledPlaceholderTemplate {
     }
 
     public boolean isStatic() {
-        return !hasPercentTokens && !hasNativePapiTags;
+        return !hasPercentTokens && nativeTags.isEmpty();
     }
 
     public boolean hasPercentTokens() {
@@ -405,7 +428,7 @@ public final class CompiledPlaceholderTemplate {
     }
 
     public boolean hasNativePapiTags() {
-        return hasNativePapiTags;
+        return !nativeTags.isEmpty();
     }
 
     public boolean requiresViewer() {
@@ -457,6 +480,22 @@ public final class CompiledPlaceholderTemplate {
                 CompiledToken ct = tokens[tok.tokenIndex()];
                 String val = ct.evaluate(backend, owner, viewer, scope);
                 out.append(val != null ? val : ct.rawFallback);
+            }
+        }
+        return out.toString();
+    }
+
+    public String plainFromValues(String[] values) {
+        if (!hasPercentTokens || values.length != tokens.length) {
+            return raw;
+        }
+        StringBuilder out = new StringBuilder(raw.length() + 16);
+        for (Segment segment : segments) {
+            if (segment instanceof LiteralSegment literal) {
+                out.append(literal.text());
+            } else if (segment instanceof TokenSegment token) {
+                int index = token.tokenIndex();
+                out.append(values[index] == null ? tokens[index].rawFallback : values[index]);
             }
         }
         return out.toString();
@@ -525,13 +564,20 @@ public final class CompiledPlaceholderTemplate {
                                 ? LegacyTextConverter.escapeMiniMessageAttribute(val)
                                 : tokens[idx].rawFallback);
                     } else {
-                        sb.append('<').append(SYNTHETIC_TAG_PREFIX).append(idx).append('>');
+                        sb.append('<').append(syntheticTag(idx)).append('>');
                     }
                 }
             }
             targetMarkup = sb.toString();
         }
 
+        if (tokens.length == 1 && tokens[0].nativeTag && (extraResolvers == null || extraResolvers.length == 0)) {
+            return mm.deserialize(targetMarkup, new PreEvaluatedPapiResolver(nativeTags, values));
+        }
+        if (tokens.length == 1 && !hasAttributeTokens && nativeTags.isEmpty()
+                && (extraResolvers == null || extraResolvers.length == 0)) {
+            return mm.deserialize(targetMarkup, TagResolver.resolver(syntheticTag(0), valueTag(tokens[0], values[0])));
+        }
         TagResolver.Builder resolverBuilder = TagResolver.builder();
         if (extraResolvers != null) {
             for (TagResolver r : extraResolvers) {
@@ -546,15 +592,11 @@ public final class CompiledPlaceholderTemplate {
                 if (token.nativeTag || token.inTagAttribute) {
                     continue;
                 }
-                String val = values[i];
-                Component inserted = val != null
-                        ? LegacyTextConverter.toSafeComponent(val)
-                        : Component.text(token.rawFallback);
-                resolverBuilder.tag(SYNTHETIC_TAG_PREFIX + i, Tag.selfClosingInserting(inserted));
+                resolverBuilder.tag(syntheticTag(i), valueTag(token, values[i]));
             }
         }
-        if (hasNativePapiTags) {
-            resolverBuilder.resolver(PlaceholderTagResolvers.create(backend, owner, viewer));
+        if (!nativeTags.isEmpty()) {
+            resolverBuilder.resolver(new PreEvaluatedPapiResolver(nativeTags, values));
         }
         return mm.deserialize(targetMarkup, resolverBuilder.build());
     }
@@ -709,6 +751,10 @@ public final class CompiledPlaceholderTemplate {
 
     private static boolean containsNativePapiTagHint(String raw) {
         int idx = raw.indexOf("papi:");
+        if (idx < 0 && raw.indexOf("papi_parsed:") < 0 && raw.indexOf('<') >= 0) {
+            String lower = raw.toLowerCase(Locale.ROOT);
+            return !lower.equals(raw) && containsNativePapiTagHint(lower);
+        }
         while (idx >= 0) {
             if (idx >= 1) {
                 char prev = raw.charAt(idx - 1);
@@ -757,7 +803,37 @@ public final class CompiledPlaceholderTemplate {
         return -1;
     }
 
-    private record NativeTagMatch(@Nullable CompiledToken token, boolean requiresViewer) {
+    private static Tag valueTag(CompiledToken token, @Nullable String value) {
+        return Tag.selfClosingInserting(value != null
+                ? LegacyTextConverter.toSafeComponent(value) : Component.text(token.rawFallback));
+    }
+
+    private record NativeKey(String name, String argument) { }
+
+    private record NativeTagMatch(NativeKey key, CompiledToken token) { }
+
+    private record PreEvaluatedPapiResolver(Map<NativeKey, Integer> indexes, String[] values) implements TagResolver {
+        @Override
+        public boolean has(String name) {
+            return PlaceholderTagResolvers.isPapiTag(name);
+        }
+
+        @Override
+        public @Nullable Tag resolve(String name, ArgumentQueue arguments, Context context) {
+            if (!arguments.hasNext()) {
+                return null;
+            }
+            String argument = PlaceholderTagResolvers.joinArguments(arguments);
+            Integer index = indexes.get(new NativeKey(name, argument));
+            if (index == null) {
+                return null;
+            }
+            String value = values[index];
+            Component component = value == null ? Component.text('%' + argument + '%')
+                    : name.endsWith("_parsed") ? SafeMiniMessage.deserialize(SafeProfile.SAFE_USER, value)
+                    : LegacyTextConverter.toSafeComponent(value);
+            return Tag.selfClosingInserting(component);
+        }
     }
 
     private static @Nullable NativeTagMatch tryParseNativePapiTag(String raw, int openIdx, int closeIdx) {
@@ -766,31 +842,22 @@ public final class CompiledPlaceholderTemplate {
             return null;
         }
         String tagName = raw.substring(openIdx + 1, colon).trim().toLowerCase(Locale.ROOT);
-        TokenKind kind = switch (tagName) {
-            case "papi", "papi_parsed" -> TokenKind.DEFAULT;
-            case "owner_papi", "owner_papi_parsed" -> TokenKind.OWNER;
-            case "viewer_papi", "viewer_papi_parsed" -> TokenKind.VIEWER;
-            case "rel_papi", "rel_papi_parsed" -> TokenKind.RELATIONAL;
-            default -> null;
-        };
-        if (kind == null) {
+        if (!PlaceholderTagResolvers.isPapiTag(tagName)) {
             return null;
         }
-        String arg = stripTagQuotes(raw.substring(colon + 1, closeIdx).trim());
-        String prefixed = switch (kind) {
-            case OWNER -> "owner:" + arg;
-            case VIEWER -> "viewer:" + arg;
-            case RELATIONAL -> "rel_" + arg;
-            case DEFAULT -> arg;
-        };
-        CompiledToken tok = parseTokenBody(prefixed, raw.substring(openIdx, closeIdx + 1), false, true, 0);
-        return new NativeTagMatch(tok, kind == TokenKind.VIEWER || kind == TokenKind.RELATIONAL);
+        String argument = raw.substring(colon + 1, closeIdx).trim();
+        if (argument.indexOf('\'') >= 0 || argument.indexOf('"') >= 0 || argument.indexOf('\\') >= 0) {
+            String[] parsed = new String[1];
+            MiniMessage.miniMessage().deserialize(raw.substring(openIdx, closeIdx + 1),
+                    TagResolver.resolver(tagName, (args, context) -> {
+                        if (args.hasNext()) parsed[0] = PlaceholderTagResolvers.joinArguments(args);
+                        return Tag.selfClosingInserting(Component.empty());
+                    }));
+            if (parsed[0] == null) return null;
+            argument = parsed[0];
+        }
+        CompiledToken token = PlaceholderTagResolvers.compileToken(tagName, argument);
+        return token == null ? null : new NativeTagMatch(new NativeKey(tagName, argument), token);
     }
 
-    private static String stripTagQuotes(String s) {
-        if (s.length() >= 2 && ((s.startsWith("'") && s.endsWith("'")) || (s.startsWith("\"") && s.endsWith("\"")))) {
-            return s.substring(1, s.length() - 1);
-        }
-        return s;
-    }
 }
