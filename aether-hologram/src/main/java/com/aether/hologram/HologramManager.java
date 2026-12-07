@@ -1,212 +1,111 @@
 package com.aether.hologram;
 
+import com.aether.packet.ChunkSpatialVisibilityIndex;
 import com.aether.packet.EntityIdAllocator;
 import com.aether.packet.PacketDispatcher;
-import com.aether.runtime.spatial.ChunkKey;
-import org.bukkit.Bukkit;
-import org.bukkit.Location;
-import org.bukkit.entity.Player;
+import com.aether.packet.PaperChunkVisibilityBridge;
+import com.aether.packet.VisibilityMode;
+import com.github.retrooper.packetevents.protocol.player.User;
+import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Collection;
-import java.util.Collections;
-import java.util.HashSet;
-import java.util.Map;
+import java.util.List;
 import java.util.Objects;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 
-/**
- * Chunk-indexed spatial hologram registry eliminating O(N) full-server scans.
- *
- * <p>Holograms are bucketed by {@link ChunkKey}; {@link #syncPlayer(Player, Location, int)} only
- * inspects chunks within the configured chunk radius and updates the player's visible set
- * incrementally via {@link PacketDispatcher}.
- */
 public final class HologramManager {
-
     private final EntityIdAllocator entityIdAllocator;
     private final PacketDispatcher dispatcher;
-
-    private final Map<String, AetherHologram> byId = new ConcurrentHashMap<>();
-    private final Map<ChunkKey, CopyOnWriteArrayList<AetherHologram>> byChunk = new ConcurrentHashMap<>();
-    private final Map<UUID, Set<AetherHologram>> visibleToPlayer = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, AetherHologram> byId = new ConcurrentHashMap<>();
+    private final ChunkSpatialVisibilityIndex<String, AetherHologram> index = new ChunkSpatialVisibilityIndex<>(
+            new ChunkSpatialVisibilityIndex.Adapter<>() {
+                @Override public String idOf(AetherHologram node) { return node.id(); }
+                @Override public String worldOf(AetherHologram node) { return node.worldName(); }
+                @Override public double xOf(AetherHologram node) { return node.x(); }
+                @Override public double yOf(AetherHologram node) { return node.y(); }
+                @Override public double zOf(AetherHologram node) { return node.z(); }
+                @Override public VisibilityMode mode(AetherHologram node, VisibilityMode configured) {
+                    return node.visibilityMode();
+                }
+                @Override public double primaryRadius(AetherHologram node, double configured) {
+                    return Math.sqrt(node.viewDistanceSq());
+                }
+                @Override public boolean canViewPrimary(AetherHologram node, UUID id) {
+                    return node.canView(id);
+                }
+                @Override public void onEnterPrimary(AetherHologram node, UUID id, @Nullable User user) {
+                    if (user != null) node.spawnFor(id, user, dispatcher);
+                }
+                @Override public void onLeavePrimary(AetherHologram node, UUID id, @Nullable User user) {
+                    node.despawnFor(id, dispatcher);
+                }
+            });
 
     public HologramManager() {
         this(new EntityIdAllocator(), new PacketDispatcher());
     }
 
     public HologramManager(EntityIdAllocator entityIdAllocator, PacketDispatcher dispatcher) {
-        this.entityIdAllocator = Objects.requireNonNull(entityIdAllocator, "entityIdAllocator");
-        this.dispatcher = Objects.requireNonNull(dispatcher, "dispatcher");
+        this.entityIdAllocator = Objects.requireNonNull(entityIdAllocator);
+        this.dispatcher = Objects.requireNonNull(dispatcher);
     }
 
-    public EntityIdAllocator entityIdAllocator() {
-        return entityIdAllocator;
+    public PaperChunkVisibilityBridge.Handle attach(Plugin owner, PaperChunkVisibilityBridge bridge) {
+        PacketDispatcher.eventLoops(owner, 0);
+        return index.attach(owner, bridge, true);
     }
 
-    public PacketDispatcher dispatcher() {
-        return dispatcher;
-    }
+    public EntityIdAllocator entityIdAllocator() { return entityIdAllocator; }
+    public PacketDispatcher dispatcher() { return dispatcher; }
+    public int allocateEntityId() { return entityIdAllocator.nextEntityId(); }
+    public @Nullable AetherHologram get(String id) { return byId.get(id); }
+    public Collection<AetherHologram> all() { return List.copyOf(byId.values()); }
+    public int size() { return byId.size(); }
 
-    public int allocateEntityId() {
-        return entityIdAllocator.nextEntityId();
+    public void configureVisibility(double searchRadius, double moveThreshold, double hysteresis) {
+        index.configure(VisibilityMode.NEAR_RADIUS, searchRadius, 0, moveThreshold, 0, hysteresis, 0);
     }
 
     public void register(AetherHologram hologram) {
-        Objects.requireNonNull(hologram, "hologram");
-        AetherHologram prev = byId.put(hologram.id(), hologram);
-        if (prev != null && prev != hologram) {
-            unregister(prev.id());
-        }
-        byChunk.computeIfAbsent(hologram.chunkKey(), ignored -> new CopyOnWriteArrayList<>()).add(hologram);
-    }
-
-    public @Nullable AetherHologram get(String id) {
-        return byId.get(id);
-    }
-
-    public Collection<AetherHologram> all() {
-        return Collections.unmodifiableCollection(byId.values());
-    }
-
-    public int size() {
-        return byId.size();
+        byId.compute(hologram.id(), (id, old) -> {
+            if (old != hologram) {
+                if (old != null) old.markDestroyed();
+                index.register(hologram);
+            }
+            return hologram;
+        });
     }
 
     public void unregister(String id) {
-        AetherHologram removed = byId.remove(id);
-        if (removed == null) {
-            return;
-        }
-        CopyOnWriteArrayList<AetherHologram> bucket = byChunk.get(removed.chunkKey());
-        if (bucket != null) {
-            bucket.remove(removed);
-            if (bucket.isEmpty()) {
-                byChunk.remove(removed.chunkKey(), bucket);
-            }
-        }
-        for (UUID viewerId : removed.viewers()) {
-            Set<AetherHologram> playerSet = visibleToPlayer.get(viewerId);
-            if (playerSet != null) {
-                playerSet.remove(removed);
-            }
-        }
-        removed.destroy(dispatcher);
+        byId.computeIfPresent(id, (key, hologram) -> {
+            hologram.markDestroyed();
+            index.unregister(key);
+            return null;
+        });
     }
 
-    public void syncPlayer(Player player, Location location, int chunkRadius) {
-        if (player == null || !player.isOnline() || location == null || location.getWorld() == null) {
-            return;
-        }
-        UUID playerId = player.getUniqueId();
-        String worldName = location.getWorld().getName();
-        int centerChunkX = location.getBlockX() >> 4;
-        int centerChunkZ = location.getBlockZ() >> 4;
-        int radius = Math.max(1, chunkRadius);
-
-        Set<AetherHologram> desired = new HashSet<>();
-        for (int dx = -radius; dx <= radius; dx++) {
-            for (int dz = -radius; dz <= radius; dz++) {
-                CopyOnWriteArrayList<AetherHologram> bucket = byChunk.get(new ChunkKey(worldName, centerChunkX + dx, centerChunkZ + dz));
-                if (bucket == null || bucket.isEmpty()) {
-                    continue;
-                }
-                for (AetherHologram holo : bucket) {
-                    if (holo.shouldView(player, location)) {
-                        desired.add(holo);
-                    }
-                }
-            }
-        }
-
-        Set<AetherHologram> current = visibleToPlayer.computeIfAbsent(playerId, ignored -> ConcurrentHashMap.newKeySet());
-        for (AetherHologram old : current) {
-            if (!desired.contains(old)) {
-                old.despawnFor(player, dispatcher);
-                current.remove(old);
-            }
-        }
-        for (AetherHologram holo : desired) {
-            if (current.add(holo)) {
-                holo.spawnFor(player, dispatcher);
-            }
-        }
+    public void refreshVisibility(AetherHologram hologram) {
+        index.refreshNodeForWorld(hologram.id());
     }
 
-    public void syncOnlinePlayersFor(AetherHologram hologram) {
-        if (Bukkit.getServer() == null || hologram.isDestroyed()) {
-            return;
-        }
-        for (Player player : Bukkit.getOnlinePlayers()) {
-            Location loc = player.getLocation();
-            UUID playerId = player.getUniqueId();
-            Set<AetherHologram> current = visibleToPlayer.computeIfAbsent(playerId, ignored -> ConcurrentHashMap.newKeySet());
-            if (hologram.shouldView(player, loc)) {
-                if (current.add(hologram)) {
-                    hologram.spawnFor(player, dispatcher);
-                }
-            } else if (current.remove(hologram)) {
-                hologram.despawnFor(player, dispatcher);
-            }
-        }
+    public Collection<User> nearbyUsers(String world, double x, double y, double z, double distance) {
+        return index.nearbyUsers(world, x, y, z, distance);
     }
 
-    public void removePlayer(UUID playerId) {
-        Set<AetherHologram> current = visibleToPlayer.remove(playerId);
-        if (current == null || current.isEmpty()) {
-            return;
-        }
-        for (AetherHologram holo : current) {
-            holo.despawnFor(playerId, dispatcher);
-        }
-    }
+    public List<UUID> candidateViewers(String id) { return index.candidateViewers(id); }
 
-    public int refreshAllDynamic() {
-        int updated = 0;
-        for (AetherHologram holo : byId.values()) {
-            if (holo instanceof TextHologram text && text.isPerViewerDynamic()) {
-                updated += text.refreshDynamic(dispatcher);
-            }
-        }
-        return updated;
-    }
-
-    public void move(AetherHologram hologram, String newWorld, double x, double y, double z) {
-        ChunkKey oldKey = hologram.chunkKey();
-        hologram.teleport(newWorld, x, y, z, dispatcher);
-        ChunkKey newKey = hologram.chunkKey();
-        if (!oldKey.equals(newKey)) {
-            CopyOnWriteArrayList<AetherHologram> oldBucket = byChunk.get(oldKey);
-            if (oldBucket != null) {
-                oldBucket.remove(hologram);
-                if (oldBucket.isEmpty()) {
-                    byChunk.remove(oldKey, oldBucket);
-                }
-            }
-            byChunk.computeIfAbsent(newKey, ignored -> new CopyOnWriteArrayList<>()).add(hologram);
-        }
-    }
+    public void removePlayer(UUID id) { index.removePlayer(id); }
 
     public void unregisterByPrefix(String prefix) {
-        if (prefix == null || prefix.isEmpty()) {
-            return;
-        }
-        for (String id : new java.util.ArrayList<>(byId.keySet())) {
-            if (id.startsWith(prefix)) {
-                unregister(id);
-            }
+        if (prefix != null && !prefix.isEmpty()) {
+            for (String id : byId.keySet()) if (id.startsWith(prefix)) unregister(id);
         }
     }
 
     public void clear() {
-        for (AetherHologram holo : byId.values()) {
-            holo.destroy(dispatcher);
-        }
-        byId.clear();
-        byChunk.clear();
-        visibleToPlayer.clear();
+        for (String id : List.copyOf(byId.keySet())) unregister(id);
+        index.clear();
     }
 }

@@ -1,32 +1,55 @@
 package com.aether.packet;
 
 import com.aether.loop.FrameFlusher;
+import com.aether.loop.ShardedEventLoop;
+import com.aether.loop.ShardedEventLoopGroup;
+import com.aether.runtime.hub.AetherServiceHub;
+import org.bukkit.plugin.Plugin;
+import org.bukkit.plugin.java.JavaPlugin;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.netty.buffer.ByteBufHelper;
-import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBundle;
-import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
-import java.util.EnumMap;
 import java.util.IdentityHashMap;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.List;
+import java.util.UUID;
 
-/**
- * Pure PacketEvents dispatcher supporting atomic MC 1.21.4+ bundle delimiters (keeping
- * {@code PlayerInfoUpdate} outside bundles), frame-end flush coalescing (plugging directly into
- * {@code ShardedEventLoop} via {@link FrameFlusher}), and version-bucketed zero-copy
- * {@code retainedDuplicate()} ByteBuf fan-out for multi-viewer broadcasts.
- */
+/** Atomic packet bundles with shared encoded buffers and scoped flush coalescing. */
 public final class PacketDispatcher implements FrameFlusher {
+
+    public static PacketDispatcher sharedOrLocal(@Nullable Plugin owner) {
+        return owner == null ? new PacketDispatcher()
+                : AetherServiceHub.forPlugin(owner).engine(PacketDispatcher.class, host -> new PacketDispatcher());
+    }
+
+    public static ShardedEventLoopGroup eventLoops(Plugin owner, int workers) {
+        var hub = AetherServiceHub.forPlugin(owner);
+        var dispatcher = sharedOrLocal(owner);
+        var result = hub.engine(ShardedEventLoopGroup.class, host -> {
+            int configured = host.getName().equals("AetherLib") && host instanceof JavaPlugin plugin
+                    ? plugin.getConfig().getInt("event-loop-threads", 0) : workers;
+            var loops = new ShardedEventLoopGroup(host.getName(), configured, dispatcher,
+                    error -> host.getSLF4JLogger().error("Aether event loop failure", error));
+            loops.startAll();
+            return loops;
+        });
+        dispatcher.loops = result;
+        result.setFrameFlusher(dispatcher);
+        return result;
+    }
+
+    private volatile ShardedEventLoopGroup loops;
 
     private static volatile @Nullable WrapperPlayServerBundle bundleDelimiter;
 
-    private final ThreadLocal<FrameBuffer> activeFrame = new ThreadLocal<>();
+    private final ScopedValue<FrameBuffer> activeFrame = ScopedValue.newInstance();
 
     private static WrapperPlayServerBundle bundleDelimiter() {
         WrapperPlayServerBundle cached = bundleDelimiter;
@@ -43,28 +66,69 @@ public final class PacketDispatcher implements FrameFlusher {
     }
 
     @Override
-    public void beginFrame(Object frameBuffer) {
-        if (frameBuffer instanceof FrameBuffer fb) {
-            beginFrame(fb);
+    public int runInFrame(Object frameBuffer, Runnable work) {
+        FrameBuffer buffer = (FrameBuffer) frameBuffer;
+        if (activeFrame.isBound()) {
+            work.run();
+            return 0;
         }
+        int flushed;
+        try {
+            ScopedValue.where(activeFrame, buffer).run(work);
+        } finally {
+            flushed = buffer.flushAll();
+        }
+        return flushed;
     }
 
-    public void beginFrame(FrameBuffer buffer) {
-        activeFrame.set(buffer);
+    private @Nullable ShardedEventLoop remoteShard(User user) {
+        var group = loops;
+        UUID id = user.getUUID();
+        if (group == null || id == null) return null;
+        var shard = group.spatialShard(id);
+        return shard.inEventLoop() ? null : shard;
     }
 
-    @Override
-    public int endFrame() {
-        FrameBuffer buffer = activeFrame.get();
-        activeFrame.remove();
-        return buffer != null ? buffer.flushAll() : 0;
+    public void executeForViewer(User user, Runnable render) {
+        var shard = loops == null ? null : remoteShard(user);
+        if (shard == null) render.run();
+        else shard.execute(render);
+    }
+
+    private boolean repartition(Collection<User> users, Supplier<Consumer<Collection<User>>> prepare) {
+        var group = loops;
+        if (group == null) return false;
+        IdentityHashMap<ShardedEventLoop, List<User>> byShard = null;
+        for (User user : users) {
+            if (user != null && user.getUUID() != null && !group.spatialShard(user.getUUID()).inEventLoop()) {
+                byShard = new IdentityHashMap<>();
+                break;
+            }
+        }
+        if (byShard == null) return false;
+        List<User> local = new ArrayList<>();
+        for (User user : users) {
+            if (user == null) continue;
+            var shard = user.getUUID() == null ? null : group.spatialShard(user.getUUID());
+            if (shard == null || shard.inEventLoop()) local.add(user);
+            else byShard.computeIfAbsent(shard, ignored -> new ArrayList<>()).add(user);
+        }
+        var send = prepare.get();
+        byShard.forEach((shard, targets) -> shard.execute(() -> send.accept(targets)));
+        if (!local.isEmpty()) send.accept(local);
+        return true;
     }
 
     public void writeOrSend(@Nullable User user, @Nullable PacketWrapper<?> packet) {
         if (user == null || packet == null) {
             return;
         }
-        FrameBuffer frame = activeFrame.get();
+        var target = loops == null ? null : remoteShard(user);
+        if (target != null) {
+            target.execute(() -> writeOrSend(user, packet));
+            return;
+        }
+        FrameBuffer frame = activeFrame.isBound() ? activeFrame.get() : null;
         if (frame != null) {
             user.writePacket(packet);
             frame.markDirty(user);
@@ -77,6 +141,12 @@ public final class PacketDispatcher implements FrameFlusher {
         if (user == null || packets == null || packets.isEmpty()) {
             return;
         }
+        var target = loops == null ? null : remoteShard(user);
+        if (target != null) {
+            var snapshot = List.copyOf(packets);
+            target.execute(() -> writeOrSendBatch(user, snapshot));
+            return;
+        }
         for (int i = 0, size = packets.size(); i < size; i++) {
             user.writePacket(packets.get(i));
         }
@@ -87,25 +157,17 @@ public final class PacketDispatcher implements FrameFlusher {
         if (user == null || packets == null || packets.isEmpty()) {
             return;
         }
-        int bundleStart = 0;
-        while (bundleStart < packets.size() && packets.get(bundleStart) instanceof WrapperPlayServerPlayerInfoUpdate) {
-            user.writePacket(packets.get(bundleStart));
-            bundleStart++;
+        var target = loops == null ? null : remoteShard(user);
+        if (target != null) {
+            var snapshot = List.copyOf(packets);
+            target.execute(() -> writeAtomicBundle(user, snapshot));
+            return;
         }
-
-        int bundledCount = packets.size() - bundleStart;
-        if (bundledCount > 1 && supportsBundle(user)) {
-            WrapperPlayServerBundle delim = bundleDelimiter();
-            user.writePacket(delim);
-            for (int i = bundleStart; i < packets.size(); i++) {
-                user.writePacket(packets.get(i));
-            }
-            user.writePacket(delim);
-        } else {
-            for (int i = bundleStart; i < packets.size(); i++) {
-                user.writePacket(packets.get(i));
-            }
+        if (packets.size() > 1) user.writePacket(bundleDelimiter());
+        for (var packet : packets) {
+            user.writePacket(packet);
         }
+        if (packets.size() > 1) user.writePacket(bundleDelimiter());
         markDirtyOrFlush(user);
     }
 
@@ -113,6 +175,10 @@ public final class PacketDispatcher implements FrameFlusher {
         if (users.isEmpty() || packets.isEmpty()) {
             return;
         }
+        if (loops != null && repartition(users, () -> {
+            var snapshot = List.copyOf(packets);
+            return targets -> broadcastAtomicBundle(targets, snapshot);
+        })) return;
         if (users.size() <= 2) {
             for (User user : users) {
                 writeAtomicBundle(user, packets);
@@ -120,40 +186,22 @@ public final class PacketDispatcher implements FrameFlusher {
             return;
         }
 
-        int bundleStart = 0;
-        while (bundleStart < packets.size() && packets.get(bundleStart) instanceof WrapperPlayServerPlayerInfoUpdate) {
-            broadcastSharedPacket(users, packets.get(bundleStart));
-            bundleStart++;
-        }
-
-        int bundledCount = packets.size() - bundleStart;
-        if (bundledCount == 0) {
+        if (packets.size() == 1) {
+            broadcastSharedPacket(users, packets.getFirst());
             return;
         }
-        if (bundledCount == 1) {
-            broadcastSharedPacket(users, packets.get(bundleStart));
-            return;
-        }
-
-        WrapperPlayServerBundle delim = bundleDelimiter();
-        for (User user : users) {
-            if (user != null && supportsBundle(user)) {
-                user.writePacket(delim);
-            }
-        }
-        broadcastSharedBatch(users, packets.subList(bundleStart, packets.size()));
-        for (User user : users) {
-            if (user != null && supportsBundle(user)) {
-                user.writePacket(delim);
-                markDirtyOrFlush(user);
-            }
-        }
+        var bundled = new ArrayList<PacketWrapper<?>>(packets.size() + 2);
+        bundled.add(bundleDelimiter());
+        bundled.addAll(packets);
+        bundled.add(bundleDelimiter());
+        broadcastSharedBatch(users, bundled);
     }
 
     public void broadcastSharedPacket(Collection<User> users, @Nullable PacketWrapper<?> packet) {
         if (users.isEmpty() || packet == null) {
             return;
         }
+        if (loops != null && repartition(users, () -> targets -> broadcastSharedPacket(targets, packet))) return;
         if (users.size() <= 2) {
             for (User user : users) {
                 writeOrSend(user, packet);
@@ -161,24 +209,17 @@ public final class PacketDispatcher implements FrameFlusher {
             return;
         }
 
-        FrameBuffer frame = activeFrame.get();
-        FrameBuffer buckets = frame != null ? frame : new FrameBuffer();
-        buckets.bucketUsers(users);
-        try {
-            List<ClientVersion> usedVersions = buckets.usedVersions;
-            for (int v = 0, vSize = usedVersions.size(); v < vSize; v++) {
-                ArrayList<User> bucket = buckets.versionBuckets.get(usedVersions.get(v));
-                fanOutBucket(bucket, packet, frame);
-            }
-        } finally {
-            buckets.clearBuckets();
-        }
+        fanOut(users, packet);
     }
 
     public void broadcastSharedBatch(Collection<User> users, List<PacketWrapper<?>> packets) {
         if (users.isEmpty() || packets.isEmpty()) {
             return;
         }
+        if (loops != null && repartition(users, () -> {
+            var snapshot = List.copyOf(packets);
+            return targets -> broadcastSharedBatch(targets, snapshot);
+        })) return;
         if (users.size() <= 2) {
             for (User user : users) {
                 writeOrSendBatch(user, packets);
@@ -186,67 +227,59 @@ public final class PacketDispatcher implements FrameFlusher {
             return;
         }
 
-        FrameBuffer frame = activeFrame.get();
-        FrameBuffer buckets = frame != null ? frame : new FrameBuffer();
-        buckets.bucketUsers(users);
-        try {
-            List<ClientVersion> usedVersions = buckets.usedVersions;
-            for (int p = 0, pSize = packets.size(); p < pSize; p++) {
-                PacketWrapper<?> packet = packets.get(p);
-                for (int v = 0, vSize = usedVersions.size(); v < vSize; v++) {
-                    ArrayList<User> bucket = buckets.versionBuckets.get(usedVersions.get(v));
-                    fanOutBucket(bucket, packet, frame);
-                }
+        Runnable write = () -> {
+            for (var packet : packets) {
+                fanOut(users, packet);
             }
-        } finally {
-            buckets.clearBuckets();
+        };
+        if (activeFrame.isBound()) {
+            write.run();
+        } else {
+            runInFrame(createFrameBuffer(), write);
         }
     }
 
-    private void fanOutBucket(ArrayList<User> bucket, PacketWrapper<?> packet, @Nullable FrameBuffer frame) {
-        int size = bucket.size();
-        if (size == 0) {
-            return;
+    private void fanOut(Collection<User> users, PacketWrapper<?> packet) {
+        FrameBuffer frame = activeFrame.isBound() ? activeFrame.get() : null;
+        Object channel = null;
+        for (User user : users) {
+            if (user != null && user.getChannel() != null) {
+                channel = user.getChannel();
+                break;
+            }
         }
-        User rep = bucket.get(0);
-        Object repChannel = rep.getChannel();
-        if (size == 1 || repChannel == null) {
-            for (int i = 0; i < size; i++) {
-                writeDirect(bucket.get(i), packet, frame);
+        if (channel == null) {
+            for (User user : users) {
+                if (user != null) writeDirect(user, packet, frame);
             }
             return;
         }
 
-        Object[] rawBuffers = PacketEvents.getAPI().getProtocolManager().transformWrappers(packet, repChannel, true);
+        Object[] buffers = PacketEvents.getAPI().getProtocolManager().transformWrappers(packet, channel, true);
         try {
-            for (Object rawBuf : rawBuffers) {
-                if (rawBuf == null) {
-                    continue;
-                }
-                for (int i = 0; i < size; i++) {
-                    User target = bucket.get(i);
-                    Object slice = ByteBufHelper.retainedDuplicate(rawBuf);
+            for (Object buffer : buffers) {
+                if (buffer == null) continue;
+                for (User target : users) {
+                    if (target == null || target.getChannel() == null) continue;
+                    Object slice = ByteBufHelper.retainedDuplicate(buffer);
                     try {
                         target.writePacketSilently(slice);
-                    } catch (Throwable t) {
-                        ByteBufHelper.release(slice);
-                        throw t;
+                    } catch (Throwable failure) {
+                        if (ByteBufHelper.refCnt(slice) > 0) {
+                            ByteBufHelper.release(slice);
+                        }
+                        throw failure;
                     }
-                    if (frame != null) {
-                        frame.markDirty(target);
-                    }
+                    if (frame != null) frame.markDirty(target);
                 }
             }
         } finally {
-            for (Object rawBuf : rawBuffers) {
-                if (rawBuf != null && ByteBufHelper.refCnt(rawBuf) > 0) {
-                    ByteBufHelper.release(rawBuf);
-                }
+            for (Object buffer : buffers) {
+                if (buffer != null && ByteBufHelper.refCnt(buffer) > 0) ByteBufHelper.release(buffer);
             }
-            packet.setBuffer(null);
             if (frame == null) {
-                for (int i = 0; i < size; i++) {
-                    bucket.get(i).flushPackets();
+                for (User target : users) {
+                    if (target != null && target.getChannel() != null) target.flushPackets();
                 }
             }
         }
@@ -262,7 +295,7 @@ public final class PacketDispatcher implements FrameFlusher {
     }
 
     private void markDirtyOrFlush(User user) {
-        FrameBuffer buffer = activeFrame.get();
+        FrameBuffer buffer = activeFrame.isBound() ? activeFrame.get() : null;
         if (buffer != null) {
             buffer.markDirty(user);
         } else {
@@ -270,16 +303,10 @@ public final class PacketDispatcher implements FrameFlusher {
         }
     }
 
-    public static boolean supportsBundle(@Nullable User user) {
-        return user != null && user.getPacketVersion() != null;
-    }
-
     public static final class FrameBuffer {
 
         private final IdentityHashMap<User, Boolean> seen = new IdentityHashMap<>(64);
         private final ArrayList<User> dirtyUsers = new ArrayList<>(64);
-        final EnumMap<ClientVersion, ArrayList<User>> versionBuckets = new EnumMap<>(ClientVersion.class);
-        final ArrayList<ClientVersion> usedVersions = new ArrayList<>(4);
 
         public void markDirty(User user) {
             if (user != null && seen.put(user, Boolean.TRUE) == null) {
@@ -287,45 +314,19 @@ public final class PacketDispatcher implements FrameFlusher {
             }
         }
 
-        void bucketUsers(Collection<User> users) {
-            clearBuckets();
-            for (User user : users) {
-                if (user == null) {
-                    continue;
-                }
-                ClientVersion version = user.getPacketVersion();
-                if (version == null) {
-                    version = ClientVersion.V_1_21_4;
-                }
-                ArrayList<User> list = versionBuckets.get(version);
-                if (list == null) {
-                    list = new ArrayList<>(users.size());
-                    versionBuckets.put(version, list);
-                }
-                if (list.isEmpty()) {
-                    usedVersions.add(version);
-                }
-                list.add(user);
-            }
-        }
-
-        void clearBuckets() {
-            for (int i = 0, size = usedVersions.size(); i < size; i++) {
-                versionBuckets.get(usedVersions.get(i)).clear();
-            }
-            usedVersions.clear();
-        }
-
         public int flushAll() {
             int count = dirtyUsers.size();
             if (count == 0) {
                 return 0;
             }
-            for (int i = 0; i < count; i++) {
-                dirtyUsers.get(i).flushPackets();
+            try {
+                for (int i = 0; i < count; i++) {
+                    dirtyUsers.get(i).flushPackets();
+                }
+            } finally {
+                dirtyUsers.clear();
+                seen.clear();
             }
-            dirtyUsers.clear();
-            seen.clear();
             return count;
         }
     }

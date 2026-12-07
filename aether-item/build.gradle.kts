@@ -1,11 +1,11 @@
-val paperApiVersion: String by project
-
 dependencies {
     api(project(":aether-text"))
     compileOnly(project(":aether-config-core"))
-    compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
+    compileOnly(project(":aether-runtime"))
+    testImplementation(project(":aether-runtime"))
+    compileOnly(libs.paper.api)
 
     testImplementation(project(":aether-config-core"))
     testImplementation(project(":aether-config-yaml"))
-    testImplementation("io.papermc.paper:paper-api:$paperApiVersion")
+    testImplementation(libs.paper.api)
 }

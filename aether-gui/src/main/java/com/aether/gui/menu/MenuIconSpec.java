@@ -12,9 +12,10 @@ import java.util.Map;
 
 /**
  * Declarative icon definition supporting conditional priority sub-icons ({@code icons:}),
- * per-click-type action lists ({@code actions:}), periodic refresh ({@code update:}), click
- * throttle ({@code throttle:}), {@code refresh-on-click}, bulk data sources ({@code source:},
- * {@code empty-icon:}, {@code lore-mode:}), and virtual inventory slots ({@code slot-type: virtual-inventory}).
+ * per-click-type reactions ({@code actions:}),
+ * periodic refresh ({@code update:}), click throttle ({@code throttle:}), {@code refresh-on-click},
+ * bulk data sources ({@code source:}, {@code empty-icon:}, {@code lore-mode:}), and virtual
+ * inventory slots ({@code slot-type: virtual-inventory}).
  */
 public record MenuIconSpec(
         char symbol,
@@ -24,7 +25,7 @@ public record MenuIconSpec(
         boolean refreshOnClick,
         long throttleMs,
         List<MenuIconSpec> subIcons,
-        Map<String, List<String>> actions,
+        Map<String, List<MenuReactionSpec>> actions,
         @Nullable String permission,
         @Nullable String source,
         @Nullable Character emptyIcon,
@@ -34,35 +35,12 @@ public record MenuIconSpec(
         @Nullable String visibleIf,
         @Nullable String extensionRef
 ) {
-    /**
-     * Backward-compatible 14-argument constructor without {@code visibleIf} or {@code extensionRef}.
-     */
-    public MenuIconSpec(
-            char symbol,
-            @Nullable String condition,
-            @Nullable GuiItemSpec display,
-            int updateTicks,
-            boolean refreshOnClick,
-            long throttleMs,
-            List<MenuIconSpec> subIcons,
-            Map<String, List<String>> actions,
-            @Nullable String permission,
-            @Nullable String source,
-            @Nullable Character emptyIcon,
-            boolean appendLore,
-            @Nullable String slotType,
-            @Nullable String inventoryId
-    ) {
-        this(symbol, condition, display, updateTicks, refreshOnClick, throttleMs, subIcons, actions,
-                permission, source, emptyIcon, appendLore, slotType, inventoryId, null, null);
-    }
-
     public MenuIconSpec {
         updateTicks = Math.max(0, updateTicks);
         throttleMs = Math.max(-1L, throttleMs);
         subIcons = subIcons != null ? List.copyOf(subIcons) : List.of();
         if (actions != null && !actions.isEmpty()) {
-            Map<String, List<String>> copy = new LinkedHashMap<>();
+            Map<String, List<MenuReactionSpec>> copy = new LinkedHashMap<>();
             actions.forEach((k, v) -> copy.put(k, v != null ? List.copyOf(v) : List.of()));
             actions = Collections.unmodifiableMap(copy);
         } else {

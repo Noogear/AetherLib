@@ -49,4 +49,26 @@ class LoadedChunkRegistryTest {
             pool.shutdownNow();
         }
     }
+
+    @Test
+    void stripedSetHandlesLargeScaleLoadUnloadAndWorldIsolation() {
+        LoadedChunkRegistry registry = new LoadedChunkRegistry();
+        for (int cx = -50; cx < 50; cx++) {
+            for (int cz = -50; cz < 50; cz++) {
+                registry.markLoaded("IslandWorld", cx, cz);
+            }
+        }
+        assertTrue(registry.isLoaded("islandworld", -50, -50));
+        assertTrue(registry.isLoaded("ISLANDWORLD", 49, 49));
+        assertFalse(registry.isLoaded("other_world", 0, 0));
+
+        // Duplicate load is idempotent and unload removes precisely the target chunk.
+        registry.markLoaded("IslandWorld", 0, 0);
+        registry.markUnloaded("IslandWorld", 0, 0);
+        assertFalse(registry.isLoaded("IslandWorld", 0, 0));
+        assertTrue(registry.isLoaded("IslandWorld", 0, 1));
+
+        registry.removeWorld("IslandWorld");
+        assertFalse(registry.isLoaded("IslandWorld", 0, 1));
+    }
 }

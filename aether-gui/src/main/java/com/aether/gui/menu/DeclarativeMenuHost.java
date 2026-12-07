@@ -5,8 +5,11 @@ import com.aether.config.core.ResourceProvider;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.paper.PaperDiagnostics;
 import com.aether.gui.dialog.InteractionPromptService;
-import com.aether.prompt.PromptHub;
+import com.aether.gui.dialog.PromptThemeParser;
+import com.aether.gui.dialog.PromptThemeSpec;
+import com.aether.prompt.AetherDialogs;
 import com.aether.prompt.DialogAdapter;
+import com.aether.runtime.hub.AetherServiceHub;
 import net.momirealms.sparrow.ui.SparrowUI;
 import net.momirealms.sparrow.ui.window.Window;
 import org.bukkit.Bukkit;
@@ -21,6 +24,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * Unified declarative menu runtime host combining {@link MenuRegistry}, {@link MenuModule}
@@ -29,11 +33,24 @@ import java.util.function.Function;
  */
 public final class DeclarativeMenuHost {
 
+    public static void setupSparrowUi(Plugin owner) {
+        AetherServiceHub.forPlugin(owner).engine(SparrowUI.class, host -> {
+            var ui = SparrowUI.getInstance();
+            ui.setUp(host);
+            return ui;
+        });
+    }
+
     private final @Nullable Plugin plugin;
     private final MenuRegistry registry;
     private final @Nullable MenuDirectoryLoader loader;
     private final @Nullable DialogAdapter dialogAdapter;
     private final @Nullable InteractionPromptService prompts;
+    private final @Nullable Path promptsFile;
+    private final @Nullable ConfigManager promptsConfigManager;
+    private final @Nullable ResourceProvider promptsResourceProvider;
+    private final @Nullable String defaultPromptsResource;
+    private final @Nullable UnaryOperator<PromptThemeSpec> promptThemeOverride;
     private final java.util.Map<String, MountedSource> mountedSources = new java.util.concurrent.ConcurrentHashMap<>();
 
     private record MountedSource(
@@ -48,13 +65,33 @@ public final class DeclarativeMenuHost {
             @Nullable Plugin plugin,
             MenuRegistry registry,
             @Nullable MenuDirectoryLoader loader,
-            @Nullable DialogAdapter dialogAdapter
+            @Nullable DialogAdapter dialogAdapter,
+            PromptThemeSpec initialTheme,
+            @Nullable Path promptsFile,
+            @Nullable ConfigManager promptsConfigManager,
+            @Nullable ResourceProvider promptsResourceProvider,
+            @Nullable String defaultPromptsResource,
+            @Nullable UnaryOperator<PromptThemeSpec> promptThemeOverride
     ) {
         this.plugin = plugin;
         this.registry = registry;
         this.loader = loader;
         this.dialogAdapter = dialogAdapter;
-        this.prompts = plugin != null ? new InteractionPromptService(plugin, dialogAdapter) : null;
+        this.promptsFile = promptsFile;
+        this.promptsConfigManager = promptsConfigManager;
+        this.promptsResourceProvider = promptsResourceProvider;
+        this.defaultPromptsResource = defaultPromptsResource;
+        this.promptThemeOverride = promptThemeOverride;
+        PromptThemeSpec safeTheme = applyOverride(initialTheme != null ? initialTheme : PromptThemeSpec.DEFAULT);
+        this.registry.setPromptTheme(safeTheme);
+        this.registry.bindDialogAdapter(dialogAdapter);
+        this.prompts = plugin != null ? new InteractionPromptService(plugin, Objects.requireNonNull(dialogAdapter), this.registry) : null;
+    }
+
+    private PromptThemeSpec applyOverride(PromptThemeSpec base) {
+        if (promptThemeOverride == null) return base;
+        PromptThemeSpec overridden = promptThemeOverride.apply(base);
+        return overridden != null ? overridden : base;
     }
 
     public static Builder builder(@Nullable Plugin plugin) {
@@ -77,12 +114,20 @@ public final class DeclarativeMenuHost {
         return dialogAdapter;
     }
 
-    public boolean isDialogSupported() {
-        return dialogAdapter != null;
-    }
-
     public InteractionPromptService prompts() {
         return Objects.requireNonNull(prompts, "A plugin is required to open prompts");
+    }
+
+    public PromptThemeSpec promptTheme() {
+        return registry.promptTheme();
+    }
+
+    public void reloadPromptTheme() {
+        PromptThemeSpec base = (promptsFile != null && promptsConfigManager != null)
+                ? PromptThemeParser.loadOrDefault(promptsFile, promptsConfigManager, promptsResourceProvider, defaultPromptsResource)
+                : PromptThemeSpec.DEFAULT;
+        PromptThemeSpec effective = applyOverride(base);
+        registry.setPromptTheme(effective);
     }
 
     public DeclarativeMenuHost install(MenuModule... modules) {
@@ -152,6 +197,7 @@ public final class DeclarativeMenuHost {
      * logging any parse errors or menu validation warnings to the plugin logger.
      */
     public MenuDirectoryLoader.@Nullable LoadReport reload() {
+        reloadPromptTheme();
         if (loader == null && mountedSources.isEmpty()) {
             return null;
         }
@@ -248,6 +294,12 @@ public final class DeclarativeMenuHost {
         private @Nullable ConfigManager configManager;
         private @Nullable ResourceProvider resourceProvider;
         private List<String> defaultMenuResources = List.of();
+        private @Nullable PromptThemeSpec promptTheme;
+        private @Nullable Path promptsFile;
+        private @Nullable ConfigManager promptsConfigManager;
+        private @Nullable ResourceProvider promptsResourceProvider;
+        private @Nullable String defaultPromptsResource;
+        private @Nullable UnaryOperator<PromptThemeSpec> promptThemeOverride;
         private final List<MenuModule> modules = new ArrayList<>();
 
         private Builder(@Nullable Plugin plugin) {
@@ -297,6 +349,38 @@ public final class DeclarativeMenuHost {
             return this;
         }
 
+        public Builder promptTheme(@Nullable PromptThemeSpec theme) {
+            this.promptTheme = theme;
+            return this;
+        }
+
+        public Builder promptsFile(
+                @Nullable Path promptsFile,
+                @Nullable ConfigManager configManager,
+                @Nullable String defaultPromptsResource
+        ) {
+            ResourceProvider provider = plugin != null ? PaperDiagnostics.resourceProvider(plugin) : name -> null;
+            return promptsFile(promptsFile, configManager, provider, defaultPromptsResource);
+        }
+
+        public Builder promptsFile(
+                @Nullable Path promptsFile,
+                @Nullable ConfigManager configManager,
+                @Nullable ResourceProvider resourceProvider,
+                @Nullable String defaultPromptsResource
+        ) {
+            this.promptsFile = promptsFile;
+            this.promptsConfigManager = configManager;
+            this.promptsResourceProvider = resourceProvider;
+            this.defaultPromptsResource = defaultPromptsResource;
+            return this;
+        }
+
+        public Builder promptThemeOverride(@Nullable UnaryOperator<PromptThemeSpec> override) {
+            this.promptThemeOverride = override;
+            return this;
+        }
+
         public Builder install(MenuModule... modules) {
             if (modules != null) {
                 for (MenuModule module : modules) {
@@ -321,7 +405,7 @@ public final class DeclarativeMenuHost {
 
         public DeclarativeMenuHost build() {
             if (setupSparrowUi && plugin != null && Bukkit.getServer() != null) {
-                SparrowUI.getInstance().setUp(plugin);
+                DeclarativeMenuHost.setupSparrowUi(plugin);
             }
             MenuRegistry registry = new MenuRegistry(plugin);
             if (menuDefaults != null) {
@@ -332,7 +416,7 @@ public final class DeclarativeMenuHost {
             }
             registry.installAll(modules);
 
-            DialogAdapter adapter = plugin != null ? PromptHub.loadPaperDialogAdapter() : null;
+            DialogAdapter adapter = plugin != null ? AetherDialogs.nativeDialogs() : null;
 
             MenuDirectoryLoader loader = null;
             if (menusDir != null && configManager != null) {
@@ -345,7 +429,21 @@ public final class DeclarativeMenuHost {
                 );
             }
 
-            return new DeclarativeMenuHost(plugin, registry, loader, adapter);
+            PromptThemeSpec effectiveTheme = promptTheme;
+            if (effectiveTheme == null && promptsFile != null && promptsConfigManager != null) {
+                effectiveTheme = PromptThemeParser.loadOrDefault(
+                        promptsFile, promptsConfigManager, promptsResourceProvider, defaultPromptsResource
+                );
+            }
+            if (effectiveTheme == null) {
+                effectiveTheme = PromptThemeSpec.DEFAULT;
+            }
+
+            return new DeclarativeMenuHost(
+                    plugin, registry, loader, adapter, effectiveTheme,
+                    promptsFile, promptsConfigManager, promptsResourceProvider, defaultPromptsResource,
+                    promptThemeOverride
+            );
         }
 
         public DeclarativeMenuHost buildAndLoad() {

@@ -1,5 +1,6 @@
 package com.aether.config.paper;
 
+import com.aether.runtime.PaperMaterials;
 import com.aether.common.format.NumberFormatConfig;
 import com.aether.config.codec.CodecRegistry;
 import com.aether.config.codec.ConfigCodec;
@@ -61,7 +62,7 @@ public final class PaperCodecs {
                 if (name == null) {
                     throw new ConfigDecodeException("missing material name");
                 }
-                Material mat = Material.matchMaterial(name);
+                Material mat = PaperMaterials.find(name);
                 if (mat == null) {
                     throw new ConfigDecodeException("unknown Bukkit material '" + name + "'");
                 }
@@ -469,8 +470,8 @@ public final class PaperCodecs {
                 }
             }
             float dustSize = (float) sec.getDouble("dust-size", 1.0);
-            Material blockMat = sec.has("block") ? Material.matchMaterial(sec.getString("block", "")) : null;
-            Material itemMat = sec.has("item") ? Material.matchMaterial(sec.getString("item", "")) : null;
+            Material blockMat = sec.has("block") ? PaperMaterials.find(sec.getString("block", "")) : null;
+            Material itemMat = sec.has("item") ? PaperMaterials.find(sec.getString("item", "")) : null;
             return new ParticleSpec(type, count, ox, oy, oz, speed, longDistance, dustColor, dustSize, blockMat, itemMat);
         }
         return ParticleSpec.parse(val.asString(""));

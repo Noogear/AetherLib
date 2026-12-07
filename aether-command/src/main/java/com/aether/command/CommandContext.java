@@ -118,8 +118,8 @@ public final class CommandContext {
         return slot < argSlots.length ? (T) argSlots[slot] : null;
     }
 
-    public boolean confirm(int timeoutSeconds, String messageKey, boolean preferDialog, Runnable action) {
-        if (commands.promptConfirmation(this, ownerId, timeoutSeconds, preferDialog, messageKey, action)) {
+    public boolean confirm(int timeoutSeconds, String messageKey, Runnable action) {
+        if (commands.promptConfirmation(this, ownerId, timeoutSeconds, messageKey, action)) {
             return false;
         }
         action.run();

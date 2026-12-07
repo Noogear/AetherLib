@@ -1,47 +1,10 @@
-// Shared Aether Addon packaging convention script.
-// Ensures self-contained shading with addon-local relocation (never relocating into host *.libs.*).
-//
-// Required project extras before applying:
-//   extra["aetherAddonArchiveName"] = "AS-ui"
-// Optional extras:
-//   extra["aetherAddonRelocatePrefix"] = "com.aether.sky.addon.ui.libs"
-//   extra["aetherAddonRelocateMap"] = mapOf("com.aether.gui" to "aether.gui", "net.momirealms.sparrow.ui" to "sparrow.ui")
-//   extra["aetherAddonIncludeRuntime"] = false   // set true when shading runtimeClasspath into the addon JAR
-
-def archiveName = project.ext.has('aetherAddonArchiveName') ? (project.ext.aetherAddonArchiveName as String) : project.name
-def relocatePrefix = project.ext.has('aetherAddonRelocatePrefix') ? (project.ext.aetherAddonRelocatePrefix as String) : null
-def relocateMap = project.ext.has('aetherAddonRelocateMap') ? (project.ext.aetherAddonRelocateMap as Map<String, String>) : [:]
-def includeRuntime = project.ext.has('aetherAddonIncludeRuntime') ? (project.ext.aetherAddonIncludeRuntime as boolean) : false
-
 tasks.named('processResources') {
     filteringCharset = 'UTF-8'
-    def props = ['version': project.version.toString()]
-    inputs.properties(props)
-    filesMatching('addon.yml') {
-        expand(props)
-    }
+    def pluginVersion = project.version.toString()
+    inputs.property('version', pluginVersion)
+    filesMatching('addon.yml') { expand(version: pluginVersion) }
 }
 
 tasks.named('jar') {
-    archiveBaseName.set(archiveName)
-    archiveClassifier.set('plain')
-}
-
-tasks.named('shadowJar') {
-    archiveBaseName.set(archiveName)
-    archiveClassifier.set('')
-    if (!includeRuntime) {
-        configurations = []
-    }
-    exclude('META-INF/maven/**')
-    exclude('META-INF/*.SF', 'META-INF/*.DSA', 'META-INF/*.RSA', 'module-info.class')
-    if (relocatePrefix != null && !relocatePrefix.isBlank()) {
-        relocateMap.each { fromPkg, toSub ->
-            relocate(fromPkg, "${relocatePrefix}.${toSub}")
-        }
-    }
-}
-
-tasks.named('assemble') {
-    dependsOn(tasks.named('shadowJar'))
+    archiveBaseName.set(project.ext.aetherAddonArchiveName as String)
 }

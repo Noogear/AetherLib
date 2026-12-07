@@ -14,18 +14,13 @@ public interface FrameFlusher {
         }
 
         @Override
-        public void beginFrame(Object frameBuffer) {
-        }
-
-        @Override
-        public int endFrame() {
+        public int runInFrame(Object frameBuffer, Runnable work) {
+            work.run();
             return 0;
         }
     };
 
     Object createFrameBuffer();
 
-    void beginFrame(Object frameBuffer);
-
-    int endFrame();
+    int runInFrame(Object frameBuffer, Runnable work);
 }

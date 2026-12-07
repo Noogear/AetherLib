@@ -2,12 +2,13 @@ package com.aether.packet;
 
 import com.github.retrooper.packetevents.protocol.attribute.Attribute;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
+import com.github.retrooper.packetevents.protocol.entity.data.EntityDataTypes;
+import com.github.retrooper.packetevents.protocol.component.builtin.item.ItemProfile;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityType;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import com.github.retrooper.packetevents.protocol.player.Equipment;
 import com.github.retrooper.packetevents.protocol.player.EquipmentSlot;
-import com.github.retrooper.packetevents.protocol.player.GameMode;
 import com.github.retrooper.packetevents.protocol.player.UserProfile;
 import com.github.retrooper.packetevents.util.Vector3d;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
@@ -45,7 +46,6 @@ public final class VirtualEntity {
     private boolean attributesDirty;
     private boolean passengersDirty;
 
-    private @Nullable UserProfile playerProfile;
 
     private double lastSentX;
     private double lastSentY;
@@ -75,6 +75,15 @@ public final class VirtualEntity {
         this.moveEpsilonSq = moveEpsilonSq;
         this.rotationEpsilon = rotationEpsilon;
         this.forceTeleportInterval = forceTeleportInterval;
+        if (entityType.equals(EntityTypes.MANNEQUIN)) {
+            metadata.set(MetadataSchemaRegistry.MANNEQUIN_IMMOVABLE, EntityDataTypes.BOOLEAN, true);
+            metadata.set(MetadataSchemaRegistry.MANNEQUIN_DESCRIPTION, EntityDataTypes.OPTIONAL_ADV_COMPONENT,
+                    Optional.empty());
+        }
+    }
+
+    public static VirtualEntity humanoid(int entityId, UUID uuid, MetadataSchemaRegistry schema) {
+        return new VirtualEntity(entityId, uuid, EntityTypes.MANNEQUIN, schema);
     }
 
     public int entityId() {
@@ -106,7 +115,14 @@ public final class VirtualEntity {
     }
 
     public void setPlayerProfile(@Nullable UserProfile profile) {
-        this.playerProfile = profile;
+        if (entityType.equals(EntityTypes.MANNEQUIN)) {
+            var properties = profile == null ? List.<ItemProfile.Property>of()
+                    : profile.getTextureProperties().stream()
+                            .map(prop -> new ItemProfile.Property(prop.getName(), prop.getValue(), prop.getSignature())).toList();
+            var resolved = new ItemProfile(profile == null ? null : profile.getName(),
+                    profile == null ? null : profile.getUUID(), properties);
+            metadata.set(MetadataSchemaRegistry.MANNEQUIN_PROFILE, EntityDataTypes.RESOLVABLE_PROFILE, resolved);
+        }
     }
 
     public synchronized void setEquipment(EquipmentSlot slot, ItemStack itemStack) {
@@ -190,23 +206,7 @@ public final class VirtualEntity {
     }
 
     public void appendSpawnPackets(double x, double y, double z, float yaw, float pitch, List<PacketWrapper<?>> out) {
-        if (entityType.equals(EntityTypes.PLAYER) && playerProfile != null) {
-            WrapperPlayServerPlayerInfoUpdate.PlayerInfo info = new WrapperPlayServerPlayerInfoUpdate.PlayerInfo(
-                playerProfile,
-                false,
-                0,
-                GameMode.CREATIVE,
-                Component.empty(),
-                null
-            );
-            out.add(new WrapperPlayServerPlayerInfoUpdate(
-                EnumSet.of(
-                    WrapperPlayServerPlayerInfoUpdate.Action.ADD_PLAYER,
-                    WrapperPlayServerPlayerInfoUpdate.Action.UPDATE_LISTED
-                ),
-                info
-            ));
-        }
+
 
         out.add(new WrapperPlayServerSpawnEntity(
             entityId,
@@ -242,13 +242,6 @@ public final class VirtualEntity {
         if (!initializedPosition) {
             resetPositionTracking(x, y, z, yaw, pitch);
         }
-    }
-
-    public @Nullable PacketWrapper<?> buildDelayedPlayerInfoRemove() {
-        if (!entityType.equals(EntityTypes.PLAYER)) {
-            return null;
-        }
-        return new WrapperPlayServerPlayerInfoRemove(uuid);
     }
 
     public void appendMovePackets(double targetX, double targetY, double targetZ, float yaw, float pitch, List<PacketWrapper<?>> out) {

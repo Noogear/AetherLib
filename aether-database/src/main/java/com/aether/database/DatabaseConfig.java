@@ -17,42 +17,59 @@ import java.util.Set;
  * and JDBC persistence ({@link AetherDatabase}).
  */
 public record DatabaseConfig(
-        @Comment("Storage backend: SQLITE / MYSQL / MARIADB / POSTGRESQL / YAML")
+        @Comment("数据库存储类型：SQLITE（单服默认）/ MYSQL / MARIADB / POSTGRESQL")
         @Default("SQLITE") String type,
-        @Comment("SQLite database file path relative to plugin data directory")
+        @Comment("SQLite 本地数据库文件路径（相对于插件数据目录）")
         @Default("data/storage.db") String file,
+        @Comment("远程数据库服务器地址（仅 MYSQL / MARIADB / POSTGRESQL 生效）")
         @Default("127.0.0.1") String host,
+        @Comment("远程数据库端口（MySQL/MariaDB 默认 3306，PostgreSQL 默认 5432）")
         @Range(min = 1, max = 65535, clamp = true)
         @Default("3306") int port,
+        @Comment("远程数据库名称")
         @Default("aether") String database,
+        @Comment("数据库登录用户名")
         @Default("root") String username,
+        @Comment("数据库登录密码")
         @Default("") String password,
+        @Comment("数据表名前缀（多服共用同一数据库时建议区分）")
         @Default("aether_") String tablePrefix,
+        @Comment("远程数据库连接是否启用 SSL 加密")
         @Default("false") boolean useSsl,
+        @Comment("是否允许公钥检索（MySQL 8+ 未启用 SSL 时通常需保持 true）")
         @Default("true") boolean allowPublicKeyRetrieval,
+        @Comment("最大数据库连接数（仅远程数据库生效；SQLite 固定为单连接）")
         @Range(min = 1, max = 64, clamp = true)
         @Default("8") int maxPoolSize,
+        @Comment("定时自动保存间隔（单位：tick，20 tick = 1 秒；0 表示关闭）")
         @Range(min = 0, max = 72000, clamp = true)
         @Default("1200") long autoSaveIntervalTicks,
+        @Comment("获取数据库连接超时时间（毫秒，一般保持默认）")
         @Range(min = 1000, max = 120000, clamp = true)
         @Default("10000") long connectionTimeoutMs,
+        @Comment("单个连接最大存活时间（毫秒，应略小于数据库服务端超时设置）")
         @Range(min = 30000, max = 86400000, clamp = true)
         @Default("1800000") long maxLifetimeMs,
+        @Comment("空闲连接回收时间（毫秒）")
         @Range(min = 10000, max = 86400000, clamp = true)
         @Default("600000") long idleTimeoutMs,
+        @Comment("连接保活检测间隔（毫秒，0 表示关闭）")
         @Range(min = 0, max = 3600000, clamp = true)
         @Default("0") long keepaliveTimeMs,
+        @Comment("最小空闲连接数（-1 表示与最大连接数一致）")
         @Range(min = -1, max = 64, clamp = true)
         @Default("-1") int minimumIdle,
+        @Comment("连接超时未归还告警阈值（毫秒，0 表示关闭）")
         @Range(min = 0, max = 600000, clamp = true)
         @Default("30000") long leakDetectionThresholdMs,
-        @Comment("SQLite journal_mode PRAGMA: WAL / DELETE / TRUNCATE / PERSIST / MEMORY / OFF (use DELETE on NFS)")
+        @Comment("SQLite 日志模式：WAL（推荐）/ DELETE / TRUNCATE / PERSIST / MEMORY / OFF（网络盘环境建议用 DELETE）")
         @Default("WAL") String sqliteJournalMode,
+        @Comment("SQLite 文件被占用时的最大等待时间（毫秒）")
         @Range(min = 0, max = 60000, clamp = true)
         @Default("5000") int sqliteBusyTimeoutMs,
-        @Comment("Optional extra JDBC / Hikari dataSource properties (e.g. socketTimeout)")
+        @Comment("附加数据库连接参数（键值映射，如超时或字符集选项；一般留空）")
         Map<String, String> jdbcParams,
-        @Comment("Optional database SSL mode (e.g. DISABLED, PREFERRED, REQUIRED, VERIFY_CA, VERIFY_IDENTITY)")
+        @Comment("数据库 SSL 验证模式（可选，留空按 use-ssl 决定；如 DISABLED / PREFERRED / REQUIRED / VERIFY_CA / VERIFY_IDENTITY）")
         @Default("") String sslMode
 ) {
     private static final Set<String> ALLOWED_SQLITE_JOURNAL_MODES =

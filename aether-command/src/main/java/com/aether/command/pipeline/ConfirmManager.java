@@ -1,24 +1,32 @@
 package com.aether.command.pipeline;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import org.jetbrains.annotations.Nullable;
 
+import java.time.Duration;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * Lightweight, bounded confirmation state machine supporting repeat-command / clickable-button
- * confirmation windows with automatic expiry eviction.
+ * confirmation windows with automatic Caffeine expiry eviction.
  */
 public final class ConfirmManager {
 
     private static final UUID CONSOLE_UUID = new UUID(0L, 0L);
+    private static final int MAX_PENDING = 8_192;
 
     private record ConfirmKey(String ownerId, UUID senderId, String command) {
     }
 
-    private final ConcurrentHashMap<ConfirmKey, Confirmation> pending = new ConcurrentHashMap<>();
-    private final AtomicInteger ops = new AtomicInteger();
+    private final Cache<ConfirmKey, Confirmation> cache = Caffeine.newBuilder()
+            .maximumSize(MAX_PENDING)
+            .expireAfter(Expiry.<ConfirmKey, Confirmation>writing((_, c) ->
+                    Duration.ofNanos(Math.max(0L, c.expiresAt - System.nanoTime()))))
+            .build();
+    private final ConcurrentMap<ConfirmKey, Confirmation> pending = cache.asMap();
 
     public final class Confirmation {
         private final ConfirmKey key;
@@ -68,20 +76,24 @@ public final class ConfirmManager {
         UUID id = senderId != null ? senderId : CONSOLE_UUID;
         ConfirmKey key = new ConfirmKey(ownerId, id, commandInput != null ? commandInput.strip() : "");
         long now = System.nanoTime();
-        if ((ops.incrementAndGet() & 127) == 0) {
-            pending.forEach((pendingKey, confirmation) -> {
-                if (confirmation.expiresAt <= now) {
-                    remove(pendingKey, confirmation);
-                }
-            });
-        }
-        return pending.compute(key, (ignored, existing) -> {
+        return pending.compute(key, (_, existing) -> {
             if (existing != null) {
                 existing.action = null;
             }
             return existing != null && existing.expiresAt > now
                     ? null : new Confirmation(key, now + Math.max(1, timeoutSeconds) * 1_000_000_000L);
         });
+    }
+
+    public Confirmation arm(String ownerId, UUID senderId, String commandInput, int timeoutSeconds, Runnable action) {
+        var key = new ConfirmKey(ownerId, senderId, commandInput.strip());
+        var token = new Confirmation(key, System.nanoTime() + Math.max(1, timeoutSeconds) * 1_000_000_000L);
+        token.action = action;
+        pending.compute(key, (_, previous) -> {
+            if (previous != null) previous.action = null;
+            return token;
+        });
+        return token;
     }
 
     private void remove(ConfirmKey key, Confirmation expected) {

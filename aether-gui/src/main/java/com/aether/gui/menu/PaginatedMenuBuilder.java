@@ -398,7 +398,12 @@ public final class PaginatedMenuBuilder {
             GuiItemSpec prevCfg = prevIcon != null ? prevIcon.display() : null;
             GuiItemSpec nextCfg = nextIcon != null ? nextIcon.display() : null;
             GuiItemSpec backCfg = backIcon != null ? backIcon.display() : null;
-            MenuSession effectiveSession = session != null ? session : MenuSession.EMPTY;
+            MenuSession effectiveSession = (session != null ? session : MenuSession.EMPTY).child()
+                    .attr(MenuAction.BACK_HANDLER, onBack).build();
+            effectiveSession.bindPage(null, page);
+            var prevActions = navActions(prevIcon, effectiveSession, registry);
+            var nextActions = navActions(nextIcon, effectiveSession, registry);
+            var backActions = navActions(backIcon, effectiveSession, registry);
 
             Item prevBtn = Item.builder()
                     .setItemProvider(ctx -> {
@@ -431,8 +436,8 @@ public final class PaginatedMenuBuilder {
                     .addClickGuard(ItemGuards.throttle(throttleMs))
                     .addClickHandler(click -> {
                         if (page.page().get() <= 0) return;
-                        if (prevIcon != null && !prevIcon.actions().isEmpty()) {
-                            playNavActions(prevIcon, click, effectiveSession, registry, () -> page.advance(-1));
+                        if (prevActions != null) {
+                            prevActions.accept(click);
                         } else {
                             GuiItems.playClickSound(click.player(), prevCfg);
                             page.advance(-1);
@@ -479,8 +484,8 @@ public final class PaginatedMenuBuilder {
                                 page.prefetch(curIdx + 2);
                             }
                         };
-                        if (nextIcon != null && !nextIcon.actions().isEmpty()) {
-                            playNavActions(nextIcon, click, effectiveSession, registry, advance);
+                        if (nextActions != null) {
+                            nextActions.accept(click);
                         } else {
                             GuiItems.playClickSound(click.player(), nextCfg);
                             advance.run();
@@ -511,8 +516,8 @@ public final class PaginatedMenuBuilder {
                     ))
                     .addClickGuard(ItemGuards.throttle(throttleMs))
                     .addClickHandler(click -> {
-                        if (backIcon != null && !backIcon.actions().isEmpty()) {
-                            playBackActions(backIcon, click, effectiveSession, registry, onBack);
+                        if (backActions != null) {
+                            backActions.accept(click);
                         } else {
                             GuiItems.playClickSound(click.player(), backCfg);
                             if (onBack != null) {
@@ -642,82 +647,10 @@ public final class PaginatedMenuBuilder {
             pane.addIngredient('.', (Page<T>) rawPage, (Function<? super T, ? extends Element>) rawMapper);
         }
 
-        private static List<String> collectClickActionLines(
-                MenuIconSpec icon,
-                net.momirealms.sparrow.ui.item.click.ItemClick click
+        private static @Nullable Consumer<net.momirealms.sparrow.ui.item.click.ItemClick> navActions(
+                @Nullable MenuIconSpec icon, MenuSession session, @Nullable MenuRegistry registry
         ) {
-            List<String> lines = new ArrayList<>();
-            List<String> all = icon.actions().get("all");
-            if (all != null) {
-                lines.addAll(all);
-            }
-            if (click.clickType() != null) {
-                for (Map.Entry<String, List<String>> entry : icon.actions().entrySet()) {
-                    if ("all".equalsIgnoreCase(entry.getKey())) continue;
-                    if (MenuAction.mapClickTypes(entry.getKey()).contains(click.clickType())) {
-                        lines.addAll(entry.getValue());
-                    }
-                }
-            }
-            return lines;
-        }
-
-        private static void playNavActions(
-                MenuIconSpec icon,
-                net.momirealms.sparrow.ui.item.click.ItemClick click,
-                MenuSession session,
-                @Nullable MenuRegistry registry,
-                Runnable pageMove
-        ) {
-            GuiItems.playClickSound(click.player(), icon.display());
-            boolean moved = false;
-            MenuRegistry reg = registry != null ? registry : new MenuRegistry();
-            for (String line : collectClickActionLines(icon, click)) {
-                if (line == null) continue;
-                String lower = line.trim().toLowerCase(Locale.ROOT);
-                if (lower.startsWith("page:")) {
-                    pageMove.run();
-                    moved = true;
-                } else {
-                    MenuAction.compile(line, reg).execute(click, session, reg);
-                }
-            }
-            if (!moved) {
-                pageMove.run();
-            }
-        }
-
-        private static void playBackActions(
-                MenuIconSpec icon,
-                net.momirealms.sparrow.ui.item.click.ItemClick click,
-                MenuSession session,
-                @Nullable MenuRegistry registry,
-                @Nullable Runnable onBack
-        ) {
-            GuiItems.playClickSound(click.player(), icon.display());
-            boolean navigated = false;
-            MenuRegistry reg = registry != null ? registry : new MenuRegistry();
-            for (String line : collectClickActionLines(icon, click)) {
-                if (line == null) continue;
-                String lower = line.trim().toLowerCase(Locale.ROOT);
-                if ("back".equals(lower)) {
-                    if (onBack != null) {
-                        onBack.run();
-                    } else {
-                        click.window().backOrClose();
-                    }
-                    navigated = true;
-                } else {
-                    MenuAction.compile(line, reg).execute(click, session, reg);
-                }
-            }
-            if (!navigated) {
-                if (onBack != null) {
-                    onBack.run();
-                } else {
-                    click.window().backOrClose();
-                }
-            }
+            return icon != null && !icon.actions().isEmpty() ? MenuAction.bindIconActions(icon, session, registry) : null;
         }
     }
 

@@ -182,7 +182,7 @@ class AetherCommandV2Test {
 
         @Sub("delete")
         @Perm("demo.delete")
-        @Confirm(timeoutSeconds = 15, preferDialog = false)
+        @Confirm(timeoutSeconds = 15)
         Reply delete(CommandSender sender) {
             calls.add("deleted");
             return Reply.raw("<ok>Deleted!");
@@ -368,7 +368,7 @@ class AetherCommandV2Test {
 
         @Sub(value = "inspect <key>", hidden = true)
         void inspect(CommandContext ctx, NamespacedKey key) {
-            ctx.confirm(15, "command.confirm-delete", true, () -> calls.add(key.asString()));
+            ctx.confirm(15, "command.confirm-delete", () -> calls.add(key.asString()));
         }
     }
 

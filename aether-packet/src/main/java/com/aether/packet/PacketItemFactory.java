@@ -2,6 +2,7 @@ package com.aether.packet;
 
 import com.aether.item.GuiItemSpec;
 import com.aether.item.GuiItems;
+import com.aether.item.ItemComponents;
 import com.aether.hook.skin.SkinService;
 import com.aether.hook.skin.SkinSource;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
@@ -12,9 +13,6 @@ import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemFlag;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.inventory.meta.SkullMeta;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
@@ -99,7 +97,7 @@ public final class PacketItemFactory {
         if (source instanceof SkinSource.Mirror || source instanceof SkinSource.Named) {
             return SpigotConversionUtil.fromBukkitItemStack(toBukkit(spec, ownerId, ownerName));
         }
-        return packetCache.computeIfAbsent(spec, s -> SpigotConversionUtil.fromBukkitItemStack(toBukkit(s, null, null)));
+        return packetCache.computeIfAbsent(spec, s -> SpigotConversionUtil.fromBukkitItemStack(toBukkit(s, (UUID) null, null)));
     }
 
     private org.bukkit.inventory.ItemStack buildBukkitUncached(
@@ -110,16 +108,14 @@ public final class PacketItemFactory {
             TagResolver... resolvers
     ) {
         org.bukkit.inventory.ItemStack stack = GuiItems.fromSpec(spec, mat, null, List.of(), false, null, resolvers);
-        ItemMeta meta = stack.getItemMeta();
-        if (meta != null) {
-            if (spec.head() != null && !spec.head().isBlank() && meta instanceof SkullMeta skullMeta) {
-                SkinSource source = SkinSource.parse(spec.head());
-                if (source != null) {
-                    applySkullSkin(skullMeta, source, ownerId, ownerName);
-                }
+        if (stack.getType() == Material.PLAYER_HEAD && spec.head() != null && !spec.head().isBlank()) {
+            SkinSource source = SkinSource.parse(spec.head());
+            if (source != null) {
+                applySkullSkin(stack, source, ownerId, ownerName);
             }
-            meta.addItemFlags(ItemFlag.HIDE_ATTRIBUTES, ItemFlag.HIDE_ADDITIONAL_TOOLTIP);
-            stack.setItemMeta(meta);
+        }
+        if (!stack.getType().isAir()) {
+            ItemComponents.applyTooltip(stack, false, List.of("HIDE_ATTRIBUTES", "HIDE_ADDITIONAL_TOOLTIP"));
         }
         return stack;
     }
@@ -130,7 +126,7 @@ public final class PacketItemFactory {
     }
 
     private void applySkullSkin(
-            SkullMeta meta,
+            org.bukkit.inventory.ItemStack stack,
             SkinSource source,
             @Nullable UUID ownerId,
             @Nullable String ownerName
@@ -141,27 +137,27 @@ public final class PacketItemFactory {
         if (service != null) {
             SkinService.ResolvedSkin resolved = service.resolveInstant(source, seedUuid, seedName);
             if (resolved != null) {
-                meta.setPlayerProfile(resolved.toBukkitProfile(seedUuid, seedName));
+                ItemComponents.setProfile(stack, resolved.toBukkitProfile(seedUuid, seedName));
                 return;
             }
             if (source instanceof SkinSource.Named named) {
                 String raw = named.identifier();
                 if (!raw.startsWith("http://") && !raw.startsWith("https://") && raw.length() <= 16) {
-                    meta.setPlayerProfile(Bukkit.createProfile(raw));
+                    ItemComponents.setProfile(stack, Bukkit.createProfile(raw));
                 }
                 service.resolveByNameAsync(raw);
             } else if (source instanceof SkinSource.Mirror && ownerId != null) {
-                meta.setPlayerProfile(Bukkit.createProfile(ownerId, seedName));
+                ItemComponents.setProfile(stack, Bukkit.createProfile(ownerId, seedName));
                 service.resolveAsync(source, ownerId, seedName);
             }
             return;
         }
         if (source instanceof SkinSource.Mirror && ownerId != null && Bukkit.getServer() != null) {
-            meta.setPlayerProfile(Bukkit.createProfile(ownerId, seedName));
+            ItemComponents.setProfile(stack, Bukkit.createProfile(ownerId, seedName));
         } else if (source instanceof SkinSource.Named named && Bukkit.getServer() != null) {
             String raw = named.identifier();
             if (!raw.startsWith("http://") && !raw.startsWith("https://") && raw.length() <= 16) {
-                meta.setPlayerProfile(Bukkit.createProfile(raw));
+                ItemComponents.setProfile(stack, Bukkit.createProfile(raw));
             }
         }
     }

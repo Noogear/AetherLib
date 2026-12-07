@@ -2,8 +2,6 @@ package com.aether.item;
 
 import org.bukkit.Bukkit;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.persistence.PersistentDataContainer;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
@@ -19,7 +17,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * High-performance central registry of {@link CustomItemProvider}s with cached {@link MethodHandle}s,
@@ -29,18 +27,35 @@ public final class CustomItemRegistry {
 
     private static final ConcurrentHashMap<String, CustomItemProvider> BY_PREFIX = new ConcurrentHashMap<>();
     private static final CopyOnWriteArrayList<CustomItemProvider> PROVIDERS = new CopyOnWriteArrayList<>();
-    private static final AtomicBoolean BUILTINS_REGISTERED = new AtomicBoolean(false);
+    private record ActiveProviders(long epoch, long expiresAt, CustomItemProvider[] providers) {}
+    private static volatile @Nullable ActiveProviders active;
+    private static final AtomicLong EPOCH = new AtomicLong();
 
     private CustomItemRegistry() {
     }
 
-    public static void ensureBuiltInsRegistered() {
-        if (BUILTINS_REGISTERED.compareAndSet(false, true)) {
-            register(new CraftEngineProvider());
-            register(new ItemsAdderProvider());
-            register(new NexoProvider());
-            register(new OraxenProvider());
+    static {
+        register(new CraftEngineProvider());
+        register(new ItemsAdderProvider());
+        register(new NexoProvider());
+        register(new OraxenProvider());
+    }
+
+    public static long epoch() {
+        return EPOCH.get();
+    }
+
+    public static @Nullable String normalizeId(@Nullable String rawId) {
+        if (rawId == null) {
+            return null;
         }
+        String id = rawId.trim().toLowerCase(Locale.ROOT);
+        int separator = id.indexOf(':');
+        if (separator <= 0 || separator == id.length() - 1) {
+            return id;
+        }
+        var provider = BY_PREFIX.get(id.substring(0, separator).trim());
+        return provider == null ? id : provider.namespace().toLowerCase(Locale.ROOT) + ":" + id.substring(separator + 1).trim();
     }
 
     public static void invalidateCache() {
@@ -48,9 +63,10 @@ public final class CustomItemRegistry {
         ItemsAdderProvider.invalidate();
         NexoProvider.invalidate();
         OraxenProvider.invalidate();
+        EPOCH.incrementAndGet();
     }
 
-    public static void register(CustomItemProvider provider) {
+    public static synchronized void register(CustomItemProvider provider) {
         Objects.requireNonNull(provider, "provider");
         if (!PROVIDERS.contains(provider)) {
             PROVIDERS.add(provider);
@@ -61,9 +77,10 @@ public final class CustomItemRegistry {
                 BY_PREFIX.put(alias.trim().toLowerCase(Locale.ROOT), provider);
             }
         }
+        EPOCH.incrementAndGet();
     }
 
-    public static void unregister(String namespace) {
+    public static synchronized void unregister(String namespace) {
         if (namespace == null || namespace.isBlank()) {
             return;
         }
@@ -71,11 +88,11 @@ public final class CustomItemRegistry {
         if (removed != null) {
             PROVIDERS.remove(removed);
             BY_PREFIX.entrySet().removeIf(e -> e.getValue() == removed);
+            EPOCH.incrementAndGet();
         }
     }
 
     public static Collection<CustomItemProvider> providers() {
-        ensureBuiltInsRegistered();
         return Collections.unmodifiableSet(new LinkedHashSet<>(PROVIDERS));
     }
 
@@ -83,7 +100,6 @@ public final class CustomItemRegistry {
         if (spec == null || spec.isBlank()) {
             return false;
         }
-        ensureBuiltInsRegistered();
         int idx = spec.indexOf(':');
         if (idx <= 0) {
             return false;
@@ -96,7 +112,6 @@ public final class CustomItemRegistry {
         if (spec == null || spec.isBlank()) {
             return null;
         }
-        ensureBuiltInsRegistered();
         String trimmed = spec.trim();
         int idx = trimmed.indexOf(':');
         if (idx <= 0 || idx >= trimmed.length() - 1) {
@@ -115,24 +130,48 @@ public final class CustomItemRegistry {
         }
     }
 
+    private static CustomItemProvider[] activeProviders() {
+        long now = System.currentTimeMillis();
+        ActiveProviders snapshot = active;
+        if (snapshot != null && snapshot.epoch() == epoch() && snapshot.expiresAt() > now) {
+            return snapshot.providers();
+        }
+        synchronized (CustomItemRegistry.class) {
+            snapshot = active;
+            long revision = epoch();
+            if (snapshot == null || snapshot.epoch() != revision || snapshot.expiresAt() <= now) {
+                var providers = PROVIDERS.stream().filter(CustomItemProvider::isAvailable).toArray(CustomItemProvider[]::new);
+                snapshot = new ActiveProviders(revision, now + 5000L, providers);
+                active = snapshot;
+            }
+            return snapshot.providers();
+        }
+    }
+
     /**
      * Identifies an {@link ItemStack} across active providers (CraftEngine first),
-     * short-circuiting immediately when the stack has no {@link ItemMeta}.
+     * short-circuiting immediately when a live stack has no component overrides.
      */
     public static @Nullable String identify(@Nullable ItemStack stack) {
-        if (stack == null || stack.getType().isAir() || !stack.hasItemMeta()) {
+        return identify(stack, null);
+    }
+
+    public static @Nullable String identify(@Nullable ItemStack stack, @Nullable java.util.Set<String> namespaces) {
+        var available = activeProviders();
+        if (available.length == 0 || stack == null || ItemComponents.isAir(stack.getType())) {
             return null;
         }
-        ensureBuiltInsRegistered();
-        for (int i = 0, len = PROVIDERS.size(); i < len; i++) {
-            CustomItemProvider provider = PROVIDERS.get(i);
-            if (!provider.isAvailable()) {
+        if (Bukkit.getServer() != null && !ItemComponents.hasComponentOverrides(stack)) {
+            return null;
+        }
+        for (CustomItemProvider provider : available) {
+            if (namespaces != null && !namespaces.contains(provider.namespace().toLowerCase(Locale.ROOT))) {
                 continue;
             }
             try {
                 String id = provider.identifyItem(stack);
                 if (id != null && !id.isBlank()) {
-                    return provider.namespace() + ":" + id;
+                    return provider.namespace().trim().toLowerCase(Locale.ROOT) + ":" + id.trim().toLowerCase(Locale.ROOT);
                 }
             } catch (Throwable ignored) {
             }
@@ -140,11 +179,21 @@ public final class CustomItemRegistry {
         return null;
     }
 
+    static java.util.Set<String> namespaces(Collection<String> normalizedIds) {
+        var namespaces = new java.util.HashSet<String>();
+        for (String id : normalizedIds) {
+            int separator = id.indexOf(':');
+            if (separator > 0) {
+                namespaces.add(id.substring(0, separator));
+            }
+        }
+        return java.util.Set.copyOf(namespaces);
+    }
+
     public static boolean matches(@Nullable ItemStack stack, @Nullable String spec) {
-        if (stack == null || stack.getType().isAir() || !stack.hasItemMeta() || spec == null || spec.isBlank()) {
+        if (stack == null || ItemComponents.isAir(stack.getType()) || spec == null || spec.isBlank()) {
             return false;
         }
-        ensureBuiltInsRegistered();
         String trimmed = spec.trim();
         int idx = trimmed.indexOf(':');
         if (idx <= 0 || idx >= trimmed.length() - 1) {
@@ -162,23 +211,6 @@ public final class CustomItemRegistry {
         } catch (Throwable ignored) {
             return false;
         }
-    }
-
-    private static boolean hasPdcNamespace(ItemStack stack, String expectedNamespace) {
-        ItemMeta meta = stack.getItemMeta();
-        if (meta == null) {
-            return false;
-        }
-        PersistentDataContainer pdc = meta.getPersistentDataContainer();
-        if (pdc.isEmpty()) {
-            return false;
-        }
-        for (var key : pdc.getKeys()) {
-            if (expectedNamespace.equals(key.getNamespace())) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static boolean isPluginEnabled(String name) {
@@ -349,8 +381,19 @@ public final class CustomItemRegistry {
         }
     }
 
+    private static @Nullable org.bukkit.NamespacedKey identityKey(Class<?> type) {
+        try {
+            var field = type.getDeclaredField("ITEM_ID");
+            if (field.trySetAccessible() && field.get(null) instanceof org.bukkit.NamespacedKey key) {
+                return key;
+            }
+        } catch (ReflectiveOperationException | RuntimeException ignored) {
+        }
+        return null;
+    }
+
     private static final class NexoProvider implements CustomItemProvider {
-        private record Handles(MethodHandle itemFromId, MethodHandle builderBuild, MethodHandle idFromItem) {
+        private record Handles(MethodHandle itemFromId, MethodHandle builderBuild, MethodHandle idFromItem, @Nullable org.bukkit.NamespacedKey identityKey) {
         }
 
         private static volatile @Nullable Handles handles;
@@ -374,7 +417,7 @@ public final class CustomItemRegistry {
                 Handles created = new Handles(
                         lookup.unreflect(itemFromIdM),
                         lookup.unreflect(buildM),
-                        lookup.unreflect(idFromItemM)
+                        lookup.unreflect(idFromItemM), identityKey(itemsCls)
                 );
                 handles = created;
                 return created;
@@ -403,11 +446,12 @@ public final class CustomItemRegistry {
 
         @Override
         public @Nullable String identifyItem(ItemStack stack) {
-            if (!hasPdcNamespace(stack, "nexo")) {
+            Handles h = resolve();
+            if (h == null || (h.identityKey() == null
+                    ? !ItemComponents.hasPdcNamespace(stack, "nexo")
+                    : !ItemComponents.hasPdcKey(stack, h.identityKey()))) {
                 return null;
             }
-            Handles h = resolve();
-            if (h == null) return null;
             try {
                 Object id = h.idFromItem.invoke(stack);
                 return id != null ? id.toString() : null;
@@ -418,7 +462,7 @@ public final class CustomItemRegistry {
     }
 
     private static final class OraxenProvider implements CustomItemProvider {
-        private record Handles(MethodHandle getItemById, MethodHandle builderBuild, MethodHandle getIdByItem) {
+        private record Handles(MethodHandle getItemById, MethodHandle builderBuild, MethodHandle getIdByItem, @Nullable org.bukkit.NamespacedKey identityKey) {
         }
 
         private static volatile @Nullable Handles handles;
@@ -442,7 +486,7 @@ public final class CustomItemRegistry {
                 Handles created = new Handles(
                         lookup.unreflect(getByIdM),
                         lookup.unreflect(buildM),
-                        lookup.unreflect(getIdByItemM)
+                        lookup.unreflect(getIdByItemM), identityKey(itemsCls)
                 );
                 handles = created;
                 return created;
@@ -471,11 +515,12 @@ public final class CustomItemRegistry {
 
         @Override
         public @Nullable String identifyItem(ItemStack stack) {
-            if (!hasPdcNamespace(stack, "oraxen")) {
+            Handles h = resolve();
+            if (h == null || (h.identityKey() == null
+                    ? !ItemComponents.hasPdcNamespace(stack, "oraxen")
+                    : !ItemComponents.hasPdcKey(stack, h.identityKey()))) {
                 return null;
             }
-            Handles h = resolve();
-            if (h == null) return null;
             try {
                 Object id = h.getIdByItem.invoke(stack);
                 return id != null ? id.toString() : null;

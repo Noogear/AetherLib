@@ -47,6 +47,14 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
         return Math.max(1, Math.min(maxManual, configured));
     }
 
+    public void setFrameFlusher(FrameFlusher flusher) {
+        for (ShardedEventLoop shard : shards) shard.setFrameFlusher(flusher);
+    }
+
+    public ShardedEventLoop spatialShard(UUID playerId) {
+        return shards[Math.floorMod(playerId.hashCode(), shards.length)];
+    }
+
     public void startAll() {
         for (ShardedEventLoop shard : shards) {
             shard.start();

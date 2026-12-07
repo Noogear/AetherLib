@@ -9,7 +9,7 @@ import com.aether.config.paper.MessageBundle;
 import com.aether.config.paper.PaperDiagnostics;
 import com.aether.extension.OperationResult;
 import com.aether.prompt.DialogAdapter;
-import com.aether.prompt.PromptHub;
+import com.aether.prompt.AetherDialogs;
 import com.aether.text.TagArgs;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
@@ -126,15 +126,16 @@ public final class AetherCommandBridge {
     }
 
     /**
-     * Bridges {@code aether-prompt}'s Paper 1.21.8+ native {@link DialogAdapter} into
-     * {@code @Confirm(preferDialog = true)}.
+     * Bridges {@code aether-prompt}'s Paper 26.3 native {@link DialogAdapter} into
+     * {@code @Confirm}.
      */
     public static ConfirmUiProvider dialogConfirm(@Nullable DialogAdapter adapter) {
         return (plugin, player, title, body, yesLabel, noLabel, timeoutSeconds, onConfirm) -> {
             DialogAdapter.DialogOptions opts = DialogAdapter.DialogOptions.DEFAULT
                     .withLifetime(Duration.ofSeconds(Math.max(5, timeoutSeconds)));
-            return PromptHub.showDialogConfirmIfAvailable(
-                    plugin, adapter, player, title, body, yesLabel, noLabel, opts, onConfirm);
+            (adapter != null ? adapter : AetherDialogs.nativeDialogs()).showConfirm(
+                    plugin, player, title, body, yesLabel, noLabel, opts, onConfirm);
+            return true;
         };
     }
 

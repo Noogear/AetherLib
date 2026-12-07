@@ -170,4 +170,45 @@ class AetherDatabaseTest {
             assertEquals(2500, busy);
         }
     }
+
+    @Test
+    void sqliteIndexesAreIdempotentAndUnique() throws Exception {
+        try (var connection = java.sql.DriverManager.getConnection("jdbc:sqlite::memory:");
+             var statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE entries (id INTEGER, name TEXT)");
+            assertTrue(SchemaMigrator.ensureIndex(connection, SqlDialect.SQLITE, "entries", "entries_name", true, "name"));
+            assertTrue(SchemaMigrator.indexExists(connection, "ENTRIES", "ENTRIES_NAME"));
+            assertFalse(SchemaMigrator.ensureIndex(connection, SqlDialect.SQLITE, "entries", "entries_name", true, "name"));
+            statement.execute("INSERT INTO entries VALUES (1, 'same')");
+            assertThrows(java.sql.SQLException.class, () -> statement.execute("INSERT INTO entries VALUES (2, 'same')"));
+        }
+    }
+
+    @Test
+    void concurrentDirtyMasksSurviveBoundedDrain() throws Exception {
+        DirtyMaskBatcher<Integer> batcher = new DirtyMaskBatcher<>();
+        Map<Integer, Integer> seen = new java.util.HashMap<>();
+        try (var workers = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var first = workers.submit(() -> {
+                for (int i = 0; i < 200; i++) batcher.markDirty(i, 1);
+            });
+            var second = workers.submit(() -> {
+                for (int i = 0; i < 200; i++) batcher.markDirty(i, 2);
+            });
+            while (!first.isDone() || !second.isDone()) {
+                var batch = batcher.drain(11);
+                assertTrue(batch.size() <= 11);
+                batch.forEach((id, mask) -> seen.merge(id, mask, (a, b) -> a | b));
+            }
+            first.get();
+            second.get();
+            while (batcher.isDirty()) {
+                var batch = batcher.drain(11);
+                assertTrue(batch.size() <= 11);
+                batch.forEach((id, mask) -> seen.merge(id, mask, (a, b) -> a | b));
+            }
+        }
+        assertEquals(200, seen.size());
+        assertTrue(seen.values().stream().allMatch(mask -> mask == 3));
+    }
 }

@@ -6,6 +6,7 @@ import java.math.RoundingMode;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -19,11 +20,13 @@ public final class NumberFormatter {
     private final BigDecimal stepDecimal;
     private final DecimalFormatSymbols symbols;
     private final String groupedPattern;
+    private final boolean useAsciiGrouping;
 
     public NumberFormatter(NumberFormatConfig config) {
         this.config = Objects.requireNonNull(config, "config");
         this.stepDecimal = BigDecimal.valueOf(config.compactStep());
         this.symbols = DecimalFormatSymbols.getInstance(config.locale());
+        this.useAsciiGrouping = Locale.ROOT.equals(config.locale()) || Locale.US.equals(config.locale());
         this.groupedPattern = config.precision() <= 0
                 ? "#,##0"
                 : "#,##0." + "#".repeat(config.precision());
@@ -100,9 +103,29 @@ public final class NumberFormatter {
         if (value == null) {
             return "0";
         }
+        if (useAsciiGrouping) {
+            return formatAsciiGrouped(value);
+        }
         DecimalFormat df = new DecimalFormat(groupedPattern, symbols);
         df.setRoundingMode(config.roundingMode());
         return df.format(value);
+    }
+
+    private String formatAsciiGrouped(BigDecimal value) {
+        BigDecimal rounded = value.setScale(config.precision(), config.roundingMode());
+        String digits = rounded.stripTrailingZeros().toPlainString();
+        if (rounded.signum() == 0 && value.signum() < 0) return "-0";
+        int firstDigit = rounded.signum() < 0 ? 1 : 0;
+        int decimalPoint = digits.indexOf('.');
+        int integerEnd = decimalPoint < 0 ? digits.length() : decimalPoint;
+        int groups = (integerEnd - firstDigit - 1) / 3;
+        if (groups == 0) return digits;
+        var output = new StringBuilder(digits.length() + groups);
+        for (int i = 0; i < integerEnd; i++) {
+            if (i > firstDigit && (integerEnd - i) % 3 == 0) output.append(',');
+            output.append(digits.charAt(i));
+        }
+        return output.append(digits, integerEnd, digits.length()).toString();
     }
 
     public String formatCurrency(double value) {

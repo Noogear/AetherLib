@@ -1,12 +1,13 @@
 package com.aether.item;
 
+import com.aether.runtime.PaperMaterials;
 import com.aether.text.AetherText;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.text.placeholder.ExternalPlaceholderBackend;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
-import io.papermc.paper.registry.RegistryAccess;
-import io.papermc.paper.registry.RegistryKey;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
@@ -19,23 +20,26 @@ import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.DyeColor;
 import org.bukkit.Material;
+import org.bukkit.Tag;
+import org.bukkit.inventory.meta.MapMeta;
+import io.papermc.paper.registry.TypedKey;
 import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.block.banner.Pattern;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemRarity;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ArmorMeta;
-import org.bukkit.inventory.meta.BannerMeta;
-import org.bukkit.inventory.meta.Damageable;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.inventory.meta.LeatherArmorMeta;
-import org.bukkit.inventory.meta.MapMeta;
-import org.bukkit.inventory.meta.PotionMeta;
-import org.bukkit.inventory.meta.SkullMeta;
-import org.bukkit.inventory.meta.components.CustomModelDataComponent;
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.BannerPatternLayers;
+import io.papermc.paper.datacomponent.item.CustomModelData;
+import io.papermc.paper.datacomponent.item.DyedItemColor;
+import io.papermc.paper.datacomponent.item.ItemArmorTrim;
+import io.papermc.paper.datacomponent.item.ItemEnchantments;
+import io.papermc.paper.datacomponent.item.PotionContents;
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
+import io.papermc.paper.registry.keys.tags.ItemTypeTagKeys;
 import org.bukkit.inventory.meta.trim.ArmorTrim;
 import org.bukkit.potion.PotionType;
 import org.jetbrains.annotations.Nullable;
@@ -50,19 +54,23 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
 
 /**
- * Sparrow-free Adventure-friendly {@link ItemStack} builder utilities for YAML-driven Paper 1.21.4+
- * items and GUIs, with parsed {@link Sound} caching and placeholder normalization.
+ * Sparrow-free Adventure-friendly {@link ItemStack} builder utilities for YAML-driven Paper 26.3+
+ * items and GUIs, with bounded Caffeine {@link Sound} caching and placeholder normalization.
  */
 public final class GuiItems {
 
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
-    private static final ConcurrentHashMap<String, Sound> SOUND_CACHE = new ConcurrentHashMap<>();
+    private static final Cache<String, Sound> SOUND_CACHE = Caffeine.newBuilder().maximumSize(512).build();
 
     private GuiItems() {
     }
 
-    public static void setExternalPlaceholderBackend(@Nullable ExternalPlaceholderBackend backend) {
-        AetherText.setExternalPlaceholderBackend(backend);
+    public static void setExternalPlaceholderBackend(@Nullable org.bukkit.plugin.Plugin owner,
+                                                     @Nullable ExternalPlaceholderBackend backend) {
+        if (owner == null || !com.aether.runtime.hub.AetherServiceHub.isModularPlugin(owner)
+                || com.aether.runtime.hub.AetherServiceHub.hostFor(owner) == owner) {
+            AetherText.setExternalPlaceholderBackend(backend);
+        }
     }
 
     public static @Nullable ExternalPlaceholderBackend externalPlaceholderBackend() {
@@ -181,12 +189,9 @@ public final class GuiItems {
         if (stack == null || stack.isEmpty()) {
             return Component.empty();
         }
-        ItemMeta meta = stack.getItemMeta();
-        if (meta != null && meta.hasDisplayName()) {
-            Component custom = meta.displayName();
-            if (custom != null) {
-                return custom;
-            }
+        if (Bukkit.getServer() != null) {
+            Component custom = stack.getData(DataComponentTypes.CUSTOM_NAME);
+            return custom != null ? custom : stack.effectiveName();
         }
         return Component.translatable(stack.translationKey());
     }
@@ -214,29 +219,29 @@ public final class GuiItems {
             TagResolver... resolvers
     ) {
         ItemStack copy = base.clone();
-        copy.editMeta(meta -> {
-            if (nameTemplate != null) {
-                meta.displayName(mm(nameTemplate, resolvers));
-            }
-            if (loreTemplates != null && !loreTemplates.isEmpty()) {
-                List<Component> rendered = new ArrayList<>();
-                if (appendLore && meta.hasLore() && meta.lore() != null) {
-                    rendered.addAll(meta.lore());
+        if (copy.getType().isAir()) {
+            return copy;
+        }
+        if (nameTemplate != null) {
+            ItemComponents.setCustomName(copy, mm(nameTemplate, resolvers));
+        }
+        if (loreTemplates != null && !loreTemplates.isEmpty()) {
+            List<Component> rendered = new ArrayList<>(loreTemplates.size());
+            for (String line : loreTemplates) {
+                if (line != null) {
+                    rendered.add(mm(line, resolvers));
                 }
-                for (String line : loreTemplates) {
-                    if (line != null) {
-                        rendered.add(mm(line, resolvers));
-                    }
-                }
-                meta.lore(rendered);
             }
-            if (glow) {
-                meta.setEnchantmentGlintOverride(true);
+            if (appendLore) {
+                ItemComponents.appendLore(copy, rendered);
+            } else {
+                ItemComponents.setLore(copy, rendered);
             }
-            if (hideTooltip) {
-                meta.setHideTooltip(true);
-            }
-        });
+        }
+        if (glow) {
+            ItemComponents.setGlintOverride(copy, true);
+        }
+        ItemComponents.applyTooltip(copy, hideTooltip, List.of());
         return copy;
     }
 
@@ -280,16 +285,66 @@ public final class GuiItems {
         if (text.contains("<lang:") || text.contains("<LANG:")) {
             return true;
         }
-        return CompiledPlaceholderTemplate.hasPotentialToken(text);
+        if (CompiledPlaceholderTemplate.hasPotentialToken(text)) {
+            return true;
+        }
+        return containsUnresolvedMiniMessageTag(text);
+    }
+
+    private static boolean containsUnresolvedMiniMessageTag(String text) {
+        int len = text.length();
+        int idx = text.indexOf('<');
+        if (idx < 0) {
+            return false;
+        }
+        TagResolver knownTags = AetherText.miniMessage().tags();
+        while (idx >= 0 && idx + 2 < len) {
+            int slashes = 0;
+            for (int b = idx - 1; b >= 0 && text.charAt(b) == '\\'; b--) {
+                slashes++;
+            }
+            if ((slashes & 1) == 1) {
+                idx = text.indexOf('<', idx + 1);
+                continue;
+            }
+            int start = idx + 1;
+            char first = text.charAt(start);
+            if (first == '/' || first == '#') {
+                idx = text.indexOf('<', start);
+                continue;
+            }
+            if (first == '!') {
+                start++;
+            }
+            int end = start;
+            while (end < len) {
+                char c = text.charAt(end);
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+                    end++;
+                } else {
+                    break;
+                }
+            }
+            if (end > start && end < len) {
+                char delim = text.charAt(end);
+                if (delim == '>' || delim == ':') {
+                    String tagName = text.substring(start, end).toLowerCase(Locale.ROOT);
+                    if (!knownTags.has(tagName)) {
+                        return true;
+                    }
+                }
+            }
+            idx = text.indexOf('<', Math.max(start, end));
+        }
+        return false;
     }
 
     public static ItemStack filler(Material material) {
-        ItemStack stack = new ItemStack(material);
-        ItemMeta meta = stack.getItemMeta();
-        if (meta != null) {
-            meta.displayName(Component.text(" "));
-            meta.setHideTooltip(true);
-            stack.setItemMeta(meta);
+        ItemStack stack = ItemComponents.createStack(material, 1);
+        if (!material.isAir()) {
+            ItemComponents.setCustomName(stack, Component.text(" "));
+            ItemComponents.applyTooltip(stack, true, List.of());
         }
         return stack;
     }
@@ -319,14 +374,14 @@ public final class GuiItems {
         }
         if (spec.startsWith("head:") || spec.startsWith("base64:") || spec.startsWith("player:")) {
             GuiItemSpec itemSpec = new GuiItemSpec(
-                    "PLAYER_HEAD", 1, null, List.of(), glowing, false, null, null, spec, null, List.of(), null,
+                    "PLAYER_HEAD", 1, null, List.of(), glowing, false, null, spec, null, List.of(), null,
                     Map.of(), null, null, null, null, null, false, null, null, null,
                     List.of(), List.of(), List.of(), List.of(), List.of()
             );
             return fromSpec(itemSpec, Material.PLAYER_HEAD, name, lore, glowing, null);
         }
         GuiItemSpec itemSpec = new GuiItemSpec(
-                spec, 1, null, List.of(), glowing, false, null, null, null, null, List.of(), null,
+                spec, 1, null, List.of(), glowing, false, null, null, null, List.of(), null,
                 Map.of(), null, null, null, null, null, false, null, null, null,
                 List.of(), List.of(), List.of(), List.of(), List.of()
         );
@@ -351,7 +406,7 @@ public final class GuiItems {
             GuiItemSpec effective = spec == null
                     ? new GuiItemSpec(
                             isHead ? "PLAYER_HEAD" : trimmed, 1, null, List.of(), fallbackGlow, false,
-                            null, null, isHead ? trimmed : null, null, List.of(), null,
+                            null, isHead ? trimmed : null, null, List.of(), null,
                             Map.of(), null, null, null, null, null, false, null, null, null,
                             List.of(), List.of(), List.of(), List.of(), List.of())
                     : spec.withFallbackIcon(isHead ? "PLAYER_HEAD" : trimmed, isHead ? trimmed : null, fallbackGlow);
@@ -380,166 +435,182 @@ public final class GuiItems {
             stack.setAmount(amount);
         } else {
             Material mat = resolveMaterial(rawMat, fallbackMaterial, resolvers);
-            stack = new ItemStack(mat, amount);
+            stack = ItemComponents.createStack(mat, amount);
         }
-        ItemMeta meta = stack.getItemMeta();
-        if (meta == null) {
+        if (stack.getType().isAir()) {
             return stack;
         }
 
         if (spec != null && spec.name() != null) {
-            meta.displayName(mmWithPlaceholders(skullOwner, viewer, spec.name(), resolvers));
+            ItemComponents.setCustomName(stack, mmWithPlaceholders(skullOwner, viewer, spec.name(), resolvers));
         } else if (fallbackName != null) {
-            meta.displayName(fallbackName);
+            ItemComponents.setCustomName(stack, fallbackName);
         }
-
         if (spec != null && !spec.lore().isEmpty()) {
             List<Component> lore = new ArrayList<>(spec.lore().size());
             for (String line : spec.lore()) {
                 lore.add(mmWithPlaceholders(skullOwner, viewer, line, resolvers));
             }
-            meta.lore(lore);
+            ItemComponents.setLore(stack, lore);
         } else if (fallbackLore != null && !fallbackLore.isEmpty()) {
-            meta.lore(fallbackLore);
+            ItemComponents.setLore(stack, fallbackLore);
         }
 
         if (spec != null && spec.glintOverride() != null) {
-            meta.setEnchantmentGlintOverride(spec.glintOverride());
-        } else {
-            boolean glow = (spec != null && spec.glow()) || fallbackGlow;
-            if (glow) {
-                meta.setEnchantmentGlintOverride(true);
-            }
-        }
-        if (spec != null && spec.hideTooltip()) {
-            meta.setHideTooltip(true);
-        }
-        if (spec != null && spec.itemModel() != null && !spec.itemModel().isBlank()) {
-            NamespacedKey key = NamespacedKey.fromString(spec.itemModel().trim().toLowerCase(Locale.ROOT));
-            if (key != null) {
-                meta.setItemModel(key);
-            }
+            ItemComponents.setGlintOverride(stack, spec.glintOverride());
+        } else if (fallbackGlow || spec != null && spec.glow()) {
+            ItemComponents.setGlintOverride(stack, true);
         }
         if (spec != null) {
-            applyModernComponents(meta, spec);
-        }
-        if (spec != null && spec.color() != null && !spec.color().isBlank()) {
-            Color parsed = parseHexColor(spec.color());
-            if (parsed != null) {
-                if (meta instanceof LeatherArmorMeta leather) {
-                    leather.setColor(parsed);
-                } else if (meta instanceof PotionMeta potion) {
-                    potion.setColor(parsed);
-                } else if (meta instanceof MapMeta mapMeta) {
-                    mapMeta.setColor(parsed);
+            var model = parseKey(spec.itemModel());
+            if (model != null) {
+                ItemComponents.setItemModel(stack, model);
+            }
+            applyModernComponents(stack, spec);
+            if (spec.color() != null) {
+                var color = parseHexColor(spec.color());
+                if (color != null) {
+                    applyColor(stack, color);
                 }
             }
+            applyEnchantments(stack, spec.enchantments());
+            applyArmorTrim(stack, spec.trimMaterial(), spec.trimPattern());
+            ItemComponents.applyTooltip(stack, spec.hideTooltip(), normalizedFlags(spec.itemFlags()));
         }
-        if (meta instanceof SkullMeta skull) {
-            applySkull(skull, spec != null ? spec.head() : null, skullOwner, resolvers);
-        }
-        if (spec != null && !spec.enchantments().isEmpty() && Bukkit.getServer() != null) {
-            applyEnchantments(meta, spec.enchantments());
-        }
-        if (spec != null && spec.trimMaterial() != null && spec.trimPattern() != null
-                && meta instanceof ArmorMeta armorMeta && Bukkit.getServer() != null) {
-            applyArmorTrim(armorMeta, spec.trimMaterial(), spec.trimPattern());
-        }
-        if (spec != null && !spec.itemFlags().isEmpty()) {
-            for (String flagName : spec.itemFlags()) {
-                try {
-                    meta.addItemFlags(ItemFlag.valueOf(flagName.trim().toUpperCase(Locale.ROOT)));
-                } catch (IllegalArgumentException ignored) {
-                }
-            }
-        }
-
-        stack.setItemMeta(meta);
+        applySkull(stack, spec != null ? spec.head() : null, skullOwner, resolvers);
         return stack;
     }
 
-    static void applyModernComponents(ItemMeta meta, GuiItemSpec spec) {
-        if (spec.hasFullCustomModelData()) {
-            CustomModelDataComponent cmd = meta.getCustomModelDataComponent();
-            if (!spec.customModelFloats().isEmpty()) {
-                cmd.setFloats(spec.customModelFloats());
-            } else if (spec.customModelData() != null) {
-                cmd.setFloats(List.of(spec.customModelData().floatValue()));
-            }
-            if (!spec.customModelFlags().isEmpty()) {
-                cmd.setFlags(spec.customModelFlags());
-            }
-            if (!spec.customModelStrings().isEmpty()) {
-                cmd.setStrings(spec.customModelStrings());
-            }
-            if (!spec.customModelColors().isEmpty()) {
-                List<Color> colors = new ArrayList<>(spec.customModelColors().size());
-                for (String rawCol : spec.customModelColors()) {
-                    Color parsed = rawCol != null ? parseHexColor(rawCol) : null;
-                    if (parsed != null) colors.add(parsed);
-                }
-                if (!colors.isEmpty()) {
-                    cmd.setColors(colors);
-                }
-            }
-            meta.setCustomModelDataComponent(cmd);
-        } else if (spec.customModelData() != null) {
-            CustomModelDataComponent cmd = meta.getCustomModelDataComponent();
-            cmd.setFloats(List.of(spec.customModelData().floatValue()));
-            meta.setCustomModelDataComponent(cmd);
+    static List<String> normalizedFlags(List<String> flags) {
+        return flags.isEmpty() ? List.of()
+                : flags.stream().map(name -> name.trim().toUpperCase(Locale.ROOT)).toList();
+    }
+
+    private static @Nullable NamespacedKey parseKey(@Nullable String key) {
+        return key == null || key.isBlank() ? null : NamespacedKey.fromString(key.trim().toLowerCase(Locale.ROOT));
+    }
+
+    static void applyModernComponents(ItemStack stack, GuiItemSpec spec) {
+        if (Bukkit.getServer() == null) {
+            return;
         }
-        if (spec.tooltipStyle() != null && !spec.tooltipStyle().isBlank()) {
-            NamespacedKey styleKey = NamespacedKey.fromString(spec.tooltipStyle().trim().toLowerCase(Locale.ROOT));
-            if (styleKey != null) {
-                meta.setTooltipStyle(styleKey);
+        if (spec.hasFullCustomModelData()) {
+            var old = stack.getData(DataComponentTypes.CUSTOM_MODEL_DATA);
+            var model = CustomModelData.customModelData();
+            if (!spec.customModelFloats().isEmpty()) {
+                model.addFloats(spec.customModelFloats());
+            } else if (old != null) {
+                model.addFloats(old.floats());
             }
+            model.addFlags(!spec.customModelFlags().isEmpty() ? spec.customModelFlags()
+                    : old != null ? old.flags() : List.of());
+            model.addStrings(!spec.customModelStrings().isEmpty() ? spec.customModelStrings()
+                    : old != null ? old.strings() : List.of());
+            var colors = new ArrayList<Color>(spec.customModelColors().size());
+            for (String raw : spec.customModelColors()) {
+                Color color = raw != null ? parseHexColor(raw) : null;
+                if (color != null) {
+                    colors.add(color);
+                }
+            }
+            model.addColors(!colors.isEmpty() ? colors : old != null ? old.colors() : List.of());
+            stack.setData(DataComponentTypes.CUSTOM_MODEL_DATA, model);
+        }
+
+        var tooltip = parseKey(spec.tooltipStyle());
+        if (tooltip != null) {
+            stack.setData(DataComponentTypes.TOOLTIP_STYLE, tooltip);
         }
         if (spec.rarity() != null && !spec.rarity().isBlank()) {
             try {
-                meta.setRarity(ItemRarity.valueOf(spec.rarity().trim().toUpperCase(Locale.ROOT)));
+                stack.setData(DataComponentTypes.RARITY, ItemRarity.valueOf(spec.rarity().trim().toUpperCase(Locale.ROOT)));
             } catch (IllegalArgumentException ignored) {
             }
         }
         if (spec.unbreakable()) {
-            meta.setUnbreakable(true);
+            ItemComponents.setUnbreakable(stack);
         }
         if (spec.maxStackSize() != null) {
-            meta.setMaxStackSize(spec.maxStackSize());
+            stack.setData(DataComponentTypes.MAX_STACK_SIZE, spec.maxStackSize());
         } else if (spec.amount() > 64) {
-            meta.setMaxStackSize(Math.min(99, spec.amount()));
+            stack.setData(DataComponentTypes.MAX_STACK_SIZE, Math.min(99, spec.amount()));
         }
-        if (spec.damage() != null && spec.damage() > 0 && meta instanceof Damageable damageable) {
-            damageable.setDamage(spec.damage());
+        if (spec.damage() != null && spec.damage() > 0 && stack.hasData(DataComponentTypes.MAX_DAMAGE)) {
+            stack.setData(DataComponentTypes.DAMAGE, spec.damage());
         }
-        if (spec.potionType() != null && !spec.potionType().isBlank() && meta instanceof PotionMeta potionMeta) {
+        if (spec.potionType() != null && !spec.potionType().isBlank() && isPotion(stack.getType())) {
             try {
-                potionMeta.setBasePotionType(PotionType.valueOf(spec.potionType().trim().toUpperCase(Locale.ROOT).replace('-', '_')));
+                writePotion(stack, PotionType.valueOf(spec.potionType().trim().toUpperCase(Locale.ROOT).replace('-', '_')), null);
             } catch (IllegalArgumentException ignored) {
             }
         }
-        if (!spec.bannerPatterns().isEmpty() && meta instanceof BannerMeta bannerMeta && Bukkit.getServer() != null) {
-            var patternReg = RegistryAccess.registryAccess().getRegistry(RegistryKey.BANNER_PATTERN);
-            if (patternReg != null) {
-                for (String rawPattern : spec.bannerPatterns()) {
-                    if (rawPattern == null || rawPattern.isBlank()) {
-                        continue;
-                    }
-                    String[] parts = rawPattern.trim().split(":", 2);
-                    if (parts.length != 2) {
-                        continue;
-                    }
+        if (!spec.bannerPatterns().isEmpty() && Tag.ITEMS_BANNERS.isTagged(stack.getType())) {
+            var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.BANNER_PATTERN);
+            var old = stack.getData(DataComponentTypes.BANNER_PATTERNS);
+            var patterns = new ArrayList<Pattern>(old == null ? List.of() : old.patterns());
+            for (String raw : spec.bannerPatterns()) {
+                if (raw == null) {
+                    continue;
+                }
+                String[] parts = raw.trim().split(":", 2);
+                if (parts.length == 2) {
                     try {
                         DyeColor dye = DyeColor.valueOf(parts[0].trim().toUpperCase(Locale.ROOT).replace('-', '_'));
-                        NamespacedKey patKey = NamespacedKey.fromString(parts[1].trim().toLowerCase(Locale.ROOT));
-                        var patType = patKey != null ? patternReg.get(patKey) : null;
-                        if (patType != null) {
-                            bannerMeta.addPattern(new Pattern(dye, patType));
+                        var key = parseKey(parts[1]);
+                        var type = key != null ? registry.get(key) : null;
+                        if (type != null) {
+                            patterns.add(new Pattern(dye, type));
                         }
                     } catch (IllegalArgumentException ignored) {
                     }
                 }
             }
+            stack.setData(DataComponentTypes.BANNER_PATTERNS, BannerPatternLayers.bannerPatternLayers(patterns));
         }
+    }
+
+    private static boolean isPotion(Material material) {
+        return material == Material.POTION || material == Material.SPLASH_POTION
+                || material == Material.LINGERING_POTION || material == Material.TIPPED_ARROW;
+    }
+
+    static void applyColor(ItemStack stack, Color color) {
+        if (Bukkit.getServer() == null) {
+            return;
+        }
+        Material type = stack.getType();
+        if (RegistryAccess.registryAccess().getRegistry(RegistryKey.ITEM)
+                .getTag(ItemTypeTagKeys.CAULDRON_CAN_REMOVE_DYE).contains(TypedKey.create(RegistryKey.ITEM, type.getKey()))) {
+            stack.setData(DataComponentTypes.DYED_COLOR, DyedItemColor.dyedItemColor().color(color));
+        } else if (isPotion(type)) {
+            writePotion(stack, null, color);
+        } else if (type == Material.FILLED_MAP) {
+            stack.editMeta(MapMeta.class, meta -> meta.setColor(color));
+        }
+    }
+
+    private static void writePotion(ItemStack stack, @Nullable PotionType type, @Nullable Color color) {
+        var previous = stack.getData(DataComponentTypes.POTION_CONTENTS);
+        var potion = PotionContents.potionContents();
+        if (previous != null) {
+            potion.addCustomEffects(previous.customEffects());
+            if (previous.customName() != null) {
+                potion.customName(previous.customName());
+            }
+            if (type == null) {
+                type = previous.potion();
+            }
+            if (color == null) {
+                color = previous.customColor();
+            }
+        }
+        if (type != null) {
+            potion.potion(type);
+        }
+        if (color != null) {
+            potion.customColor(color);
+        }
+        stack.setData(DataComponentTypes.POTION_CONTENTS, potion);
     }
 
     public static @Nullable ItemStack resolveCustomItem(@Nullable String name, TagResolver... resolvers) {
@@ -559,7 +630,7 @@ public final class GuiItems {
         return CustomItemRegistry.build(candidate);
     }
 
-    static void applyEnchantments(ItemMeta meta, Map<String, Integer> enchantments) {
+    static void applyEnchantments(ItemStack stack, Map<String, Integer> enchantments) {
         if (enchantments == null || enchantments.isEmpty() || Bukkit.getServer() == null) {
             return;
         }
@@ -567,17 +638,26 @@ public final class GuiItems {
         if (registry == null) {
             return;
         }
+        var previous = stack.getData(DataComponentTypes.ENCHANTMENTS);
+        var levels = new java.util.HashMap<Enchantment, Integer>();
+        if (previous != null) {
+            levels.putAll(previous.enchantments());
+        }
         for (Map.Entry<String, Integer> entry : enchantments.entrySet()) {
             NamespacedKey ns = NamespacedKey.fromString(entry.getKey().trim().toLowerCase(Locale.ROOT));
             Enchantment ench = ns != null ? registry.get(ns) : null;
             if (ench != null) {
-                meta.addEnchant(ench, entry.getValue(), true);
+                levels.put(ench, entry.getValue());
             }
+        }
+        if (!levels.isEmpty()) {
+            stack.setData(DataComponentTypes.ENCHANTMENTS, ItemEnchantments.itemEnchantments().addAll(levels));
         }
     }
 
-    static void applyArmorTrim(ArmorMeta armorMeta, @Nullable String trimMaterial, @Nullable String trimPattern) {
-        if (trimMaterial == null || trimPattern == null || Bukkit.getServer() == null) {
+    static void applyArmorTrim(ItemStack stack, @Nullable String trimMaterial, @Nullable String trimPattern) {
+        if (trimMaterial == null || trimPattern == null || Bukkit.getServer() == null
+                || !Tag.ITEMS_TRIMMABLE_ARMOR.isTagged(stack.getType())) {
             return;
         }
         NamespacedKey matKey = NamespacedKey.fromString(trimMaterial.trim().toLowerCase(Locale.ROOT));
@@ -587,7 +667,7 @@ public final class GuiItems {
         var trimMat = (matKey != null && matReg != null) ? matReg.get(matKey) : null;
         var trimPat = (patKey != null && patReg != null) ? patReg.get(patKey) : null;
         if (trimMat != null && trimPat != null) {
-            armorMeta.setTrim(new ArmorTrim(trimMat, trimPat));
+            stack.setData(DataComponentTypes.TRIM, ItemArmorTrim.itemArmorTrim(new ArmorTrim(trimMat, trimPat)));
         }
     }
 
@@ -602,7 +682,7 @@ public final class GuiItems {
         if (player == null || soundKey == null || soundKey.isBlank()) {
             return;
         }
-        Sound sound = SOUND_CACHE.computeIfAbsent(soundKey.trim(), GuiItems::parseSound);
+        Sound sound = SOUND_CACHE.get(soundKey.trim(), GuiItems::parseSound);
         if (sound != null) {
             player.playSound(sound);
         }
@@ -728,11 +808,14 @@ public final class GuiItems {
         } else if (candidate.indexOf('{') >= 0 || candidate.indexOf('<') >= 0) {
             return fallback;
         }
-        Material matched = Material.matchMaterial(candidate.toUpperCase(Locale.ROOT));
+        Material matched = PaperMaterials.find(candidate.toUpperCase(Locale.ROOT));
         return matched != null ? matched : fallback;
     }
 
-    static void applySkull(SkullMeta skull, @Nullable String headSpec, @Nullable OfflinePlayer fallbackOwner, TagResolver... resolvers) {
+    static void applySkull(ItemStack stack, @Nullable String headSpec, @Nullable OfflinePlayer fallbackOwner, TagResolver... resolvers) {
+        if (stack.getType() != Material.PLAYER_HEAD) {
+            return;
+        }
         if (headSpec != null && !headSpec.isBlank()) {
             Player viewer = fallbackOwner instanceof Player p ? p : null;
             String trimmed = applyExternalPlaceholders(fallbackOwner, viewer, headSpec.trim());
@@ -752,45 +835,41 @@ public final class GuiItems {
                     trimmed = trimmed.substring("head:".length()).trim();
                 }
                 if (trimmed.startsWith("base64:")) {
-                    applyBase64Texture(skull, trimmed.substring("base64:".length()).trim());
+                    applyBase64Texture(stack, trimmed.substring("base64:".length()).trim());
                     return;
                 }
                 if (trimmed.startsWith("player:")) {
                     String playerName = trimmed.substring("player:".length()).trim();
                     if (!playerName.isEmpty() && Bukkit.getServer() != null) {
-                        skull.setPlayerProfile(Bukkit.createProfile(playerName));
+                        ItemComponents.setProfile(stack, Bukkit.createProfile(playerName));
                         return;
                     }
                 }
                 if (trimmed.length() > 32 && !trimmed.contains(" ")) {
-                    applyBase64Texture(skull, trimmed);
+                    applyBase64Texture(stack, trimmed);
                     return;
                 }
                 if (!trimmed.equalsIgnoreCase("mirror") && !trimmed.equalsIgnoreCase("owner")
                         && !trimmed.equalsIgnoreCase("viewer") && trimmed.length() <= 16
                         && Bukkit.getServer() != null) {
-                    skull.setPlayerProfile(Bukkit.createProfile(trimmed));
+                    ItemComponents.setProfile(stack, Bukkit.createProfile(trimmed));
                     return;
                 }
             }
         }
         if (fallbackOwner != null) {
-            applyOwnerProfile(skull, fallbackOwner);
+            ItemComponents.setProfile(stack, fallbackOwner.getPlayerProfile());
         }
     }
 
-    static void applyOwnerProfile(SkullMeta skull, OfflinePlayer owner) {
-        skull.setPlayerProfile(owner.getPlayerProfile());
-    }
-
-    private static void applyBase64Texture(SkullMeta skull, String base64) {
+    private static void applyBase64Texture(ItemStack stack, String base64) {
         if (base64.isEmpty() || Bukkit.getServer() == null) {
             return;
         }
         UUID id = UUID.nameUUIDFromBytes(base64.getBytes(StandardCharsets.UTF_8));
         PlayerProfile profile = Bukkit.createProfile(id, "aether_head");
         profile.setProperty(new ProfileProperty("textures", base64));
-        skull.setPlayerProfile(profile);
+        ItemComponents.setProfile(stack, profile);
     }
 
     public static @Nullable Color parseHexColor(String hex) {

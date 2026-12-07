@@ -3,6 +3,9 @@ package com.aether.gui.menu;
 import com.aether.item.GuiItems;
 import com.aether.text.placeholder.PlaceholderEvalScope;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.minimessage.Context;
+import net.kyori.adventure.text.minimessage.tag.Tag;
+import net.kyori.adventure.text.minimessage.tag.resolver.ArgumentQueue;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.momirealms.sparrow.ui.inventory.VirtualInventory;
@@ -12,10 +15,12 @@ import net.momirealms.sparrow.ui.pane.page.Tab;
 import net.momirealms.sparrow.ui.state.KeyedSignal;
 import net.momirealms.sparrow.ui.state.Signal;
 import net.momirealms.sparrow.ui.window.NormalWindow;
+import net.momirealms.sparrow.ui.window.Window;
 import net.momirealms.sparrow.ui.window.WindowCloseReason;
 import net.momirealms.sparrow.ui.window.WindowSession;
 import net.momirealms.sparrow.ui.window.click.WindowOutsideClick;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -44,12 +49,30 @@ public final class MenuSession {
 
     public static final MenuSession EMPTY = new MenuSession(null, new TagResolver[0], Map.of());
     private static final String DEFAULT_PAGE_KEY = "__default__";
+    private static final Object SPARROW_RENDER_TICK = new Object();
+    private static final Tag EMPTY_ARGUMENT = Tag.inserting(Component.empty());
+    private static final TagResolver MISSING_ARGUMENTS = new TagResolver() {
+        @Override
+        public @Nullable Tag resolve(String name, ArgumentQueue args, Context context) {
+            return has(name) ? EMPTY_ARGUMENT : null;
+        }
 
+        @Override
+        public boolean has(String name) {
+            return isArgumentKey(name);
+        }
+    };
+
+    private volatile @Nullable SlotStateController slotState;
+    private volatile @Nullable LiveRenderVars liveRenderVars;
+    private boolean dialogAnswered;
     private final @Nullable MenuSession parent;
     private final @Nullable String contextTag;
     private final TagResolver[] staticResolvers;
     private final Map<String, Object> attributes;
     private final Map<String, String> rawVars;
+    private final @Nullable String[] args;
+    private final @Nullable TagResolver argumentTags;
     private final Map<String, List<String>> multiLineLore;
     private final @Nullable BiConsumer<Player, VarSink> liveVarProvider;
     private final List<Signal<?>> signals;
@@ -57,6 +80,7 @@ public final class MenuSession {
     private final Map<String, VirtualInventory> virtualInventories;
     private final @Nullable Consumer<NormalWindow.Builder> windowCustomizer;
     private final int initialPage;
+    private final @Nullable String initialTab;
     private final WindowSession.Kind sessionKind;
     private final boolean offhandFrozen;
     private final @Nullable Consumer<WindowOutsideClick> outsideClickHandler;
@@ -70,8 +94,8 @@ public final class MenuSession {
             TagResolver[] resolvers,
             Map<String, Object> attributes
     ) {
-        this(null, contextTag, resolvers, attributes, Map.of(), Map.of(), null,
-                List.of(), List.of(), Map.of(), null, 0,
+        this(null, contextTag, resolvers, attributes, Map.of(), Map.of(), null, null, null,
+                List.of(), List.of(), Map.of(), null, 0, null,
                 WindowSession.Kind.RETAINED_STACK, true, null, null, null, null, null);
     }
 
@@ -82,12 +106,15 @@ public final class MenuSession {
             Map<String, Object> attributes,
             Map<String, String> rawVars,
             Map<String, List<String>> multiLineLore,
+            @Nullable String[] args,
+            @Nullable TagResolver argumentTags,
             @Nullable BiConsumer<Player, VarSink> liveVarProvider,
             List<Signal<?>> signals,
             List<KeyedSignal<UUID, ?>> viewerSignals,
             Map<String, VirtualInventory> virtualInventories,
             @Nullable Consumer<NormalWindow.Builder> windowCustomizer,
             int initialPage,
+            @Nullable String initialTab,
             WindowSession.Kind sessionKind,
             boolean offhandFrozen,
             @Nullable Consumer<WindowOutsideClick> outsideClickHandler,
@@ -108,6 +135,8 @@ public final class MenuSession {
         this.multiLineLore = multiLineLore != null && !multiLineLore.isEmpty()
                 ? Collections.unmodifiableMap(new LinkedHashMap<>(multiLineLore))
                 : Map.of();
+        this.args = args;
+        this.argumentTags = argumentTags;
         this.liveVarProvider = liveVarProvider;
         this.signals = signals != null && !signals.isEmpty() ? List.copyOf(signals) : List.of();
         this.viewerSignals = viewerSignals != null && !viewerSignals.isEmpty() ? List.copyOf(viewerSignals) : List.of();
@@ -116,6 +145,7 @@ public final class MenuSession {
                 : Map.of();
         this.windowCustomizer = windowCustomizer;
         this.initialPage = Math.max(0, initialPage);
+        this.initialTab = (initialTab != null && !initialTab.isBlank()) ? initialTab.trim().toLowerCase(Locale.ROOT) : null;
         this.sessionKind = sessionKind != null ? sessionKind : WindowSession.Kind.RETAINED_STACK;
         this.offhandFrozen = offhandFrozen;
         this.outsideClickHandler = outsideClickHandler;
@@ -123,6 +153,32 @@ public final class MenuSession {
         this.boundPages = boundPages != null ? boundPages : new ConcurrentHashMap<>(2);
         this.boundTabs = boundTabs != null ? boundTabs : new ConcurrentHashMap<>(2);
         this.boundScrolls = boundScrolls != null ? boundScrolls : new ConcurrentHashMap<>(2);
+    }
+
+    MenuSession forWindow() {
+        return new MenuSession(parent, contextTag, staticResolvers, attributes, rawVars, multiLineLore, args, argumentTags,
+                liveVarProvider, signals, viewerSignals, virtualInventories, windowCustomizer, initialPage,
+                initialTab, sessionKind, offhandFrozen, outsideClickHandler, sessionEndHandler,
+                new ConcurrentHashMap<>(boundPages), new ConcurrentHashMap<>(boundTabs), new ConcurrentHashMap<>(boundScrolls));
+    }
+
+    boolean answerDialog() {
+        if (dialogAnswered) return false;
+        dialogAnswered = true;
+        return true;
+    }
+
+    @Nullable SlotStateController slotState() {
+        return slotState;
+    }
+
+    SlotStateController slotState(Window window, @Nullable Plugin plugin) {
+        SlotStateController controller = slotState;
+        if (controller == null) {
+            controller = new SlotStateController(window, plugin);
+            slotState = controller;
+        }
+        return controller;
     }
 
     public static Builder builder() {
@@ -249,6 +305,23 @@ public final class MenuSession {
         return initialPage;
     }
 
+    public @Nullable String initialTab() {
+        if (initialTab != null) {
+            return initialTab;
+        }
+        Object attr = attribute("initialLayout");
+        if (attr == null) attr = attribute("initialTab");
+        if (attr != null) {
+            String s = String.valueOf(attr).trim();
+            if (!s.isEmpty()) return s.toLowerCase(Locale.ROOT);
+        }
+        return parent != null ? parent.initialTab() : null;
+    }
+
+    public @Nullable String initialLayout() {
+        return initialTab();
+    }
+
     public WindowSession.Kind sessionKind() {
         return sessionKind;
     }
@@ -300,17 +373,36 @@ public final class MenuSession {
     }
 
     void bindPage(@Nullable String sourceId, Page<?> page) {
+        bindPage(null, sourceId, page);
+    }
+
+    void bindPage(@Nullable String layoutId, @Nullable String sourceId, Page<?> page) {
         String key = (sourceId == null || sourceId.isBlank())
                 ? DEFAULT_PAGE_KEY
                 : sourceId.trim().toLowerCase(Locale.ROOT);
         boundPages.put(key, page);
         boundPages.putIfAbsent(DEFAULT_PAGE_KEY, page);
+        if (layoutId != null && !layoutId.isBlank()) {
+            String layoutKey = "__layout__:" + layoutId.trim().toLowerCase(Locale.ROOT);
+            boundPages.putIfAbsent(layoutKey, page);
+        }
     }
 
     public @Nullable Page<?> page(@Nullable String sourceId) {
-        String key = (sourceId == null || sourceId.isBlank())
-                ? DEFAULT_PAGE_KEY
-                : sourceId.trim().toLowerCase(Locale.ROOT);
+        if (sourceId == null || sourceId.isBlank()) {
+            Tab<?> activeTab = tab(null);
+            if (activeTab != null && activeTab.selected().get() != null) {
+                String layoutKey = "__layout__:" + String.valueOf(activeTab.selected().get()).trim().toLowerCase(Locale.ROOT);
+                Page<?> layoutPage = boundPages.get(layoutKey);
+                if (layoutPage != null) {
+                    return layoutPage;
+                }
+            }
+            Page<?> def = boundPages.get(DEFAULT_PAGE_KEY);
+            if (def != null) return def;
+            return parent != null ? parent.page(null) : null;
+        }
+        String key = sourceId.trim().toLowerCase(Locale.ROOT);
         Page<?> p = boundPages.get(key);
         if (p != null) {
             return p;
@@ -328,52 +420,82 @@ public final class MenuSession {
     }
 
     public String resolveConditionValue(String key, @Nullable Player viewer) {
-        if (key == null || key.isEmpty()) {
-            return "";
-        }
-        if ("context".equalsIgnoreCase(key)) {
+        return key == null ? "" : resolveNormalizedConditionValue(key.trim().toLowerCase(Locale.ROOT), viewer);
+    }
+
+    String resolveNormalizedConditionValue(String key, @Nullable Player viewer) {
+        if ("context".equals(key)) {
             String tag = contextTag();
             return tag != null ? tag : "";
         }
-        String lower = key.trim().toLowerCase(Locale.ROOT);
-        String normalized = GuiItems.normalizeTagKey(lower);
-
-        // Live page state variables (page.current, page.total, page.has_prev, page.has_next, etc.)
-        String pageVal = resolvePageVar(lower);
-        if (pageVal != null) {
-            return pageVal;
+        if (args != null && isArgumentKey(key)) {
+            try {
+                int index = Integer.parseInt(key);
+                return index < args.length ? args[index] : "";
+            } catch (NumberFormatException ignored) {
+                return "";
+            }
         }
+        String pageVal = resolvePageVar(key);
+        if (pageVal != null) return pageVal;
+        String tabVal = resolveTabVar(key);
+        if (tabVal != null) return tabVal;
 
-        // Live dynamic vars from provider
         if (liveVarProvider != null && viewer != null) {
-            VarSink sink = new VarSink();
-            liveVarProvider.accept(viewer, sink);
-            String live = sink.rawVars.get(lower);
-            if (live != null) return live;
-            live = sink.rawVars.get(normalized);
+            String live = liveVars(viewer).rawVars.get(key);
             if (live != null) return live;
         }
-
-        String local = rawVars.get(lower);
-        if (local != null) return local;
-        local = rawVars.get(normalized);
+        String local = rawVars.get(key);
         if (local != null) return local;
 
         Object attr = attributes.get(key);
-        if (attr == null) attr = attributes.get(lower);
-        if (attr != null) {
-            return String.valueOf(attr);
-        }
-        if (parent != null) {
-            return parent.resolveConditionValue(key, viewer);
+        if (attr != null) return String.valueOf(attr);
+        if (parent != null) return parent.resolveNormalizedConditionValue(key, viewer);
+        if (viewer != null) {
+            if ("player".equals(key)) return viewer.getName();
+            if ("uuid".equals(key)) return viewer.getUniqueId().toString();
         }
         return "";
+    }
+
+    static <T> T withRenderScope(Player viewer, java.util.function.Supplier<T> action) {
+        return PlaceholderEvalScope.call(() -> {
+            // Sparrow evaluates slots separately during its entity tick.
+            PlaceholderEvalScope.current().putFrameAttr(SPARROW_RENDER_TICK, viewer.getTicksLived());
+            return action.get();
+        });
+    }
+
+    private VarSink liveVars(Player viewer) {
+        PlaceholderEvalScope scope = PlaceholderEvalScope.current();
+        if (scope == null) return computeLiveVars(viewer);
+        UUID viewerId = viewer.getUniqueId();
+        FrameRenderKey key = new FrameRenderKey(this, viewerId, true);
+        VarSink cached = scope.frameAttr(key);
+        if (cached != null) return cached;
+        Integer renderTick = scope.frameAttr(SPARROW_RENDER_TICK);
+        LiveRenderVars frame = liveRenderVars;
+        VarSink vars;
+        if (renderTick != null && frame != null && frame.tick() == renderTick && frame.viewer().equals(viewerId)) {
+            vars = frame.vars();
+        } else {
+            vars = computeLiveVars(viewer);
+            if (renderTick != null) liveRenderVars = new LiveRenderVars(viewerId, renderTick, vars);
+        }
+        scope.putFrameAttr(key, vars);
+        return vars;
+    }
+
+    private VarSink computeLiveVars(Player viewer) {
+        VarSink sink = new VarSink();
+        liveVarProvider.accept(viewer, sink);
+        return sink;
     }
 
     public ResolvedRender resolveRender(@Nullable Player viewer) {
         PlaceholderEvalScope scope = PlaceholderEvalScope.current();
         if (scope != null) {
-            FrameRenderKey key = new FrameRenderKey(this, viewer != null ? viewer.getUniqueId() : null);
+            FrameRenderKey key = new FrameRenderKey(this, viewer != null ? viewer.getUniqueId() : null, false);
             return scope.computeFrameAttr(key, () -> computeResolvedRender(viewer));
         }
         return computeResolvedRender(viewer);
@@ -382,7 +504,8 @@ public final class MenuSession {
     private ResolvedRender computeResolvedRender(@Nullable Player viewer) {
         List<TagResolver> resolvers = new ArrayList<>(16);
         Map<String, List<String>> loreMap = new LinkedHashMap<>();
-        collectRender(viewer, resolvers, loreMap);
+        if (viewer != null) resolvers.add(Placeholder.unparsed("player", viewer.getName()));
+        collectRender(viewer, resolvers, loreMap, true);
 
         // Inject live page state placeholders if any page is bound
         Page<?> primary = page(null);
@@ -400,44 +523,33 @@ public final class MenuSession {
             resolvers.add(Placeholder.unparsed("page_has_prev", String.valueOf(cur > 1)));
             resolvers.add(Placeholder.unparsed("page_has_next", String.valueOf(cur < total)));
         }
-        if (viewer != null) {
-            resolvers.add(Placeholder.unparsed("player", viewer.getName()));
+        Tab<?> primaryTab = tab(null);
+        if (primaryTab != null && primaryTab.selected().get() != null) {
+            String activeTab = String.valueOf(primaryTab.selected().get());
+            resolvers.add(Placeholder.unparsed("layout", activeTab));
+            resolvers.add(Placeholder.unparsed("tab", activeTab));
+            resolvers.add(Placeholder.unparsed("tab_active", activeTab));
         }
-
         return new ResolvedRender(
                 resolvers.toArray(new TagResolver[0]),
                 loreMap.isEmpty() ? Map.of() : loreMap
         );
     }
 
-    private static final class FrameRenderKey {
-        final MenuSession session;
-        final @Nullable UUID viewerId;
+    private record LiveRenderVars(UUID viewer, int tick, VarSink vars) {}
 
-        FrameRenderKey(MenuSession session, @Nullable UUID viewerId) {
-            this.session = session;
-            this.viewerId = viewerId;
-        }
-
-        @Override
-        public boolean equals(Object o) {
-            return o instanceof FrameRenderKey k && k.session == session && Objects.equals(k.viewerId, viewerId);
-        }
-
-        @Override
-        public int hashCode() {
-            return System.identityHashCode(session) * 31 + Objects.hashCode(viewerId);
-        }
-    }
+    private record FrameRenderKey(MenuSession session, @Nullable UUID viewerId, boolean liveOnly) {}
 
     public TagResolver[] resolveResolvers(@Nullable Player viewer) {
         return resolveRender(viewer).resolvers();
     }
 
-    private void collectRender(@Nullable Player viewer, List<TagResolver> outResolvers, Map<String, List<String>> outLore) {
+    private void collectRender(@Nullable Player viewer, List<TagResolver> outResolvers,
+                               Map<String, List<String>> outLore, boolean inheritArguments) {
         if (parent != null) {
-            parent.collectRender(viewer, outResolvers, outLore);
+            parent.collectRender(viewer, outResolvers, outLore, inheritArguments && argumentTags == null);
         }
+        if (inheritArguments && argumentTags != null) outResolvers.add(argumentTags);
         for (TagResolver r : staticResolvers) {
             if (r != null) {
                 outResolvers.add(r);
@@ -447,8 +559,7 @@ public final class MenuSession {
             outLore.putAll(multiLineLore);
         }
         if (liveVarProvider != null && viewer != null) {
-            VarSink sink = new VarSink();
-            liveVarProvider.accept(viewer, sink);
+            VarSink sink = liveVars(viewer);
             outResolvers.addAll(sink.resolvers);
             if (!sink.loreVars.isEmpty()) {
                 outLore.putAll(sink.loreVars);
@@ -457,10 +568,13 @@ public final class MenuSession {
     }
 
     private @Nullable String resolvePageVar(String lowerKey) {
-        Page<?> p = page(null);
-        if (p == null) {
-            return null;
+        switch (lowerKey) {
+            case "page.current", "page_current", "page", "current", "page.total", "page_total", "total_pages",
+                 "total", "page.has_prev", "page_has_prev", "page.has_next", "page_has_next" -> {}
+            default -> { return null; }
         }
+        Page<?> p = page(null);
+        if (p == null) return null;
         return switch (lowerKey) {
             case "page.current", "page_current", "page", "current" -> String.valueOf(p.page().get() + 1);
             case "page.total", "page_total", "total_pages", "total" -> String.valueOf(Math.max(1, p.count().get()));
@@ -468,6 +582,19 @@ public final class MenuSession {
             case "page.has_next", "page_has_next" -> String.valueOf(p.page().get() + 1 < Math.max(1, p.count().get()));
             default -> null;
         };
+    }
+
+    private @Nullable String resolveTabVar(String lowerKey) {
+        if (!"layout".equals(lowerKey) && !"tab".equals(lowerKey)
+                && !"tab.active".equals(lowerKey) && !"tab_active".equals(lowerKey)) {
+            return null;
+        }
+        Tab<?> t = tab(null);
+        if (t == null) {
+            return null;
+        }
+        Object selected = t.selected().get();
+        return selected != null ? String.valueOf(selected) : "";
     }
 
     public record ResolvedRender(TagResolver[] resolvers, Map<String, List<String>> multiLineLore) {
@@ -523,6 +650,15 @@ public final class MenuSession {
         }
     }
 
+    private static boolean isArgumentKey(String key) {
+        if (key.isEmpty()) return false;
+        for (int i = 0; i < key.length(); i++) {
+            char c = key.charAt(i);
+            if (c < '0' || c > '9') return false;
+        }
+        return true;
+    }
+
     public static final class Builder {
         private final @Nullable MenuSession parent;
         private @Nullable String contextTag;
@@ -531,11 +667,14 @@ public final class MenuSession {
         private final Map<String, String> rawVars = new LinkedHashMap<>();
         private final Map<String, List<String>> loreVars = new LinkedHashMap<>();
         private @Nullable BiConsumer<Player, VarSink> liveVarProvider;
+        private @Nullable String[] args;
+        private @Nullable TagResolver argumentTags;
         private final List<Signal<?>> signals = new ArrayList<>();
         private final List<KeyedSignal<UUID, ?>> viewerSignals = new ArrayList<>();
         private final Map<String, VirtualInventory> virtualInventories = new LinkedHashMap<>();
         private @Nullable Consumer<NormalWindow.Builder> windowCustomizer;
         private int initialPage = 0;
+        private @Nullable String initialTab;
         private WindowSession.Kind sessionKind = WindowSession.Kind.RETAINED_STACK;
         private boolean offhandFrozen = true;
         private @Nullable Consumer<WindowOutsideClick> outsideClickHandler;
@@ -564,6 +703,20 @@ public final class MenuSession {
             if (key != null && !key.isBlank() && value != null) {
                 this.attributes.put(key, value);
             }
+            return this;
+        }
+
+        public Builder args(List<String> args) {
+            return args(args, args);
+        }
+
+        Builder args(List<String> args, List<String> formatted) {
+            this.args = args.toArray(String[]::new);
+            TagResolver.Builder tags = TagResolver.builder().resolver(MISSING_ARGUMENTS);
+            for (int i = 0; i < formatted.size(); i++) {
+                tags.resolver(Placeholder.parsed(Integer.toString(i), GuiItems.normalizePlaceholders(formatted.get(i))));
+            }
+            this.argumentTags = tags.build();
             return this;
         }
 
@@ -650,6 +803,11 @@ public final class MenuSession {
             return this;
         }
 
+        public Builder initialTab(@Nullable String initialTab) {
+            this.initialTab = (initialTab != null && !initialTab.isBlank()) ? initialTab.trim().toLowerCase(Locale.ROOT) : null;
+            return this;
+        }
+
         public Builder sessionKind(WindowSession.Kind sessionKind) {
             if (sessionKind != null) {
                 this.sessionKind = sessionKind;
@@ -704,12 +862,15 @@ public final class MenuSession {
                     attributes,
                     rawVars,
                     loreVars,
+                    args,
+                    argumentTags,
                     liveVarProvider,
                     signals,
                     viewerSignals,
                     virtualInventories,
                     windowCustomizer,
                     initialPage,
+                    initialTab,
                     sessionKind,
                     offhandFrozen,
                     outsideClickHandler,

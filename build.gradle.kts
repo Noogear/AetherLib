@@ -3,8 +3,6 @@ import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.testing.Test
 
-val jetbrainsAnnotationsVersion: String by project
-val junitVersion: String by project
 
 allprojects {
     group = rootProject.property("group").toString()
@@ -30,22 +28,24 @@ subprojects {
 
     extensions.configure<JavaPluginExtension> {
         toolchain {
-            languageVersion.set(JavaLanguageVersion.of(21))
+            languageVersion.set(JavaLanguageVersion.of(25))
         }
         withSourcesJar()
     }
 
     dependencies {
-        "compileOnly"("org.jetbrains:annotations:$jetbrainsAnnotationsVersion")
+        "compileOnly"(rootProject.libs.jetbrains.annotations)
+        "compileOnly"(rootProject.libs.caffeine)
 
-        "testImplementation"("org.jetbrains:annotations:$jetbrainsAnnotationsVersion")
-        "testImplementation"("org.junit.jupiter:junit-jupiter:$junitVersion")
+        "testImplementation"(rootProject.libs.jetbrains.annotations)
+        "testImplementation"(rootProject.libs.junit.jupiter)
+        "testImplementation"(rootProject.libs.caffeine)
         "testRuntimeOnly"("org.junit.platform:junit-platform-launcher")
     }
 
     tasks.withType<JavaCompile>().configureEach {
         options.encoding = "UTF-8"
-        options.release.set(21)
+        options.release.set(25)
         options.compilerArgs.addAll(listOf("-parameters", "-Xlint:unchecked", "-Xlint:deprecation"))
     }
 

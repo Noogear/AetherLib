@@ -1,5 +1,6 @@
 package com.aether.packet;
 
+import com.aether.common.math.QuaternionMath;
 import com.github.retrooper.packetevents.protocol.entity.armadillo.ArmadilloState;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityDataType;
@@ -30,7 +31,6 @@ public final class MetadataContainer implements MetadataWriter {
     private final Int2ObjectOpenHashMap<EntityData<?>> pendingResetEntries = new Int2ObjectOpenHashMap<>();
     private final BitSet dirtyIndices = new BitSet(32);
     private boolean overlayMode = false;
-    private volatile boolean dirtyFlag = false;
 
     public MetadataContainer(MetadataSchemaRegistry schema) {
         this.schema = schema;
@@ -300,13 +300,33 @@ public final class MetadataContainer implements MetadataWriter {
         set(MetadataSchemaRegistry.DISPLAY_SCALE, EntityDataTypes.VECTOR3F, new Vector3f(x, y, z));
     }
 
+    @Override
     public void setDisplayLeftRotation(float x, float y, float z, float w) {
         set(MetadataSchemaRegistry.DISPLAY_LEFT_ROTATION, EntityDataTypes.QUATERNION, new Quaternion4f(x, y, z, w));
     }
 
-    public void setDisplayInterpolationDuration(int ticks) {
-        set(MetadataSchemaRegistry.DISPLAY_INTERPOLATION_DELAY, EntityDataTypes.INT, 0);
-        set(MetadataSchemaRegistry.DISPLAY_TRANSFORM_INTERP_DURATION, EntityDataTypes.INT, ticks);
+    @Override
+    public void setDisplayLeftRotationEulerDeg(float pitch, float yaw, float roll) {
+        float[] rotation = new float[4];
+        QuaternionMath.fromEulerDeg(pitch, yaw, roll, rotation);
+        setDisplayLeftRotation(rotation[0], rotation[1], rotation[2], rotation[3]);
+    }
+
+    @Override
+    public void setDisplayRightRotation(float x, float y, float z, float w) {
+        set(MetadataSchemaRegistry.DISPLAY_RIGHT_ROTATION, EntityDataTypes.QUATERNION, new Quaternion4f(x, y, z, w));
+    }
+
+    @Override
+    public void setDisplayInterpolation(int delayTicks, int transformDurationTicks, int posRotDurationTicks) {
+        set(MetadataSchemaRegistry.DISPLAY_INTERPOLATION_DELAY, EntityDataTypes.INT, delayTicks);
+        set(MetadataSchemaRegistry.DISPLAY_TRANSFORM_INTERP_DURATION, EntityDataTypes.INT, transformDurationTicks);
+        set(MetadataSchemaRegistry.DISPLAY_POS_ROT_INTERP_DURATION, EntityDataTypes.INT, posRotDurationTicks);
+    }
+
+    @Override
+    public void setDisplayBlockState(int globalBlockStateId) {
+        set(MetadataSchemaRegistry.BLOCK_DISPLAY_STATE, EntityDataTypes.BLOCK_STATE, globalBlockStateId);
     }
 
     @Override
@@ -328,11 +348,6 @@ public final class MetadataContainer implements MetadataWriter {
         if (shadow) flags |= MetadataSchemaRegistry.TEXT_SHADOW;
         if (seeThrough) flags |= MetadataSchemaRegistry.TEXT_SEE_THROUGH;
         set(MetadataSchemaRegistry.TEXT_DISPLAY_FLAGS, EntityDataTypes.BYTE, flags);
-    }
-
-    @Override
-    public void setTextDisplayBillboard(byte billboardOrdinal) {
-        set(MetadataSchemaRegistry.DISPLAY_BILLBOARD, EntityDataTypes.BYTE, billboardOrdinal);
     }
 
     @Override
@@ -363,24 +378,29 @@ public final class MetadataContainer implements MetadataWriter {
         setBit(MetadataSchemaRegistry.ENTITY_FLAGS, (byte) 0x02, crouching);
     }
 
+    @Override
     public void setDisplayBillboard(byte billboardOrdinal) {
         set(MetadataSchemaRegistry.DISPLAY_BILLBOARD, EntityDataTypes.BYTE, billboardOrdinal);
     }
 
+    @Override
     public void setDisplayBrightness(int packedBrightness) {
         set(MetadataSchemaRegistry.DISPLAY_BRIGHTNESS, EntityDataTypes.INT, packedBrightness);
     }
 
+    @Override
     public void setDisplayViewRange(float viewRange) {
         set(MetadataSchemaRegistry.DISPLAY_VIEW_RANGE, EntityDataTypes.FLOAT, viewRange);
     }
 
+    @Override
     public void setDisplayShadow(float shadowRadius, float shadowStrength) {
         set(MetadataSchemaRegistry.DISPLAY_SHADOW_RADIUS, EntityDataTypes.FLOAT, shadowRadius);
         set(MetadataSchemaRegistry.DISPLAY_SHADOW_STRENGTH, EntityDataTypes.FLOAT, shadowStrength);
     }
 
-    public void setItemDisplay(com.github.retrooper.packetevents.protocol.item.ItemStack item, byte transformOrdinal) {
+    @Override
+    public void setDisplayItem(com.github.retrooper.packetevents.protocol.item.ItemStack item, byte transformOrdinal) {
         set(MetadataSchemaRegistry.ITEM_DISPLAY_ITEM, EntityDataTypes.ITEMSTACK, item);
         set(MetadataSchemaRegistry.ITEM_DISPLAY_TRANSFORM, EntityDataTypes.BYTE, transformOrdinal);
     }

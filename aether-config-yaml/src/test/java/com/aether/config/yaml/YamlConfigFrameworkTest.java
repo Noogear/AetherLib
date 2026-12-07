@@ -470,4 +470,53 @@ class YamlConfigFrameworkTest {
         assertTrue(noop.success());
         assertFalse(noop.changed());
     }
+
+    @Test
+    void inheritedDirectoryRebindsChildrenAndRejectsCycles(@TempDir Path directory) throws Exception {
+        Path base = directory.resolve("_base.yml");
+        Files.writeString(base, "abstract: true\nvalue: 2\n", StandardCharsets.UTF_8);
+        Files.writeString(directory.resolve("middle.yml"), "abstract: true\nextends: _base\n", StandardCharsets.UTF_8);
+        Files.writeString(directory.resolve("child.yml"), "extends: middle\n", StandardCharsets.UTF_8);
+        var config = ConfigManager.builder().format(YamlFormat.create()).strictMode(true).build()
+                .directory(directory).fileAsEntry().supportInheritance().factory((id, section) -> {
+                    assertEquals(java.util.Set.of("value"), section.keys());
+                    return section.getInt("value", -1);
+                }).load();
+        assertEquals(Map.of("child", 2), config.all());
+        Files.writeString(base, "abstract: true\nvalue: 123\n", StandardCharsets.UTF_8);
+        assertEquals(Map.of("child", 123), config.reload().value());
+        Files.writeString(base, "abstract: true\nextends: child\n", StandardCharsets.UTF_8);
+        var failed = config.reload();
+        assertTrue(failed.diagnostics().hasErrors());
+        assertTrue(failed.diagnostics().formatAll().contains("_base -> child -> middle -> _base"));
+        assertEquals(Map.of("child", 123), failed.value());
+    }
+
+    @Test
+    void multipleParentsMergeMapsAndReplaceLists(@TempDir Path directory) throws Exception {
+        Files.writeString(directory.resolve("entries.yml"), """
+                base:
+                  abstract: true
+                  tuning: {first: 1, shared: 2}
+                  lines: [old, extra]
+                override:
+                  abstract: true
+                  tuning: {shared: 3}
+                entry:
+                  extends: [base, override]
+                  tuning: {last: 4}
+                  lines: [new]
+                missing:
+                  extends: absent
+                """, StandardCharsets.UTF_8);
+        var config = ConfigManager.builder().format(YamlFormat.create()).strictMode(false).build()
+                .directory(directory).supportInheritance().factory((id, section) -> section).load();
+        assertEquals(java.util.Set.of("entry"), config.all().keySet());
+        ConfigSection section = config.get("entry");
+        assertEquals(1, section.getInt("tuning.first", 0));
+        assertEquals(3, section.getInt("tuning.shared", 0));
+        assertEquals(4, section.getInt("tuning.last", 0));
+        assertEquals(List.of("new"), section.getStringList("lines"));
+        assertTrue(config.diagnostics().formatAll().contains("Missing parent template 'absent'"));
+    }
 }

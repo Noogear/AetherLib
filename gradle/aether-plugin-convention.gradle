@@ -1,0 +1,31 @@
+def pluginName = project.ext.aetherPluginName
+def bundled = configurations.create('aetherPluginContents') {
+    canBeConsumed = false
+    transitive = false
+}
+project.ext.aetherPluginProjects.each { path ->
+    dependencies.add(bundled.name, dependencies.project(path: path))
+}
+
+tasks.named('processResources') {
+    filteringCharset = 'UTF-8'
+    def pluginVersion = project.version.toString()
+    inputs.property('version', pluginVersion)
+    filesMatching('paper-plugin.yml') { expand(version: pluginVersion) }
+    doLast {
+        def descriptor = new File(destinationDir, 'paper-plugin.yml').getText('UTF-8')
+        boolean hasApi263 = (descriptor =~ /(?m)^api-version:\s*['"]26\.3['"]\s*$/).find()
+        boolean hasAetherLib = (descriptor =~ /(?m)^\s*AetherLib:/).find()
+        boolean hasJoinClasspath = (descriptor =~ /(?s)AetherLib:.*?join-classpath:\s*true/).find()
+        if (!hasApi263 || !hasAetherLib || !hasJoinClasspath) {
+            throw new GradleException("Invalid Paper API or AetherLib dependency in " + pluginName + "/paper-plugin.yml")
+        }
+    }
+}
+
+tasks.named('jar') {
+    archiveBaseName.set(pluginName)
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    from(bundled.elements.map { archives -> archives.collect { zipTree(it.asFile) } })
+    exclude('META-INF/MANIFEST.MF')
+}

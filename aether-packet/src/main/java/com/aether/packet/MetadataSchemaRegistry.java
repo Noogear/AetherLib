@@ -6,8 +6,8 @@ import com.github.retrooper.packetevents.protocol.entity.type.EntityType;
 import com.github.retrooper.packetevents.protocol.entity.type.EntityTypes;
 
 /**
- * Version-aware DataWatcher metadata index schema for Minecraft 1.21.4+ entities.
- * Eliminates EntityLib while handling protocol index shifts cleanly (e.g., 1.21.9 Avatar split).
+ * DataWatcher metadata index schema for Minecraft 26.3+ entities.
+ * Eliminates EntityLib with direct 26.3+ protocol metadata index constants.
  */
 public final class MetadataSchemaRegistry {
 
@@ -99,12 +99,17 @@ public final class MetadataSchemaRegistry {
     public static final int ITEM_DISPLAY_TYPE = 24;
     public static final int BLOCK_DISPLAY_STATE = 23;
 
+    // Mannequin extends Avatar (15..16).
+    public static final int MANNEQUIN_PROFILE = 17;
+    public static final int MANNEQUIN_IMMOVABLE = 18;
+    public static final int MANNEQUIN_DESCRIPTION = 19;
+
     // Interaction (8..10)
     public static final int INTERACTION_WIDTH = 8;
     public static final int INTERACTION_HEIGHT = 9;
     public static final int INTERACTION_RESPONSIVE = 10;
 
-    // Species-specific indices (MC 1.21.4+)
+    // Species-specific indices (MC 26.3+)
     public static final int SLIME_SIZE = 16;
     public static final int ALLAY_DANCING = 16;
     public static final int ARMADILLO_STATE = 17;
@@ -134,7 +139,7 @@ public final class MetadataSchemaRegistry {
     public static final int CAT_LYING = 20;
     public static final int CAT_RELAXED = 21;
 
-    // Extended species metadata indices (LibsDisguises / MC 1.21.4+ FlagWatcher mappings)
+    // Extended species metadata indices (MC 26.3+ FlagWatcher mappings)
     public static final int PANDA_SNEEZE_COUNTER = 18;
     public static final int PANDA_EAT_COUNTER = 19;
     public static final int PANDA_FLAGS = 22;
@@ -186,10 +191,7 @@ public final class MetadataSchemaRegistry {
         return serverVersion;
     }
 
-    /**
-     * Checks whether the target entity type exists in the running server's protocol version
-     * (e.g. preventing 1.21.9/1.21.11 entities from spawning on a 1.21.4 server).
-     */
+    /** Checks whether the running protocol defines this entity type. */
     public boolean isEntitySupported(EntityType type) {
         if (type == null) {
             return false;
@@ -207,20 +209,14 @@ public final class MetadataSchemaRegistry {
         return sound.getId(serverVersion.toClientVersion()) >= 0;
     }
 
-    /**
-     * Player skin customization bitmask index:
-     * 17 on MC 1.21.4..1.21.8, shifted to 16 on 1.21.9+ due to the Avatar superclass refactor.
-     */
+    /** Avatar skin customization bitmask index. */
     public int playerSkinPartsIndex() {
-        return serverVersion.isNewerThanOrEquals(ServerVersion.V_1_21_9) ? 16 : 17;
+        return 16;
     }
 
-    /**
-     * Player main hand index:
-     * 18 on MC 1.21.4..1.21.8, shifted to 15 on 1.21.9+.
-     */
+    /** Avatar main hand index. */
     public int playerMainHandIndex() {
-        return serverVersion.isNewerThanOrEquals(ServerVersion.V_1_21_9) ? 15 : 18;
+        return 15;
     }
 
     public static boolean isTameable(EntityType type) {
@@ -241,6 +237,6 @@ public final class MetadataSchemaRegistry {
         } catch (Throwable ignored) {
             // Unit tests without a running PacketEvents platform fall back cleanly.
         }
-        return ServerVersion.V_1_21_4;
+        return ServerVersion.V_26_3;
     }
 }

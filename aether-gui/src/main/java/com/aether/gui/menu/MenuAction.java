@@ -34,6 +34,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -60,7 +61,12 @@ public interface MenuAction {
 
     MenuAction NOOP = (click, session, registry) -> {};
     MenuAction CLOSE = (click, session, registry) -> { if (click != null) click.window().close(); };
-    MenuAction BACK = (click, session, registry) -> { if (click != null) click.window().backOrClose(); };
+    ContextKey<Runnable> BACK_HANDLER = ContextKey.of("aether:back-handler", Runnable.class);
+    MenuAction BACK = (click, session, registry) -> {
+        Runnable back = session.get(BACK_HANDLER);
+        if (back != null) back.run();
+        else if (click != null) click.window().backOrClose();
+    };
     MenuAction REFRESH = (click, session, registry) -> { if (click != null) click.window().notifyUpdate(click.windowSlot()); };
 
     void execute(@Nullable ItemClick click, MenuSession session, MenuRegistry registry);
@@ -87,32 +93,19 @@ public interface MenuAction {
             return NOOP;
         }
         String trimmed = raw.trim();
-        // Plan 2 §4.4: Support unified [IF <ConditionExpr>] conditional guard prefix via aether-action
-        if (trimmed.regionMatches(true, 0, "[IF ", 0, 4)) {
-            int close = trimmed.indexOf(']');
-            if (close > 4 && close + 1 < trimmed.length()) {
-                String condText = trimmed.substring(4, close).trim();
-                String innerRaw = trimmed.substring(close + 1).trim();
-                MenuCondition cond = MenuCondition.compile(condText, registry != null ? registry.conditionEvaluators() : Map.of());
-                MenuAction inner = compile(innerRaw, registry);
-                return new ResultAwareAction() {
-                    @Override
-                    public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
-                        Player actor = player != null ? player : (click != null ? click.player() : null);
-                        return cond.test(actor, session) ? inner.executeWithResult(click, actor, session, reg) : ActionResult.OK;
-                    }
-                };
-            }
-        }
         String lower = trimmed.toLowerCase(Locale.ROOT);
 
         if ("close".equals(lower)) return CLOSE;
         if ("back".equals(lower)) return BACK;
         if ("refresh".equals(lower)) return REFRESH;
+        if ("return".equals(lower) || "break".equals(lower)) {
+            return (ResultAwareAction) (click, player, session, reg) -> ActionResult.RETURN;
+        }
+        if ("clear-state".equals(lower)) return (click, session, reg) -> clearState(click);
 
         int colon = trimmed.indexOf(':');
         if (colon <= 0) {
-            return compileCallAction(trimmed, registry);
+            return compileCallAction(trimmed);
         }
 
         String prefix = trimmed.substring(0, colon).trim().toLowerCase(Locale.ROOT);
@@ -123,15 +116,16 @@ public interface MenuAction {
             case "tell" -> compileTellAction(payload);
             case "actionbar" -> compileActionBarAction(payload);
             case "title" -> compileTitleAction(payload);
-            case "open" -> compileOpenAction(payload.toLowerCase(Locale.ROOT), registry);
+            case "open" -> compileOpenAction(payload);
+            case "state" -> compileStateAction(payload);
             case "page" -> compilePageAction(payload);
-            case "tab" -> compileTabAction(payload);
+            case "tab", "layout", "shape" -> compileTabAction(payload);
             case "scroll" -> compileScrollAction(payload);
             case "cost" -> compileCostAction(payload);
             case "delay" -> compileDelayAction(payload);
             case "command" -> compilePlayerCommandAction(payload);
             case "console" -> compileConsoleCommandAction(payload);
-            case "call" -> compileCallAction(payload, registry);
+            case "call" -> compileCallAction(payload);
             default -> {
                 BiFunction<String, MenuRegistry, MenuAction> customPrefix =
                         registry != null ? registry.findActionPrefix(prefix) : null;
@@ -139,7 +133,7 @@ public interface MenuAction {
                     MenuAction compiled = customPrefix.apply(payload, registry);
                     yield compiled != null ? compiled : NOOP;
                 }
-                yield compileCallAction(trimmed, registry);
+                yield compileCallAction(trimmed);
             }
         };
     }
@@ -185,7 +179,7 @@ public interface MenuAction {
             builder.addClickGuard(ItemGuards.throttle(throttleMs));
         }
         if (iconSpec != null && !iconSpec.actions().isEmpty()) {
-            builder.addClickHandler(click -> executeIconActions(iconSpec, click, session, registry));
+            builder.addClickHandler(bindIconActions(iconSpec, session, registry));
         }
         return builder.build();
     }
@@ -265,14 +259,14 @@ public interface MenuAction {
                                     Placeholder.unparsed("total", totalStr)
                             );
                         })
-                        .addClickHandler(click -> executeIconActions(rawIcon, click, session, registry)));
+                        .addClickHandler(bindIconActions(rawIcon, session, registry)));
                 continue;
             }
             ItemStack icon = GuiItems.fromSpec(rawIcon.display(), Material.STONE, null, List.of(), false, viewer, titleResolvers);
             pane.addIngredient(sym, Item.builder()
                     .setItemProviderConstant(icon)
                     .addClickGuard(ItemGuards.throttle(throttleMs))
-                    .addClickHandler(click -> executeIconActions(rawIcon, click, session, registry)));
+                    .addClickHandler(bindIconActions(rawIcon, session, registry)));
         }
     }
 
@@ -294,7 +288,7 @@ public interface MenuAction {
             builder.addModifier(w -> w.offhandFrozen(true));
         }
         if (session != null) {
-            builder.setData(session);
+            builder.setData(session.forWindow());
         }
         if (menuSpec != null) {
             builder.setBackOnPlayerClose(menuSpec.backOnClose());
@@ -323,13 +317,15 @@ public interface MenuAction {
         MenuRegistry reg = registry != null ? registry : new MenuRegistry();
         MenuSession ses = session != null ? session : MenuSession.EMPTY;
         if (!spec.openActions().isEmpty()) {
-            List<MenuAction> open = spec.openActions().stream().map(line -> compile(line, reg)).toList();
-            builder.addOpenHandler(w -> executeChain(open, null, player, ses, reg));
+            CompiledReaction[] open = CompiledReactionPlan.compile(spec.openActions(), reg);
+            builder.addOpenHandler(w -> CompiledReactionPlan.execute(open, null, player, ses, reg));
         }
-        if (!spec.closeActions().isEmpty()) {
-            List<MenuAction> close = spec.closeActions().stream().map(line -> compile(line, reg)).toList();
-            builder.addCloseHandler((w, reason) -> executeChain(close, null, player, ses, reg));
-        }
+        CompiledReaction[] close = CompiledReactionPlan.compile(spec.closeActions(), reg);
+        builder.addCloseHandler((w, reason) -> {
+            SlotStateController state = SlotStateController.fromWindow(w);
+            if (state != null) state.dispose();
+            if (close.length > 0) CompiledReactionPlan.execute(close, null, player, ses, reg);
+        });
     }
 
     static void populateExtraIcons(
@@ -366,101 +362,113 @@ public interface MenuAction {
                 itemBuilder.addClickGuard(ItemGuards.throttle(iconThrottle));
             }
             if (!iconSpec.actions().isEmpty()) {
-                itemBuilder.addClickHandler(click -> executeIconActions(iconSpec, click, ses, reg));
+                itemBuilder.addClickHandler(bindIconActions(iconSpec, ses, reg));
             }
             paneBuilder.addIngredient(sym, itemBuilder.build());
         }
     }
 
-    static void executeIconActions(@Nullable MenuIconSpec icon, @Nullable ItemClick click, @Nullable MenuSession session, @Nullable MenuRegistry registry) {
-        if (icon == null || click == null) {
-            return;
-        }
-        if (icon.display() != null && icon.display().clickSound() != null) {
-            GuiItems.playClickSound(click.player(), icon.display());
-        }
-        if (icon.actions().isEmpty()) {
-            return;
-        }
+    static Consumer<ItemClick> bindIconActions(MenuIconSpec icon, @Nullable MenuSession session, @Nullable MenuRegistry registry) {
         MenuRegistry reg = registry != null ? registry : new MenuRegistry();
         MenuSession ses = session != null ? session : MenuSession.EMPTY;
-        MenuRegistry.CompiledIconActions cached = reg.compiledActionsFor(icon);
-        List<MenuAction> all = cached.allActions();
-        List<MenuAction> specific = click.clickType() != null ? cached.byClickType().get(click.clickType()) : null;
-        if (specific == null || specific.isEmpty()) {
-            executeChain(all, click, click.player(), ses, reg);
-            return;
-        }
-        if (all.isEmpty()) {
-            executeChain(specific, click, click.player(), ses, reg);
-            return;
-        }
-        List<MenuAction> merged = new ArrayList<>(all.size() + specific.size());
-        merged.addAll(all);
-        merged.addAll(specific);
-        executeChain(merged, click, click.player(), ses, reg);
-    }
-
-    static List<ClickType> mapClickTypes(String key) {
-        return switch (key.toLowerCase(Locale.ROOT).replace('_', '-')) {
-            case "left" -> List.of(ClickType.LEFT);
-            case "right" -> List.of(ClickType.RIGHT);
-            case "shift-left" -> List.of(ClickType.SHIFT_LEFT);
-            case "shift-right" -> List.of(ClickType.SHIFT_RIGHT);
-            case "middle" -> List.of(ClickType.MIDDLE);
-            case "drop" -> List.of(ClickType.DROP, ClickType.CONTROL_DROP);
-            case "offhand", "swap" -> List.of(ClickType.SWAP_OFFHAND);
-            case "number", "hotbar" -> List.of(ClickType.NUMBER_KEY);
-            case "double" -> List.of(ClickType.DOUBLE_CLICK);
-            default -> List.of();
+        CompiledReactionPlan plan = new CompiledReactionPlan(icon.actions(), reg);
+        return click -> {
+            SlotStateController.clearOther(click);
+            if (icon.display() != null && icon.display().clickSound() != null) {
+                GuiItems.playClickSound(click.player(), icon.display());
+            }
+            CompiledReactionPlan.execute(plan.actions(click.clickType()), click, click.player(), ses, reg);
         };
     }
 
-    static void executeChain(List<MenuAction> actions, @Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry registry) {
-        if (actions == null || actions.isEmpty()) {
-            return;
+    static EnumSet<ClickType> mapClickTypes(String key) {
+        EnumSet<ClickType> types = EnumSet.noneOf(ClickType.class);
+        for (String token : key.split("[,;]", -1)) {
+            EnumSet<ClickType> part = switch (token.trim().toLowerCase(Locale.ROOT).replace('_', '-')) {
+                case "left" -> EnumSet.of(ClickType.LEFT);
+                case "right" -> EnumSet.of(ClickType.RIGHT);
+                case "shift-left" -> EnumSet.of(ClickType.SHIFT_LEFT);
+                case "shift-right" -> EnumSet.of(ClickType.SHIFT_RIGHT);
+                case "middle" -> EnumSet.of(ClickType.MIDDLE);
+                case "drop" -> EnumSet.of(ClickType.DROP, ClickType.CONTROL_DROP);
+                case "offhand", "swap" -> EnumSet.of(ClickType.SWAP_OFFHAND);
+                case "number", "hotbar" -> EnumSet.of(ClickType.NUMBER_KEY);
+                case "double" -> EnumSet.of(ClickType.DOUBLE_CLICK);
+                default -> EnumSet.noneOf(ClickType.class);
+            };
+            if (part.isEmpty()) return part;
+            types.addAll(part);
         }
-        Player target = player != null ? player : (click != null ? click.player() : null);
-        executeChainFrom(actions, 0, click, target, session, registry);
+        return types;
     }
 
-    private static void executeChainFrom(List<MenuAction> actions, int index, @Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry registry) {
-        for (int i = index, n = actions.size(); i < n; i++) {
-            MenuAction action = actions.get(i);
-            if (action instanceof DelayAction delay) {
-                int nextIdx = i + 1;
-                if (nextIdx < n && player != null && Bukkit.getServer() != null) {
-                    Plugin plugin = registry != null ? registry.plugin() : null;
-                    if (plugin != null && plugin.isEnabled()) {
-                        player.getScheduler().runDelayed(plugin, t -> executeChainFrom(actions, nextIdx, click, player, session, registry), null, delay.ticks());
-                        return;
-                    }
-                }
-                continue;
-            }
-            ActionResult res = action.executeWithResult(click, player, session, registry);
-            if (res != ActionResult.OK) {
-                return;
-            }
-        }
-    }
-
-    private static MenuAction compileOpenAction(String targetMenuId, @Nullable MenuRegistry registry) {
+    private static MenuAction compileOpenAction(String payload) {
+        List<String> tokens = splitTokens(payload);
+        if (tokens.isEmpty()) return NOOP;
+        String targetMenuId = tokens.getFirst().toLowerCase(Locale.ROOT);
         String handlerKey = "open:" + targetMenuId;
-        return new ResultAwareAction() {
-            @Override
-            public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
-                Player actor = player != null ? player : (click != null ? click.player() : null);
-                if (actor == null) {
-                    return ActionResult.SKIPPED;
-                }
-                if (reg.findActionEntryNormalized(handlerKey) != null) {
-                    return reg.invokeActionNormalized(handlerKey, List.of(), click, actor, session);
-                }
-                boolean opened = reg.openOrNavigate(targetMenuId, click != null ? click.window() : null, actor, session);
-                return opened ? ActionResult.OK : ActionResult.SKIPPED;
+        List<String> args = tokens.subList(1, tokens.size());
+        return (ResultAwareAction) (click, player, session, reg) -> {
+            if (player == null) return ActionResult.SKIPPED;
+            if (reg.findActionEntryNormalized(handlerKey) != null) {
+                List<String> expanded = expandArguments(args, player, session, reg);
+                return reg.invokeActionNormalized(handlerKey, expanded, click, player, session);
             }
+            MenuSession target = PlaceholderEvalScope.call(() -> {
+                List<String> expanded = new ArrayList<>(args.size());
+                List<String> formatted = new ArrayList<>(args.size());
+                for (String arg : args) {
+                    String localized = MenuLocalization.expand(arg, player, reg);
+                    expanded.add(expandTokens(localized, player, session, true, false));
+                    formatted.add(expandTokens(localized, player, session, true, true));
+                }
+                return session.child().args(expanded, formatted).build();
+            });
+            return reg.openOrNavigate(targetMenuId, click != null ? click.window() : null, player, target)
+                    ? ActionResult.OK : ActionResult.SKIPPED;
         };
+    }
+
+    private static List<String> expandArguments(List<String> args, Player player, MenuSession session, MenuRegistry registry) {
+        if (args.isEmpty()) return List.of();
+        List<String> expanded = new ArrayList<>(args.size());
+        PlaceholderEvalScope.run(() -> {
+            for (String arg : args) {
+                expanded.add(expandTokens(MenuLocalization.expand(arg, player, registry), player, session, true, false));
+            }
+        });
+        return expanded;
+    }
+
+    private static MenuAction compileStateAction(String payload) {
+        List<String> tokens = splitTokens(payload);
+        if (tokens.isEmpty() || tokens.size() > 2 || tokens.getFirst().isBlank()) return NOOP;
+        String name = tokens.getFirst();
+        int timeout = -1;
+        if (tokens.size() == 2) {
+            try {
+                timeout = "persist".equalsIgnoreCase(tokens.get(1)) ? 0 : Integer.parseInt(tokens.get(1));
+                if (timeout < 0) return NOOP;
+            } catch (NumberFormatException ignored) {
+                return NOOP;
+            }
+        }
+        int seconds = timeout;
+        return (ResultAwareAction) (click, player, session, reg) -> {
+            if (click == null || click.window() == null || !click.window().isOpen()) return ActionResult.SKIPPED;
+            Window window = click.window();
+            MenuSession owner = window.data(MenuSession.class);
+            if (owner == null || window.frozenAt(click.windowSlot())) return ActionResult.SKIPPED;
+            int ttl = seconds < 0 ? reg.promptTheme().defaultSlotStateTimeoutSeconds() : seconds;
+            return owner.slotState(window, reg.plugin()).set(click.windowSlot(), name, ttl,
+                    window.rememberedAt(click.windowSlot()))
+                    ? ActionResult.OK : ActionResult.SKIPPED;
+        };
+    }
+
+    private static void clearState(@Nullable ItemClick click) {
+        SlotStateController controller = SlotStateController.from(click);
+        if (controller != null) controller.clear();
     }
 
     private static MenuAction compilePageAction(String payload) {
@@ -473,6 +481,10 @@ public interface MenuAction {
             case "next", "forward" -> 1;
             default -> 0;
         };
+        if (delta == 0) {
+            // 'page: 0' / 'page: 1' / 'page: overview' switches multi-layout page
+            return compileTabAction(payload);
+        }
         return new ResultAwareAction() {
             @Override
             public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
@@ -488,6 +500,7 @@ public interface MenuAction {
                 if (delta > 0 && cur + 1 >= total) {
                     return ActionResult.FAIL;
                 }
+                clearState(click);
                 page.advance(delta);
                 if (delta > 0 && cur + 2 < total) {
                     try {
@@ -514,6 +527,7 @@ public interface MenuAction {
                     return ActionResult.SKIPPED;
                 }
                 Object cur = raw.selected().get();
+                clearState(click);
                 if (cur instanceof Enum<?> enumVal) {
                     for (Enum<?> c : enumVal.getDeclaringClass().getEnumConstants()) {
                         if (c.name().equalsIgnoreCase(targetKey)) {
@@ -523,7 +537,7 @@ public interface MenuAction {
                     }
                     return ActionResult.FAIL;
                 }
-                raw.select(targetKey);
+                raw.select(targetKey.trim().toLowerCase(Locale.ROOT));
                 return ActionResult.OK;
             }
         };
@@ -554,6 +568,7 @@ public interface MenuAction {
             public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
                 Scroll<?> scroll = session.scroll(finalScrollId);
                 if (scroll == null || delta == 0) return ActionResult.SKIPPED;
+                clearState(click);
                 scroll.advance(delta);
                 return ActionResult.OK;
             }
@@ -717,7 +732,7 @@ public interface MenuAction {
         return new PlayerAwareAction() {
             @Override
             public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
-                try (PlaceholderEvalScope ignored = PlaceholderEvalScope.open()) {
+                PlaceholderEvalScope.run(() -> {
                     TagResolver[] merged = mergePlayer(player, session.resolveResolvers(player));
                     String expTitle = MenuLocalization.expand(rawTitle, player, registry);
                     String expSub = MenuLocalization.expand(rawSub, player, registry);
@@ -727,7 +742,7 @@ public interface MenuAction {
                             ? Title.title(titleComp, subComp, finalTimes)
                             : Title.title(titleComp, subComp);
                     player.showTitle(title);
-                }
+                });
             }
         };
     }
@@ -780,6 +795,10 @@ public interface MenuAction {
     }
 
     static String expandCommandTokens(String template, Player player, @Nullable MenuSession session) {
+        return expandTokens(template, player, session, false, false);
+    }
+
+    private static String expandTokens(String template, Player player, @Nullable MenuSession session, boolean emptyMissing, boolean escapeMarkup) {
         if (template.indexOf('{') < 0) {
             return template;
         }
@@ -799,14 +818,16 @@ public interface MenuAction {
             }
             out.append(template, cursor, open);
             String key = template.substring(open + 1, close).trim();
-            if ("player".equalsIgnoreCase(key)) {
+            if (!emptyMissing && "player".equalsIgnoreCase(key)) {
                 out.append(player.getName());
-            } else if ("uuid".equalsIgnoreCase(key)) {
+            } else if (!emptyMissing && "uuid".equalsIgnoreCase(key)) {
                 out.append(player.getUniqueId());
             } else if (session != null) {
                 String resolved = session.resolveConditionValue(key, player);
-                if (!resolved.isEmpty()) {
-                    out.append(resolved);
+                if (!resolved.isEmpty() || emptyMissing) {
+                    out.append(escapeMarkup
+                            ? net.kyori.adventure.text.minimessage.MiniMessage.miniMessage().escapeTags(resolved)
+                            : resolved);
                 } else {
                     out.append(template, open, close + 1);
                 }
@@ -818,19 +839,25 @@ public interface MenuAction {
         return out.toString();
     }
 
-    private static MenuAction compileCallAction(String payload, @Nullable MenuRegistry registry) {
+    private static MenuAction compileCallAction(String payload) {
         List<String> tokens = splitTokens(payload);
-        if (tokens.isEmpty()) {
-            return NOOP;
+        if (tokens.isEmpty()) return NOOP;
+        if (tokens.getFirst().indexOf('{') >= 0) {
+            return (ResultAwareAction) (click, player, session, reg) -> {
+                if (player == null) return ActionResult.SKIPPED;
+                String template = tokens.getFirst();
+                List<String> expanded = splitTokens(expandTokens(template, player, session, true, false));
+                if (expanded.isEmpty()) return ActionResult.SKIPPED;
+                List<String> args = new ArrayList<>(expanded.subList(1, expanded.size()));
+                args.addAll(expandArguments(tokens.subList(1, tokens.size()), player, session, reg));
+                return reg.invokeActionNormalized(expanded.getFirst().toLowerCase(Locale.ROOT), args, click, player, session);
+            };
         }
         String actionId = tokens.getFirst().toLowerCase(Locale.ROOT);
-        List<String> args = tokens.size() > 1 ? List.copyOf(tokens.subList(1, tokens.size())) : List.of();
-        return new ResultAwareAction() {
-            @Override
-            public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
-                return reg.invokeActionNormalized(actionId, args, click, player, session);
-            }
-        };
+        List<String> args = List.copyOf(tokens.subList(1, tokens.size()));
+        boolean dynamic = args.stream().anyMatch(arg -> arg.indexOf('{') >= 0 || MenuLocalization.containsLangToken(arg));
+        return (ResultAwareAction) (click, player, session, reg) -> reg.invokeActionNormalized(actionId,
+                dynamic && player != null ? expandArguments(args, player, session, reg) : args, click, player, session);
     }
 
     static List<String> splitTokens(String input) {
@@ -840,6 +867,7 @@ public interface MenuAction {
         List<String> out = new ArrayList<>(4);
         StringBuilder cur = new StringBuilder();
         char quote = 0;
+        boolean token = false;
         for (int i = 0, n = input.length(); i < n; i++) {
             char c = input.charAt(i);
             if (quote != 0) {
@@ -850,16 +878,19 @@ public interface MenuAction {
                 }
             } else if (c == '"' || c == '\'') {
                 quote = c;
+                token = true;
             } else if (Character.isWhitespace(c)) {
-                if (!cur.isEmpty()) {
+                if (token) {
                     out.add(cur.toString());
                     cur.setLength(0);
+                    token = false;
                 }
             } else {
                 cur.append(c);
+                token = true;
             }
         }
-        if (!cur.isEmpty()) {
+        if (token) {
             out.add(cur.toString());
         }
         return out;

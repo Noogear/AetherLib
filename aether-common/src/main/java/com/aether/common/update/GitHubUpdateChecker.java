@@ -1,5 +1,6 @@
 package com.aether.common.update;
 
+import com.google.gson.JsonParser;
 import org.jetbrains.annotations.Nullable;
 
 import java.net.URI;
@@ -10,15 +11,12 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * Lightweight asynchronous GitHub Releases update checker parameterized by {@code owner/repo}.
  */
 public final class GitHubUpdateChecker {
 
-    private static final Pattern TAG_PATTERN = Pattern.compile("\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
     private static volatile @Nullable HttpClient sharedClient;
 
     private final String repoSlug;
@@ -70,9 +68,9 @@ public final class GitHubUpdateChecker {
                 if (response.statusCode() != 200) {
                     return null;
                 }
-                Matcher matcher = TAG_PATTERN.matcher(response.body());
-                if (matcher.find()) {
-                    String tag = matcher.group(1);
+                var tagValue = JsonParser.parseString(response.body()).getAsJsonObject().get("tag_name");
+                if (tagValue != null && tagValue.isJsonPrimitive() && tagValue.getAsJsonPrimitive().isString()) {
+                    String tag = tagValue.getAsString();
                     this.latestVersion = tag;
                     return tag;
                 }

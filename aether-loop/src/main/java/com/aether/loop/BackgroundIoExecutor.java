@@ -6,17 +6,17 @@ import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.Semaphore;
 import java.util.function.Supplier;
 
 /**
- * Dedicated daemon IO thread pool for asynchronous SQLite/SQL operations, skin lookups,
- * HTTP requests, and async GUI page loading, isolated from simulation shards and Netty loops.
+ * Virtual threads for blocking IO, with an optional concurrency limit.
  */
 public final class BackgroundIoExecutor implements Executor, AutoCloseable {
 
     private final ExecutorService executor;
     private final int threadCount;
+    private final Semaphore permits;
 
     public BackgroundIoExecutor(String threadPrefix) {
         this(threadPrefix, defaultThreadCount());
@@ -25,12 +25,14 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
     public BackgroundIoExecutor(String threadPrefix, int threads) {
         Objects.requireNonNull(threadPrefix, "threadPrefix");
         this.threadCount = Math.max(1, threads);
-        AtomicInteger ids = new AtomicInteger(1);
-        this.executor = Executors.newFixedThreadPool(this.threadCount, runnable -> {
-            Thread thread = new Thread(runnable, threadPrefix + "-" + ids.getAndIncrement());
-            thread.setDaemon(true);
-            return thread;
-        });
+        this.permits = new Semaphore(threadCount, true);
+        if (this.threadCount == 1) {
+            var platformFactory = Thread.ofPlatform().daemon(true).name(threadPrefix + "-", 1).factory();
+            this.executor = Executors.newSingleThreadExecutor(platformFactory);
+        } else {
+            var virtualFactory = Thread.ofVirtual().name(threadPrefix + "-", 1).factory();
+            this.executor = Executors.newThreadPerTaskExecutor(virtualFactory);
+        }
     }
 
     public static int defaultThreadCount() {
@@ -43,15 +45,27 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
 
     @Override
     public void execute(Runnable command) {
-        executor.execute(command);
+        Objects.requireNonNull(command, "command");
+        if (threadCount == 1) {
+            executor.execute(command);
+            return;
+        }
+        executor.execute(() -> {
+            permits.acquireUninterruptibly();
+            try {
+                command.run();
+            } finally {
+                permits.release();
+            }
+        });
     }
 
     public CompletableFuture<Void> runAsync(Runnable task) {
-        return CompletableFuture.runAsync(task, executor);
+        return CompletableFuture.runAsync(task, this);
     }
 
     public <T> CompletableFuture<T> supplyAsync(Supplier<T> supplier) {
-        return CompletableFuture.supplyAsync(supplier, executor);
+        return CompletableFuture.supplyAsync(supplier, this);
     }
 
     public void shutdownAndAwait(long timeoutMillis) {

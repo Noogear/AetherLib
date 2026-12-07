@@ -7,9 +7,6 @@ import org.bukkit.plugin.RegisteredServiceProvider;
 import org.bukkit.plugin.ServicesManager;
 import org.jetbrains.annotations.Nullable;
 
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.IdentityHashMap;
@@ -25,7 +22,6 @@ import java.util.function.LongSupplier;
  */
 public final class RegionQuotaService {
 
-    static final String RELOCATED_INTERFACE_SUFFIX = ".aether.protection.RegionQuotaProvider";
     private static final long SERVICES_REFRESH_MS = 5_000L;
 
     private final LongSupplier clockMillis;
@@ -120,7 +116,6 @@ public final class RegionQuotaService {
         return frozen;
     }
 
-    @SuppressWarnings({"rawtypes", "unchecked"})
     static void collectFromServicesManager(
             ServicesManager sm,
             List<RegionQuotaProvider> target,
@@ -132,82 +127,6 @@ public final class RegionQuotaService {
             if (p != null && seenRaw.add(p)) {
                 target.add(p);
             }
-        }
-        for (Class<?> serviceType : sm.getKnownServices()) {
-            if (serviceType == RegionQuotaProvider.class || !matchesRelocatedService(serviceType)) {
-                continue;
-            }
-            Collection<RegisteredServiceProvider<?>> regs = (Collection) sm.getRegistrations((Class) serviceType);
-            for (RegisteredServiceProvider<?> reg : regs) {
-                Object raw = reg.getProvider();
-                if (raw == null || !seenRaw.add(raw)) {
-                    continue;
-                }
-                RegionQuotaProvider bridged = bridgeForeignProvider(serviceType, raw);
-                if (bridged != null) {
-                    target.add(bridged);
-                }
-            }
-        }
-    }
-
-    static boolean matchesRelocatedService(Class<?> serviceType) {
-        String name = serviceType.getName();
-        return name.endsWith(RELOCATED_INTERFACE_SUFFIX) || "com.aether.protection.RegionQuotaProvider".equals(name);
-    }
-
-    static @Nullable RegionQuotaProvider bridgeForeignProvider(Class<?> serviceInterface, Object instance) {
-        try {
-            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-            java.lang.reflect.Method resolveMethod = serviceInterface.getMethod("resolveRegion", Location.class);
-            Class<?> identityClass = resolveMethod.getReturnType();
-            MethodHandle resolveHandle = lookup.unreflect(resolveMethod);
-            MethodHandle providerHandle = lookup.findVirtual(identityClass, "provider", MethodType.methodType(String.class));
-            MethodHandle idHandle = lookup.findVirtual(identityClass, "id", MethodType.methodType(String.class));
-            MethodHandle quotaHandle = null;
-            MethodHandle identityCtor = null;
-            try {
-                java.lang.reflect.Method quotaMethod = serviceInterface.getMethod("resolveQuota", identityClass, String.class);
-                quotaHandle = lookup.unreflect(quotaMethod);
-                identityCtor = lookup.findConstructor(identityClass, MethodType.methodType(void.class, String.class, String.class));
-            } catch (Throwable ignored) {
-            }
-            MethodHandle finalQuotaHandle = quotaHandle;
-            MethodHandle finalIdentityCtor = identityCtor;
-            return new RegionQuotaProvider() {
-                @Override
-                public @Nullable RegionIdentity resolveRegion(@Nullable Location loc) {
-                    try {
-                        Object remoteId = resolveHandle.invoke(instance, loc);
-                        if (remoteId == null) {
-                            return null;
-                        }
-                        String prov = (String) providerHandle.invoke(remoteId);
-                        String id = (String) idHandle.invoke(remoteId);
-                        return (prov != null && !prov.isBlank() && id != null && !id.isBlank())
-                                ? new RegionIdentity(prov, id)
-                                : null;
-                    } catch (Throwable ignored) {
-                        return null;
-                    }
-                }
-
-                @Override
-                public OptionalInt resolveQuota(@Nullable RegionIdentity region, String quotaKey) {
-                    if (finalQuotaHandle == null || finalIdentityCtor == null || region == null) {
-                        return OptionalInt.empty();
-                    }
-                    try {
-                        Object remoteIdentity = finalIdentityCtor.invoke(region.provider(), region.id());
-                        Object res = finalQuotaHandle.invoke(instance, remoteIdentity, quotaKey);
-                        return res instanceof OptionalInt opt ? opt : OptionalInt.empty();
-                    } catch (Throwable ignored) {
-                        return OptionalInt.empty();
-                    }
-                }
-            };
-        } catch (Throwable ignored) {
-            return null;
         }
     }
 }

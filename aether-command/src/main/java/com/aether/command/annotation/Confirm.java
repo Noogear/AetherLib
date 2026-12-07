@@ -10,5 +10,4 @@ import java.lang.annotation.Target;
 public @interface Confirm {
     int timeoutSeconds() default 15;
     String messageKey() default "";
-    boolean preferDialog() default true;
 }

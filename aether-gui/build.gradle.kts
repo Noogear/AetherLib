@@ -1,6 +1,3 @@
-val paperApiVersion: String by project
-val sparrowUiVersion: String by project
-
 dependencies {
     api(project(":aether-item"))
     api(project(":aether-prompt"))
@@ -10,10 +7,11 @@ dependencies {
     api(project(":aether-hook"))
     api(project(":aether-config-core"))
     api(project(":aether-config-paper"))
-    api("net.momirealms:sparrow-ui:$sparrowUiVersion")
-    compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
+    api(libs.sparrow.ui)
+    compileOnly(libs.paper.api)
 
     testImplementation(project(":aether-config-yaml"))
-    testImplementation("net.momirealms:sparrow-ui:$sparrowUiVersion")
-    testImplementation("io.papermc.paper:paper-api:$paperApiVersion")
+    testImplementation(libs.sparrow.ui)
+    testImplementation(libs.paper.api)
+    testImplementation("org.mockito:mockito-core:5.23.0")
 }

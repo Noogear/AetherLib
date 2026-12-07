@@ -5,8 +5,8 @@ import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
 /**
- * Optional UI hook invoked by {@code @Confirm(preferDialog = true)} to present a native Paper
- * 1.21.8+ confirmation Dialog before falling back to clickable MiniMessage chat confirmation.
+ * Optional UI hook invoked by {@code @Confirm} to present a native Paper
+ * Paper 26.3+ confirmation Dialog before falling back to clickable MiniMessage chat confirmation.
  */
 @FunctionalInterface
 public interface ConfirmUiProvider {

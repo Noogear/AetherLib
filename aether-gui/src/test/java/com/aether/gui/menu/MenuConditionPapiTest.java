@@ -41,7 +41,7 @@ class MenuConditionPapiTest {
         };
 
         try {
-            GuiItems.setExternalPlaceholderBackend(backend);
+            GuiItems.setExternalPlaceholderBackend(null, backend);
             MenuCondition rich = MenuCondition.compile("%vault_eco_balance% >= 1000 && %player_world% == 'skyblock'", Map.of());
             assertTrue(rich.test(player, MenuSession.EMPTY));
 
@@ -54,7 +54,7 @@ class MenuConditionPapiTest {
             MenuCondition inCheck = MenuCondition.compile("%player_world% in hub,skyblock,survival", Map.of());
             assertTrue(inCheck.test(player, MenuSession.EMPTY));
         } finally {
-            GuiItems.setExternalPlaceholderBackend(null);
+            GuiItems.setExternalPlaceholderBackend(null, null);
         }
     }
 }

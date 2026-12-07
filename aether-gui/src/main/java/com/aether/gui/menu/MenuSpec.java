@@ -11,9 +11,9 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * Immutable Aether declarative YAML menu blueprint parsed from YAML
- * ({@code title}, {@code title-update}, {@code options}, {@code events}, {@code layout}, {@code icons},
- * and optional menu-specific {@code extra} data).
+ * Immutable Aether declarative YAML menu blueprint
+ * ({@code title}, {@code title-update}, {@code options}, {@code events}, single or multi-page/multi-tab
+ * {@code layout}, shared {@code icons} pool, and optional menu-specific {@code extra} data).
  */
 public record MenuSpec(
         String id,
@@ -21,13 +21,21 @@ public record MenuSpec(
         int titleUpdateTicks,
         long minClickDelayMs,
         boolean backOnClose,
-        List<String> openActions,
-        List<String> closeActions,
+        List<MenuReactionSpec> openActions,
+        List<MenuReactionSpec> closeActions,
         List<String> layout,
         Map<Character, MenuIconSpec> icons,
         Map<String, Object> extra,
-        MenuType type
+        MenuType type,
+        Map<String, List<String>> layouts,
+        String defaultLayout,
+        RenderType renderType,
+        @Nullable DialogSpec dialog
 ) {
+    public enum RenderType { WINDOW, DIALOG }
+
+    public record DialogSpec(String body, char yesIcon, char noIcon, @Nullable String destructiveIf) {}
+
     public enum MenuType {
         CHEST(9, 1, 6),
         HOPPER(5, 1, 1),
@@ -78,10 +86,46 @@ public record MenuSpec(
         minClickDelayMs = Math.max(0L, minClickDelayMs);
         openActions = openActions != null ? List.copyOf(openActions) : List.of();
         closeActions = closeActions != null ? List.copyOf(closeActions) : List.of();
-        layout = layout != null ? List.copyOf(layout) : List.of();
         icons = icons != null ? Collections.unmodifiableMap(new LinkedHashMap<>(icons)) : Map.of();
         extra = extra != null ? Collections.unmodifiableMap(new LinkedHashMap<>(extra)) : Map.of();
         type = type != null ? type : MenuType.CHEST;
+        renderType = renderType != null ? renderType : RenderType.WINDOW;
+
+        Map<String, List<String>> normLayouts = new LinkedHashMap<>();
+        if (layouts != null && !layouts.isEmpty()) {
+            layouts.forEach((k, rows) -> {
+                if (k != null && !k.isBlank() && rows != null) {
+                    normLayouts.put(k.trim().toLowerCase(Locale.ROOT), List.copyOf(rows));
+                }
+            });
+        }
+        if (normLayouts.isEmpty() && layout != null && !layout.isEmpty()) {
+            normLayouts.put("0", List.copyOf(layout));
+        }
+        layouts = Collections.unmodifiableMap(normLayouts);
+
+        String requestedDefault = (defaultLayout != null && !defaultLayout.isBlank())
+                ? defaultLayout.trim().toLowerCase(Locale.ROOT)
+                : null;
+        if (requestedDefault != null && layouts.containsKey(requestedDefault)) {
+            defaultLayout = requestedDefault;
+        } else {
+            defaultLayout = layouts.isEmpty() ? null : layouts.keySet().iterator().next();
+        }
+        layout = defaultLayout != null
+                ? layouts.getOrDefault(defaultLayout, List.of())
+                : (layout != null ? List.copyOf(layout) : List.of());
+    }
+
+    public boolean isMultiLayout() {
+        return layouts.size() > 1;
+    }
+
+    public List<String> layoutRows(String layoutId) {
+        if (layoutId == null || layoutId.isBlank()) {
+            return layout;
+        }
+        return layouts.getOrDefault(layoutId.trim().toLowerCase(Locale.ROOT), layout);
     }
 
     public String primaryTitle() {
@@ -136,8 +180,16 @@ public record MenuSpec(
     }
 
     public int countSymbol(char symbol) {
+        return countSymbolInRows(layout, symbol);
+    }
+
+    public int countSymbol(String layoutId, char symbol) {
+        return countSymbolInRows(layoutRows(layoutId), symbol);
+    }
+
+    public static int countSymbolInRows(List<String> rows, char symbol) {
         int count = 0;
-        for (String row : layout) {
+        for (String row : rows) {
             if (row == null) continue;
             for (int i = 0; i < row.length(); i++) {
                 if (row.charAt(i) == symbol) count++;
@@ -146,8 +198,8 @@ public record MenuSpec(
         return count;
     }
 
-    public boolean hasSymbol(char symbol) {
-        for (String row : layout) {
+    public static boolean rowsContainSymbol(List<String> rows, char symbol) {
+        for (String row : rows) {
             if (row != null && row.indexOf(symbol) >= 0) {
                 return true;
             }
@@ -155,14 +207,42 @@ public record MenuSpec(
         return false;
     }
 
+    public boolean hasSymbol(char symbol) {
+        for (List<String> rows : layouts.values()) {
+            if (rowsContainSymbol(rows, symbol)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     boolean hasValidLayout() {
-        return layout.size() >= type.minRows() && layout.size() <= type.maxRows()
-                && layout.stream().allMatch(row -> row.length() == type.expectedWidth());
+        if (renderType == RenderType.DIALOG && layouts.isEmpty()) {
+            return true;
+        }
+        if (layouts.isEmpty()) {
+            return false;
+        }
+        int expectedRows = -1;
+        for (List<String> rows : layouts.values()) {
+            if (rows.size() < type.minRows() || rows.size() > type.maxRows()) {
+                return false;
+            }
+            if (!rows.stream().allMatch(row -> row != null && row.length() == type.expectedWidth())) {
+                return false;
+            }
+            if (expectedRows < 0) {
+                expectedRows = rows.size();
+            } else if (rows.size() != expectedRows) {
+                return false;
+            }
+        }
+        return true;
     }
 
     String layoutError() {
         return "Menu '" + id + "' (" + type + ") requires " + type.minRows() + "–" + type.maxRows()
-                + " rows of " + type.expectedWidth() + " slots each";
+                + " rows of " + type.expectedWidth() + " slots each (multi-layout pages must share identical row count)";
     }
 
     public List<String> sanitizedLayoutList(List<String> fallback) {
@@ -190,7 +270,7 @@ public record MenuSpec(
         MenuIconSpec fillerIcon = new MenuIconSpec(
                 '#', null, GuiItemSpec.filler(defaultFiller.name()),
                 0, false, -1L, List.of(), Map.of(), null,
-                null, null, false, null, null
+                null, null, false, null, null, null, null
         );
         return new MenuSpec(
                 id,
@@ -203,7 +283,7 @@ public record MenuSpec(
                 defaultRows,
                 Map.of('#', fillerIcon),
                 Map.of(),
-                MenuType.CHEST
+                MenuType.CHEST, null, null, RenderType.WINDOW, null
         );
     }
 

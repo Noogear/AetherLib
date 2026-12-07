@@ -2,9 +2,7 @@ package com.aether.loop;
 
 import org.jetbrains.annotations.Nullable;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -27,13 +25,18 @@ public final class ShardedEventLoop {
     private final int shardIndex;
     private final long phaseOffsetNanos;
     private final String name;
-    private final FrameFlusher frameFlusher;
-    private final Object frameBuffer;
+    private volatile FrameFlusher configuredFlusher;
+    private FrameFlusher frameFlusher;
+    private Object frameBuffer;
     private final Consumer<Throwable> errorHandler;
 
+    private static final Runnable[] EMPTY_TASKS = new Runnable[0];
+
     private final ConcurrentLinkedQueue<Runnable> commandQueue = new ConcurrentLinkedQueue<>();
+    private final Map<UUID, Registration> registrations = new LinkedHashMap<>();
     private final Map<UUID, Runnable> tickables = new LinkedHashMap<>();
-    private final List<Runnable> tickBuffer = new ArrayList<>();
+    private Runnable[] activeSnapshot = EMPTY_TASKS;
+    private boolean snapshotDirty = false;
     private final TickWheel tickWheel = new TickWheel();
 
     private final AtomicBoolean running = new AtomicBoolean(false);
@@ -59,6 +62,7 @@ public final class ShardedEventLoop {
         this.phaseOffsetNanos = normalized > 1 ? (TICK_NANOS * this.shardIndex) / normalized : 0L;
         this.name = name;
         this.frameFlusher = frameFlusher != null ? frameFlusher : FrameFlusher.NOOP;
+        this.configuredFlusher = this.frameFlusher;
         this.frameBuffer = this.frameFlusher.createFrameBuffer();
         this.errorHandler = errorHandler != null ? errorHandler : Throwable::printStackTrace;
     }
@@ -144,6 +148,19 @@ public final class ShardedEventLoop {
         return lastFlushedCount;
     }
 
+    void setFrameFlusher(FrameFlusher flusher) {
+        configuredFlusher = flusher;
+    }
+
+    private int runInFrame(Runnable work) {
+        FrameFlusher configured = configuredFlusher;
+        if (frameFlusher != configured) {
+            frameFlusher = configured;
+            frameBuffer = configured.createFrameBuffer();
+        }
+        return frameFlusher.runInFrame(frameBuffer, work);
+    }
+
     public void execute(Runnable command) {
         if (command == null || stopped.get()) {
             return;
@@ -157,31 +174,92 @@ public final class ShardedEventLoop {
         wakeIfParked();
     }
 
-    public void registerTickable(UUID id, Runnable tickTask) {
+    public interface TickHandle {
+        UUID id();
+        boolean isPaused();
+        boolean isCancelled();
+        void pause();
+        void resume();
+        void cancel();
+        void cancel(@Nullable Runnable onCancelled);
+    }
+
+    public TickHandle registerTickHandle(UUID id, Runnable tickTask) {
+        return registerTickHandle(id, tickTask, false);
+    }
+
+    public TickHandle registerTickHandle(UUID id, Runnable tickTask, boolean startPaused) {
+        Registration registration = new Registration(id, tickTask, startPaused);
         execute(() -> {
-            tickables.put(id, tickTask);
-            activeCount = tickables.size();
-        });
-    }
-
-    public void unregisterTickable(UUID id) {
-        unregisterTickable(id, null);
-    }
-
-    public void unregisterTickable(UUID id, @Nullable Runnable onUnregistered) {
-        if (stopped.get() || !running.get()) {
-            if (onUnregistered != null) {
-                safeRun(onUnregistered);
+            Registration previous = registrations.put(id, registration);
+            if (previous != null) {
+                previous.cancelled = true;
             }
-            return;
+            registration.updateActive();
+        });
+        return registration;
+    }
+
+    private final class Registration implements TickHandle {
+        private final UUID id;
+        private final Runnable task;
+        private volatile boolean paused;
+        private volatile boolean cancelled;
+
+        Registration(UUID id, Runnable task, boolean paused) {
+            this.id = java.util.Objects.requireNonNull(id);
+            this.task = java.util.Objects.requireNonNull(task);
+            this.paused = paused;
         }
-        execute(() -> {
-            tickables.remove(id);
-            activeCount = tickables.size();
-            if (onUnregistered != null) {
-                safeRun(onUnregistered);
+
+        @Override public UUID id() { return id; }
+        @Override public boolean isPaused() { return paused; }
+        @Override public boolean isCancelled() { return cancelled || stopped.get(); }
+
+        @Override public void pause() { setPaused(true); }
+        @Override public void resume() { setPaused(false); }
+        @Override public void cancel() { cancel(null); }
+
+        private void setPaused(boolean value) {
+            execute(() -> {
+                if (registrations.get(id) == this && paused != value) {
+                    paused = value;
+                    updateActive();
+                }
+            });
+        }
+
+        private void updateActive() {
+            if (paused) {
+                tickables.remove(id);
+            } else {
+                tickables.put(id, task);
             }
-        });
+            snapshotDirty = true;
+            activeCount = tickables.size();
+        }
+
+        @Override
+        public void cancel(@Nullable Runnable onCancelled) {
+            if (stopped.get() || !running.get()) {
+                cancelled = true;
+                if (onCancelled != null) safeRun(onCancelled);
+                return;
+            }
+            execute(() -> {
+                remove();
+                if (onCancelled != null) safeRun(onCancelled);
+            });
+        }
+
+        private void remove() {
+            cancelled = true;
+            if (registrations.remove(id, this)) {
+                tickables.remove(id);
+                snapshotDirty = true;
+                activeCount = tickables.size();
+            }
+        }
     }
 
     public TickWheel.TimerHandle scheduleDelayed(Runnable task, long delayTicks) {
@@ -222,39 +300,46 @@ public final class ShardedEventLoop {
         }
     }
 
+    private boolean lastFrameTicked;
+    private long lastFrameTickStart;
+
+    private void tick() {
+        long start = System.nanoTime();
+        lastFrameTicked = true;
+        lastFrameTickStart = start;
+        tickWheel.advanceOneTick(errorHandler);
+        if (!tickables.isEmpty()) {
+            if (snapshotDirty) {
+                activeSnapshot = tickables.values().toArray(EMPTY_TASKS);
+                snapshotDirty = false;
+            }
+            for (Runnable task : activeSnapshot) {
+                safeRun(task);
+            }
+        }
+        drainCommands();
+        lastTickDurationNanos = System.nanoTime() - start;
+    }
+
     private void runLoop() {
         long nextTickNanos = System.nanoTime() + TICK_NANOS + phaseOffsetNanos;
         while (running.get()) {
-            boolean didTick = false;
-            frameFlusher.beginFrame(frameBuffer);
-            try {
+            long deadline = nextTickNanos;
+            int flushed = runInFrame(() -> {
                 drainCommands();
-
-                long now = System.nanoTime();
-                if (now >= nextTickNanos) {
-                    didTick = true;
-                    long tickStart = now;
-                    tickWheel.advanceOneTick(errorHandler);
-                    if (!tickables.isEmpty()) {
-                        tickBuffer.clear();
-                        tickBuffer.addAll(tickables.values());
-                        for (int i = 0, size = tickBuffer.size(); i < size; i++) {
-                            safeRun(tickBuffer.get(i));
-                        }
-                        tickBuffer.clear();
-                    }
-                    drainCommands();
-                    lastTickDurationNanos = System.nanoTime() - tickStart;
-                    nextTickNanos += TICK_NANOS;
-                    if (nextTickNanos < now - TICK_NANOS) {
-                        nextTickNanos = now + TICK_NANOS;
-                    }
+                if (System.nanoTime() >= deadline) {
+                    tick();
                 }
-            } finally {
-                int flushed = frameFlusher.endFrame();
-                if (didTick || flushed > 0) {
-                    lastFlushedCount = flushed;
+            });
+            if (lastFrameTicked || flushed > 0) {
+                lastFlushedCount = flushed;
+            }
+            if (lastFrameTicked) {
+                nextTickNanos += TICK_NANOS;
+                if (nextTickNanos < lastFrameTickStart - TICK_NANOS) {
+                    nextTickNanos = lastFrameTickStart + TICK_NANOS;
                 }
+                lastFrameTicked = false;
             }
 
             if (!commandQueue.isEmpty()) {
@@ -288,14 +373,9 @@ public final class ShardedEventLoop {
                 }
                 long elapsedTicks = Math.max(0L, (System.nanoTime() - parkStart) / TICK_NANOS);
                 if (elapsedTicks > 0L) {
-                    frameFlusher.beginFrame(frameBuffer);
-                    try {
-                        tickWheel.advanceBy(elapsedTicks, errorHandler);
-                    } finally {
-                        int flushed = frameFlusher.endFrame();
-                        if (flushed > 0) {
-                            lastFlushedCount = flushed;
-                        }
+                    int resumedFlush = runInFrame(() -> tickWheel.advanceBy(elapsedTicks, errorHandler));
+                    if (resumedFlush > 0) {
+                        lastFlushedCount = resumedFlush;
                     }
                 }
                 nextTickNanos = System.nanoTime() + TICK_NANOS + phaseOffsetNanos;
@@ -315,13 +395,11 @@ public final class ShardedEventLoop {
             }
         }
 
-        frameFlusher.beginFrame(frameBuffer);
-        try {
-            drainCommands();
-        } finally {
-            frameFlusher.endFrame();
-        }
+        runInFrame(this::drainCommands);
+        registrations.clear();
         tickables.clear();
+        activeSnapshot = EMPTY_TASKS;
+        snapshotDirty = false;
         tickWheel.clear();
         activeCount = 0;
     }

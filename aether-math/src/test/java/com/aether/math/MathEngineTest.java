@@ -129,6 +129,19 @@ class MathEngineTest {
         MathEngine.compile("x + 2", "x");
         MathEngine.compile("x + 3", "x");
         assertEquals(2, MathEngine.cacheSize());
+
+        MathEngine.setMaxCacheSize(0);
+        assertTrue(MathEngine.getMaxCacheSize() > 0);
+        var first = MathEngine.compile("x * 7 + 3", "x");
+        var second = MathEngine.compile("x * 7 + 3", "x");
+        assertSame(first, second);
+    }
+
+    @Test
+    void generatedClassFileBytecodeVerifiesCleanly() {
+        var cf = java.lang.classfile.ClassFile.of();
+        assertTrue(cf.verify(MathEngine.compileSpecializedBytesForTest("sin(x) + {y:-2} > 0 ? x / y : sqrt(x)", true, "x", "y")).isEmpty());
+        assertTrue(cf.verify(MathEngine.compileSpecializedBytesForTest("(a + a + b) * (c + d + a) - b", false, "a", "b", "c", "d")).isEmpty());
     }
 
     @Test

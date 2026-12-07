@@ -3,6 +3,7 @@ package com.aether.gui;
 import com.aether.gui.menu.CompiledMenu;
 import com.aether.gui.menu.MenuIconSpec;
 import com.aether.gui.menu.MenuRegistry;
+import com.aether.gui.menu.MenuReactionSpec;
 import com.aether.gui.menu.MenuSpec;
 import com.aether.gui.papi.PapiSignals;
 import com.aether.item.GuiItemSpec;
@@ -29,14 +30,15 @@ class SparrowV2FeaturesTest {
         MenuRegistry registry = new MenuRegistry();
         registry.registerAction("ping", ctx -> {});
         MenuIconSpec border = new MenuIconSpec('#', null, GuiItemSpec.filler("GRAY_STAINED_GLASS_PANE"),
-                0, false, -1L, List.of(), Map.of(), null, null, null, false, null, null);
+                0, false, -1L, List.of(), Map.of(), null, null, null, false, null, null, null, null);
         MenuIconSpec btn = new MenuIconSpec('A', null,
                 GuiItemSpec.of("DIAMOND", "<green>Click Me", List.of("<gray>Line 1")),
-                0, false, 100L, List.of(), Map.of("all", List.of("call: ping")),
-                null, null, null, false, null, null);
+                0, false, 100L, List.of(), Map.of("all", List.of(new MenuReactionSpec.ActionLine("call: ping"))),
+                null, null, null, false, null, null, null, null);
         MenuSpec spec = new MenuSpec(
                 "shared_test", List.of("<gold>Test"), 0, 100L, false, List.of(), List.of(),
-                List.of("####A####"), Map.of('#', border, 'A', btn), Map.of(), MenuSpec.MenuType.CHEST
+                List.of("####A####"), Map.of('#', border, 'A', btn), Map.of(), MenuSpec.MenuType.CHEST,
+                null, null, MenuSpec.RenderType.WINDOW, null
         );
         CompiledMenu compiled = registry.compile(spec);
         assertEquals(CompiledMenu.PaneSharingMode.SHARED_PANE, compiled.sharingMode());
@@ -52,10 +54,11 @@ class SparrowV2FeaturesTest {
         MenuRegistry registry = new MenuRegistry();
         MenuIconSpec bad = new MenuIconSpec('A', null,
                 GuiItemSpec.of("STONE", "<click:run_command:'/is>Broken", List.of()),
-                0, false, -1L, List.of(), Map.of(), null, null, null, false, null, null);
+                0, false, -1L, List.of(), Map.of(), null, null, null, false, null, null, null, null);
         MenuSpec spec = new MenuSpec(
                 "bad_mm", List.of("<gold>OK"), 0, 0L, false, List.of(), List.of(),
-                List.of("AAAAAAAAA"), Map.of('A', bad), Map.of(), MenuSpec.MenuType.CHEST
+                List.of("AAAAAAAAA"), Map.of('A', bad), Map.of(), MenuSpec.MenuType.CHEST,
+                null, null, MenuSpec.RenderType.WINDOW, null
         );
         List<String> issues = registry.validateMenuSpec(spec, Set.of("bad_mm"));
         assertFalse(issues.isEmpty(), "Menu linter must catch broken MiniMessage markup");

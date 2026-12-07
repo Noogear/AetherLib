@@ -9,35 +9,35 @@ import java.util.Map;
 import java.util.UUID;
 
 /**
- * Lightweight, re-entrant, thread-local deduplication scope for a single GUI render,
+ * Lightweight, re-entrant, lexically scoped deduplication scope for a single GUI render,
  * hologram refresh pass, or multi-channel rich message delivery.
  */
-public final class PlaceholderEvalScope implements AutoCloseable {
+public final class PlaceholderEvalScope {
 
     private static final int MAX_ENTRIES = 4096;
     private static final String NULL_SENTINEL = new String("\u0000NULL");
-    private static final PlaceholderEvalScope REENTRANT_NOOP = new PlaceholderEvalScope(false);
-    private static final ThreadLocal<@Nullable PlaceholderEvalScope> ACTIVE = new ThreadLocal<>();
+    private static final ScopedValue<PlaceholderEvalScope> ACTIVE = ScopedValue.newInstance();
 
-    private final boolean ownsScope;
     private @Nullable Map<EvalKey, String> cache;
     private @Nullable Map<Object, Object> frameAttrs;
 
-    private PlaceholderEvalScope(boolean ownsScope) {
-        this.ownsScope = ownsScope;
+    private PlaceholderEvalScope() {
     }
 
-    public static PlaceholderEvalScope open() {
-        if (ACTIVE.get() != null) {
-            return REENTRANT_NOOP;
+    public static void run(Runnable action) {
+        if (ACTIVE.isBound()) {
+            action.run();
+        } else {
+            ScopedValue.where(ACTIVE, new PlaceholderEvalScope()).run(action);
         }
-        PlaceholderEvalScope scope = new PlaceholderEvalScope(true);
-        ACTIVE.set(scope);
-        return scope;
+    }
+
+    public static <T> T call(java.util.function.Supplier<T> action) {
+        return ACTIVE.isBound() ? action.get() : ScopedValue.where(ACTIVE, new PlaceholderEvalScope()).call(action::get);
     }
 
     public static @Nullable PlaceholderEvalScope current() {
-        return ACTIVE.get();
+        return ACTIVE.isBound() ? ACTIVE.get() : null;
     }
 
     public @Nullable String resolveStandard(
@@ -163,19 +163,6 @@ public final class PlaceholderEvalScope implements AutoCloseable {
             frameAttrs.put(key, computed);
         }
         return computed;
-    }
-
-    @Override
-    public void close() {
-        if (ownsScope) {
-            ACTIVE.remove();
-            if (cache != null) {
-                cache.clear();
-            }
-            if (frameAttrs != null) {
-                frameAttrs.clear();
-            }
-        }
     }
 
     private record EvalKey(

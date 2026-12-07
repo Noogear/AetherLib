@@ -1,0 +1,29 @@
+name: AetherLib
+version: '${version}'
+main: com.aether.plugin.AetherLibPlugin
+loader: com.aether.plugin.AetherLibLoader
+api-version: '26.3'
+folia-supported: true
+load: STARTUP
+authors: [Aether]
+dependencies:
+  server:
+    packetevents: {load: BEFORE, required: true, join-classpath: true}
+    PlaceholderAPI: {load: BEFORE, required: false, join-classpath: true}
+    Vault: {load: BEFORE, required: false, join-classpath: true}
+    VaultUnlocked: {load: BEFORE, required: false, join-classpath: true}
+    CraftEngine: {load: BEFORE, required: false, join-classpath: true}
+    ItemsAdder: {load: BEFORE, required: false, join-classpath: true}
+    Nexo: {load: BEFORE, required: false, join-classpath: true}
+    Oraxen: {load: BEFORE, required: false, join-classpath: true}
+    WorldGuard: {load: BEFORE, required: false, join-classpath: true}
+    Residence: {load: BEFORE, required: false, join-classpath: true}
+    GriefPrevention: {load: BEFORE, required: false, join-classpath: true}
+    Lands: {load: BEFORE, required: false, join-classpath: true}
+    PlotSquared: {load: BEFORE, required: false, join-classpath: true}
+    Towny: {load: BEFORE, required: false, join-classpath: true}
+    FastAsyncWorldEdit: {load: BEFORE, required: false, join-classpath: true}
+    RoseStacker: {load: BEFORE, required: false, join-classpath: true}
+permissions:
+  aetherlib.admin:
+    default: op

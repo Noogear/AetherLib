@@ -1,6 +1,10 @@
 package com.aether.hook.placeholder;
 
+import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.text.placeholder.ExternalPlaceholderBackend;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import com.aether.hook.DeferredPluginHook;
 import me.clip.placeholderapi.expansion.Cacheable;
 import me.clip.placeholderapi.expansion.Cleanable;
@@ -43,16 +47,8 @@ public final class ModularPlaceholderBridge {
         @Nullable String resolve(Player viewer, Player target, String params);
     }
 
-    private record RelCacheKey(UUID targetId, String params) {
-    }
-
-    private record CacheEntry(@Nullable String value, long expiresAtMs) {
-    }
-
     private static final int MAX_GLOBAL_CACHE_ENTRIES = 512;
     private static final int MAX_PLAYER_CACHE_BUCKETS = 4096;
-    private static final int MAX_PER_PLAYER_CACHE_ENTRIES = 128;
-    private static final int MAX_PER_VIEWER_REL_ENTRIES = 1024;
 
     private final String identifier;
     private final String author;
@@ -68,10 +64,24 @@ public final class ModularPlaceholderBridge {
     private final ConcurrentHashMap<String, PlaceholderResolver> namespaces = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> namespaceCacheTtls = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RelationalResolver> relationalNamespaces = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, CacheEntry> globalCache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, ConcurrentHashMap<String, CacheEntry>> playerCaches = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, ConcurrentHashMap<RelCacheKey, CacheEntry>> relationalCaches = new ConcurrentHashMap<>();
+    private final Cache<String, CacheEntry> globalCache = newEntryCache(MAX_GLOBAL_CACHE_ENTRIES);
+    private final Cache<PlayerCacheKey, CacheEntry> playerCache = newEntryCache(MAX_PLAYER_CACHE_BUCKETS * 64);
+    private final Cache<FullRelCacheKey, CacheEntry> relationalCache = newEntryCache(MAX_PLAYER_CACHE_BUCKETS * 64);
     private final CopyOnWriteArraySet<String> placeholderDocs = new CopyOnWriteArraySet<>();
+
+    private static <K> Cache<K, CacheEntry> newEntryCache(int maxSize) {
+        return Caffeine.newBuilder()
+                .maximumSize(maxSize)
+                .expireAfter(Expiry.<K, CacheEntry>writing((_, entry) ->
+                        java.time.Duration.ofMillis(entry.ttlMs())))
+                .build();
+    }
+
+    private record PlayerCacheKey(UUID playerId, String params) {
+    }
+
+    private record FullRelCacheKey(UUID viewerId, UUID targetId, String params) {
+    }
 
     private volatile @Nullable Object activeExpansion;
 
@@ -102,10 +112,10 @@ public final class ModularPlaceholderBridge {
     public void setOutboundCacheTtlMs(long ttlMs) {
         this.outboundCacheTtlMs = Math.max(0L, ttlMs);
         if (this.outboundCacheTtlMs == 0L) {
-            globalCache.clear();
-            playerCaches.clear();
+            globalCache.invalidateAll();
+            playerCache.invalidateAll();
             if (this.relationalCacheTtlOverrideMs < 0L) {
-                relationalCaches.clear();
+                relationalCache.invalidateAll();
             }
         }
     }
@@ -121,7 +131,7 @@ public final class ModularPlaceholderBridge {
     public void setRelationalCacheTtlMs(long ttlMs) {
         this.relationalCacheTtlOverrideMs = Math.max(0L, ttlMs);
         if (this.relationalCacheTtlOverrideMs == 0L) {
-            relationalCaches.clear();
+            relationalCache.invalidateAll();
         }
     }
 
@@ -220,17 +230,17 @@ public final class ModularPlaceholderBridge {
     }
 
     public void invalidateCache() {
-        globalCache.clear();
-        playerCaches.clear();
-        relationalCaches.clear();
+        globalCache.invalidateAll();
+        playerCache.invalidateAll();
+        relationalCache.invalidateAll();
     }
 
     public void invalidatePlayerCache(@Nullable UUID playerId) {
         if (playerId == null) {
             return;
         }
-        playerCaches.remove(playerId);
-        relationalCaches.remove(playerId);
+        playerCache.asMap().keySet().removeIf(k -> playerId.equals(k.playerId()));
+        relationalCache.asMap().keySet().removeIf(k -> playerId.equals(k.viewerId()));
     }
 
     /**
@@ -247,14 +257,10 @@ public final class ModularPlaceholderBridge {
         }
         String norm = namespace.trim().toLowerCase(Locale.ROOT);
         String prefix = norm + "_";
-        ConcurrentHashMap<String, CacheEntry> bucket = playerCaches.get(playerId);
-        if (bucket != null) {
-            bucket.keySet().removeIf(key -> key.equals(norm) || key.startsWith(prefix));
-        }
-        ConcurrentHashMap<RelCacheKey, CacheEntry> relBucket = relationalCaches.get(playerId);
-        if (relBucket != null) {
-            relBucket.keySet().removeIf(k -> k.params().equals(norm) || k.params().startsWith(prefix));
-        }
+        playerCache.asMap().keySet().removeIf(k -> playerId.equals(k.playerId())
+                && (k.params().equals(norm) || k.params().startsWith(prefix)));
+        relationalCache.asMap().keySet().removeIf(k -> playerId.equals(k.viewerId())
+                && (k.params().equals(norm) || k.params().startsWith(prefix)));
     }
 
     /**
@@ -268,24 +274,17 @@ public final class ModularPlaceholderBridge {
         }
         String norm = namespace.trim().toLowerCase(Locale.ROOT);
         String prefix = norm + "_";
-        globalCache.keySet().removeIf(key -> key.equals(norm) || key.startsWith(prefix));
-        for (ConcurrentHashMap<String, CacheEntry> bucket : playerCaches.values()) {
-            bucket.keySet().removeIf(key -> key.equals(norm) || key.startsWith(prefix));
-        }
-        for (ConcurrentHashMap<RelCacheKey, CacheEntry> relBucket : relationalCaches.values()) {
-            relBucket.keySet().removeIf(k -> k.params().equals(norm) || k.params().startsWith(prefix));
-        }
+        globalCache.asMap().keySet().removeIf(key -> key.equals(norm) || key.startsWith(prefix));
+        playerCache.asMap().keySet().removeIf(k -> k.params().equals(norm) || k.params().startsWith(prefix));
+        relationalCache.asMap().keySet().removeIf(k -> k.params().equals(norm) || k.params().startsWith(prefix));
     }
 
     public void invalidateRelational(@Nullable UUID playerId) {
         if (playerId == null) {
-            relationalCaches.clear();
+            relationalCache.invalidateAll();
             return;
         }
-        relationalCaches.remove(playerId);
-        for (ConcurrentHashMap<RelCacheKey, CacheEntry> relBucket : relationalCaches.values()) {
-            relBucket.keySet().removeIf(k -> playerId.equals(k.targetId()));
-        }
+        relationalCache.asMap().keySet().removeIf(k -> playerId.equals(k.viewerId()) || playerId.equals(k.targetId()));
     }
 
     /**
@@ -303,16 +302,17 @@ public final class ModularPlaceholderBridge {
         String matchedNs = matchNamespace(norm, namespaces, hasMultiSegmentNamespace);
         long effectiveTtl = resolveEffectiveTtl(matchedNs);
         UUID playerId = player != null ? player.getUniqueId() : null;
-        ConcurrentHashMap<String, CacheEntry> bucket = null;
-        long nowMs = 0L;
+        PlayerCacheKey playerKey = null;
         if (effectiveTtl > 0L) {
-            nowMs = System.currentTimeMillis();
-            bucket = playerId != null ? playerCaches.get(playerId) : globalCache;
-            if (bucket != null) {
-                CacheEntry entry = bucket.get(norm);
-                if (entry != null && nowMs < entry.expiresAtMs()) {
-                    return entry.value();
-                }
+            CacheEntry entry;
+            if (playerId != null) {
+                playerKey = new PlayerCacheKey(playerId, norm);
+                entry = playerCache.getIfPresent(playerKey);
+            } else {
+                entry = globalCache.getIfPresent(norm);
+            }
+            if (entry != null) {
+                return entry.value();
             }
         }
 
@@ -332,14 +332,19 @@ public final class ModularPlaceholderBridge {
         }
 
         if (effectiveTtl > 0L) {
-            storeStandardCache(playerId, bucket, norm, result, nowMs, effectiveTtl);
+            CacheEntry entry = new CacheEntry(result, effectiveTtl);
+            if (playerKey != null) {
+                playerCache.put(playerKey, entry);
+            } else {
+                globalCache.put(norm, entry);
+            }
         }
         return result;
     }
 
     /**
      * Resolves a relational placeholder parameter string ({@code %rel_<id>_<params>%}) in O(1),
-     * backed by a per-viewer short-TTL cache to protect against O(N^2) TAB/nametag refreshes.
+     * backed by a bounded short-TTL Caffeine cache to protect against O(N^2) TAB/nametag refreshes.
      */
     public @Nullable String resolveRelational(
             @Nullable Player viewer,
@@ -355,20 +360,12 @@ public final class ModularPlaceholderBridge {
         }
 
         long effectiveTtl = relationalCacheTtlMs();
-        UUID viewerId = viewer.getUniqueId();
-        UUID targetId = target.getUniqueId();
-        ConcurrentHashMap<RelCacheKey, CacheEntry> viewerBucket = null;
-        RelCacheKey relKey = null;
-        long nowMs = 0L;
+        FullRelCacheKey relKey = null;
         if (effectiveTtl > 0L) {
-            nowMs = System.currentTimeMillis();
-            relKey = new RelCacheKey(targetId, norm);
-            viewerBucket = relationalCaches.get(viewerId);
-            if (viewerBucket != null) {
-                CacheEntry entry = viewerBucket.get(relKey);
-                if (entry != null && nowMs < entry.expiresAtMs()) {
-                    return entry.value();
-                }
+            relKey = new FullRelCacheKey(viewer.getUniqueId(), target.getUniqueId(), norm);
+            CacheEntry entry = relationalCache.getIfPresent(relKey);
+            if (entry != null) {
+                return entry.value();
             }
         }
 
@@ -389,7 +386,7 @@ public final class ModularPlaceholderBridge {
         }
 
         if (effectiveTtl > 0L && relKey != null) {
-            storeRelationalCache(viewerId, viewerBucket, relKey, result, nowMs, effectiveTtl);
+            relationalCache.put(relKey, new CacheEntry(result, effectiveTtl));
         }
         return result;
     }
@@ -454,96 +451,21 @@ public final class ModularPlaceholderBridge {
      */
     public static ExternalPlaceholderBackend attachExternalEngine(Plugin owner) {
         LockFreePapiEngine engine = LockFreePapiEngine.instance();
-        engine.attach(owner);
+        engine.attach(AetherServiceHub.hostFor(owner));
         return engine;
     }
 
     public static void detachExternalEngine(Plugin owner) {
-        LockFreePapiEngine.instance().detach(owner);
+        if (AetherServiceHub.hostFor(owner) == owner) {
+            LockFreePapiEngine.instance().detach(owner);
+        }
     }
 
     public static ExternalPlaceholderBackend externalBackend() {
         return LockFreePapiEngine.instance();
     }
 
-    private void storeStandardCache(
-            @Nullable UUID playerId,
-            @Nullable ConcurrentHashMap<String, CacheEntry> existingBucket,
-            String norm,
-            @Nullable String result,
-            long nowMs,
-            long effectiveTtl
-    ) {
-        ConcurrentHashMap<String, CacheEntry> bucket = existingBucket;
-        if (playerId == null) {
-            bucket = globalCache;
-            if (bucket.size() >= MAX_GLOBAL_CACHE_ENTRIES && !bucket.containsKey(norm)) {
-                evictExpiredEntries(bucket, nowMs);
-                if (bucket.size() >= MAX_GLOBAL_CACHE_ENTRIES) {
-                    bucket.clear();
-                }
-            }
-            bucket.put(norm, new CacheEntry(result, nowMs + effectiveTtl));
-            return;
-        }
-        if (bucket == null) {
-            if (playerCaches.size() >= MAX_PLAYER_CACHE_BUCKETS) {
-                evictExpiredBuckets(playerCaches, nowMs);
-                if (playerCaches.size() >= MAX_PLAYER_CACHE_BUCKETS) {
-                    return;
-                }
-            }
-            bucket = playerCaches.computeIfAbsent(playerId, k -> new ConcurrentHashMap<>());
-        }
-        if (bucket.size() >= MAX_PER_PLAYER_CACHE_ENTRIES && !bucket.containsKey(norm)) {
-            evictExpiredEntries(bucket, nowMs);
-            if (bucket.size() >= MAX_PER_PLAYER_CACHE_ENTRIES) {
-                bucket.clear();
-            }
-        }
-        bucket.put(norm, new CacheEntry(result, nowMs + effectiveTtl));
-    }
-
-    private void storeRelationalCache(
-            UUID viewerId,
-            @Nullable ConcurrentHashMap<RelCacheKey, CacheEntry> existingBucket,
-            RelCacheKey relKey,
-            @Nullable String result,
-            long nowMs,
-            long effectiveTtl
-    ) {
-        ConcurrentHashMap<RelCacheKey, CacheEntry> bucket = existingBucket;
-        if (bucket == null) {
-            if (relationalCaches.size() >= MAX_PLAYER_CACHE_BUCKETS) {
-                evictExpiredBuckets(relationalCaches, nowMs);
-                if (relationalCaches.size() >= MAX_PLAYER_CACHE_BUCKETS) {
-                    return;
-                }
-            }
-            bucket = relationalCaches.computeIfAbsent(viewerId, k -> new ConcurrentHashMap<>());
-        }
-        if (bucket.size() >= MAX_PER_VIEWER_REL_ENTRIES && !bucket.containsKey(relKey)) {
-            evictExpiredEntries(bucket, nowMs);
-            if (bucket.size() >= MAX_PER_VIEWER_REL_ENTRIES) {
-                bucket.clear();
-            }
-        }
-        bucket.put(relKey, new CacheEntry(result, nowMs + effectiveTtl));
-    }
-
-    private static <K> void evictExpiredEntries(ConcurrentHashMap<K, CacheEntry> map, long nowMs) {
-        map.entrySet().removeIf(e -> nowMs >= e.getValue().expiresAtMs());
-    }
-
-    private static <K> void evictExpiredBuckets(
-            ConcurrentHashMap<UUID, ConcurrentHashMap<K, CacheEntry>> buckets,
-            long nowMs
-    ) {
-        buckets.entrySet().removeIf(e -> {
-            ConcurrentHashMap<K, CacheEntry> inner = e.getValue();
-            evictExpiredEntries(inner, nowMs);
-            return inner.isEmpty();
-        });
+    private record CacheEntry(@Nullable String value, long ttlMs) {
     }
 
     /**

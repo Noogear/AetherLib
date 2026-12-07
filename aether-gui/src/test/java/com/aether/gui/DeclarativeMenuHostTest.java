@@ -82,7 +82,6 @@ class DeclarativeMenuHostTest {
                 .build();
 
         assertNotNull(host.loader());
-        assertFalse(host.isDialogSupported());
         ConfigDiagnostics diag = new ConfigDiagnostics();
         ConfigSection sec = configManager.parseSection("sample.yml", new StringReader(yaml), diag);
         assertFalse(diag.hasErrors());

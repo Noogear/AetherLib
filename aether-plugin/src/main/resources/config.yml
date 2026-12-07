@@ -1,0 +1,8 @@
+spatial-pump: auto
+spatial-interval-ms: 200
+spatial-period-ticks: 4
+event-loop-threads: 0
+skin-cache:
+  max-entries: 1024
+  ttl-ms: 1800000
+  negative-ttl-ms: 60000

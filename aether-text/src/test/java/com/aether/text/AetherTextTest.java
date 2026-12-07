@@ -53,9 +53,7 @@ class AetherTextTest {
 
         // Verify ClickEvent is attached to the button child without quote breaking
         boolean hasRunClick = zhBtn.children().stream()
-                .anyMatch(c -> c.clickEvent() != null
-                        && c.clickEvent().action() == ClickEvent.Action.RUN_COMMAND
-                        && "/is home".equals(c.clickEvent().value()));
+                .anyMatch(c -> ClickEvent.runCommand("/is home").equals(c.clickEvent()));
         assertTrue(hasRunClick);
 
         Component enBool = AetherText.render(Locale.US, "<bool:false> <time:65s>");

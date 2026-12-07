@@ -11,6 +11,7 @@ include(
     "aether-math",
     "aether-loop",
     "aether-runtime",
+    "aether-world",
     "aether-economy",
     "aether-database",
     "aether-text",
@@ -21,5 +22,6 @@ include(
     "aether-gui",
     "aether-hook",
     "aether-packet",
-    "aether-hologram"
+    "aether-hologram",
+    "aether-plugin"
 )

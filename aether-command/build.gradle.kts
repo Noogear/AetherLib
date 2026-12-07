@@ -1,16 +1,16 @@
-val paperApiVersion: String by project
-
 dependencies {
+    compileOnly(project(":aether-runtime"))
+    testImplementation(project(":aether-runtime"))
     api(project(":aether-text"))
-    compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
+    compileOnly(libs.paper.api)
 
     // Optional bridges (not required by standalone consumers)
     compileOnly(project(":aether-config-paper"))
-    compileOnly(project(":aether-prompt"))
+    implementation(project(":aether-prompt"))
     compileOnly(project(":aether-extension"))
     compileOnly(project(":aether-action"))
 
-    testImplementation("io.papermc.paper:paper-api:$paperApiVersion")
+    testImplementation(libs.paper.api)
     testImplementation(project(":aether-config-paper"))
     testImplementation(project(":aether-config-yaml"))
     testImplementation(project(":aether-prompt"))

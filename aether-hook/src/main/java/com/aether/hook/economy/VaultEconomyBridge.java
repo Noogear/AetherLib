@@ -25,7 +25,6 @@ import java.util.function.Predicate;
 /** Optional bridge to the Vault and VaultUnlocked legacy Economy interface. */
 public final class VaultEconomyBridge {
     public static final String ECONOMY_CLASS = "net.milkbowl.vault.economy.Economy";
-    private static final Class<?> TICK_THREAD_CLASS = findTickThreadClass();
     private final java.util.Set<WalletDeposit> queuedDeposits = java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     private record Backend(Object provider, String plugin, MethodHandle balance, MethodHandle has,
@@ -102,8 +101,7 @@ public final class VaultEconomyBridge {
         if (Bukkit.getServer() == null || schedulerOwner == null || !schedulerOwner.isEnabled()) {
             return CompletableFuture.completedFuture(false);
         }
-        if (Bukkit.isPrimaryThread() || Bukkit.isGlobalTickThread()
-                || TICK_THREAD_CLASS != null && TICK_THREAD_CLASS.isInstance(Thread.currentThread())) {
+        if (com.aether.runtime.PaperRuntime.isTickThread()) {
             return CompletableFuture.completedFuture(transact(current, player, amount, false));
         }
         var pending = new WalletDeposit();
@@ -144,20 +142,6 @@ public final class VaultEconomyBridge {
         void abort() {
             if (claimed.compareAndSet(false, true)) result.complete(false);
         }
-    }
-
-    private static Class<?> findTickThreadClass() {
-        ClassLoader loader = Bukkit.getServer() == null ? VaultEconomyBridge.class.getClassLoader()
-                : Bukkit.getServer().getClass().getClassLoader();
-        for (String name : new String[]{"ca.spottedleaf.moonrise.common.util.TickThread", "io.papermc.paper.util.TickThread",
-                "io.papermc.paper.threadedregions.TickThread"}) {
-            try {
-                return Class.forName(name, false, loader);
-            } catch (ClassNotFoundException ignored) {
-                // Try the other Paper/Folia package.
-            }
-        }
-        return null;
     }
 
     /** Returns a one-use refund against the exact provider or split that accepted the withdrawal. */

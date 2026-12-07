@@ -1,60 +1,64 @@
 package com.aether.math;
 
-import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Opcodes;
-import org.objectweb.asm.Type;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import java.lang.classfile.ClassBuilder;
+import java.lang.classfile.ClassFile;
+import java.lang.classfile.CodeBuilder;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.MethodTypeDesc;
 
+import static java.lang.constant.ConstantDescs.*;
+
+import java.lang.invoke.LambdaMetafactory;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Bytecode-compiling mathematical expression engine backed by Java 21 hidden classes and
- * lock-free bounded caching.
+ * Bytecode-compiling mathematical expression engine backed by hidden classes and bounded caches.
  */
 public final class MathEngine {
 
     private static final AtomicInteger CLASS_COUNTER = new AtomicInteger(0);
     private static final MethodHandles.Lookup LOOKUP = MethodHandles.lookup();
     private static final String GENERATED_PKG = MathEngine.class.getPackageName().replace('.', '/');
-    private static final String EXPR_INTERFACE = Type.getInternalName(CompiledMathExpression.class);
-    private static final String EVAL_DESC = "([D)D";
-
-    private static final ConcurrentHashMap<String, BatchResult> BATCH_CACHE = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, CompiledMathExpression> COMPILE_CACHE = new ConcurrentHashMap<>();
-    private static final ConcurrentLinkedQueue<String> CACHE_ORDER = new ConcurrentLinkedQueue<>();
-    private static volatile int maxCacheCapacity = 0;
+    private static final ClassDesc EXPR_INTERFACE = ClassDesc.of(CompiledMathExpression.class.getName());
+    private static final MethodTypeDesc EVAL_DESC = MethodTypeDesc.of(CD_double, CD_double.arrayType());
+    private static final int DEFAULT_CACHE_CAPACITY = 4096;
+    private static final Cache<String, BatchResult> BATCH_CACHE =
+            Caffeine.newBuilder().maximumSize(DEFAULT_CACHE_CAPACITY).build();
+    private static final Cache<String, CompiledMathExpression> COMPILE_CACHE =
+            Caffeine.newBuilder().maximumSize(DEFAULT_CACHE_CAPACITY).build();
 
     private MathEngine() {
     }
 
     public static int cacheSize() {
-        return COMPILE_CACHE.size();
+        COMPILE_CACHE.cleanUp();
+        return Math.toIntExact(COMPILE_CACHE.estimatedSize());
     }
 
     public static int getMaxCacheSize() {
-        return maxCacheCapacity;
+        return Math.toIntExact(COMPILE_CACHE.policy().eviction().orElseThrow().getMaximum());
     }
 
     public static void setMaxCacheSize(int capacity) {
         if (capacity < 0) {
             throw new IllegalArgumentException("capacity must be >= 0");
         }
-        maxCacheCapacity = capacity;
-        evictIfNeeded();
+        long resolved = capacity == 0 ? DEFAULT_CACHE_CAPACITY : capacity;
+        COMPILE_CACHE.policy().eviction().orElseThrow().setMaximum(resolved);
+        BATCH_CACHE.policy().eviction().orElseThrow().setMaximum(resolved);
     }
 
     public static void clearCache() {
-        COMPILE_CACHE.clear();
-        CACHE_ORDER.clear();
-        BATCH_CACHE.clear();
+        COMPILE_CACHE.invalidateAll();
+        BATCH_CACHE.invalidateAll();
     }
 
     public static CompiledMathExpression compile(String expression, String... varNames) {
@@ -72,41 +76,7 @@ public final class MathEngine {
 
     private static CompiledMathExpression compileInternal(String expression, boolean safeMath, String... varNames) {
         String cacheKey = (safeMath ? "safe\0" : "") + expression + '\0' + Arrays.toString(varNames);
-        CompiledMathExpression existing = COMPILE_CACHE.get(cacheKey);
-        if (existing != null) {
-            return existing;
-        }
-        CompiledMathExpression compiled = doCompile(expression, varNames, safeMath);
-        CompiledMathExpression raced = COMPILE_CACHE.putIfAbsent(cacheKey, compiled);
-        if (raced != null) {
-            return raced;
-        }
-        if (maxCacheCapacity > 0) {
-            CACHE_ORDER.offer(cacheKey);
-            evictIfNeeded();
-        }
-        return compiled;
-    }
-
-    private static void evictIfNeeded() {
-        int cap = maxCacheCapacity;
-        if (cap <= 0) {
-            return;
-        }
-        while (COMPILE_CACHE.size() > cap) {
-            String oldest = CACHE_ORDER.poll();
-            if (oldest == null) {
-                // Fallback if entries were inserted while capacity was 0
-                var it = COMPILE_CACHE.keySet().iterator();
-                if (it.hasNext()) {
-                    COMPILE_CACHE.remove(it.next());
-                } else {
-                    break;
-                }
-            } else {
-                COMPILE_CACHE.remove(oldest);
-            }
-        }
+        return COMPILE_CACHE.get(cacheKey, _ -> doCompile(expression, varNames, safeMath));
     }
 
     private static CompiledMathExpression doCompile(String expression, String[] varNames, boolean safeMath) {
@@ -141,60 +111,35 @@ public final class MathEngine {
             case 3 -> Expr3.class;
             default -> throw new AssertionError();
         };
-        String specInternal = Type.getInternalName(specInterface);
-        String specDesc = "(" + "D".repeat(varCount) + ")D";
-
-        int id = CLASS_COUNTER.incrementAndGet();
-        String className = GENERATED_PKG + "/MathExprS$" + id;
-
-        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
-        cw.visit(Opcodes.V21,
-                Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER,
-                className, null, "java/lang/Object",
-                new String[]{specInternal});
-
-        emitDefaultConstructor(cw);
-
+        ClassDesc specDesc = ClassDesc.of(specInterface.getName());
+        ClassDesc[] parameters = new ClassDesc[varCount];
+        Arrays.fill(parameters, CD_double);
         int[] varSlots = new int[varCount];
         for (int i = 0; i < varCount; i++) {
             varSlots[i] = 1 + i * 2;
         }
 
-        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "eval", specDesc, null, null);
-        mv.visitCode();
-        MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots, 1), safeMath);
-        mv.visitInsn(Opcodes.DRETURN);
-        mv.visitMaxs(0, 0);
-        mv.visitEnd();
-
-        cw.visitEnd();
-        return defineHiddenInstance(cw.toByteArray());
+        byte[] bytecode = buildClass("MathExprS", builder -> {
+            builder.withInterfaceSymbols(specDesc);
+            builder.withMethodBody("eval", MethodTypeDesc.of(CD_double, parameters), ClassFile.ACC_PUBLIC, code -> {
+                MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 1), safeMath);
+                code.dreturn();
+            });
+        });
+        return defineHiddenInstance(bytecode);
     }
 
     private static CompiledMathExpression compileArray(MathNode root, int varCount, boolean safeMath) {
         int[] varSlots = allocateCachedSlots(root, varCount, 2);
-
-        int id = CLASS_COUNTER.incrementAndGet();
-        String className = GENERATED_PKG + "/MathExprA$" + id;
-
-        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
-        cw.visit(Opcodes.V21,
-                Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER,
-                className, null, "java/lang/Object",
-                new String[]{EXPR_INTERFACE});
-
-        emitDefaultConstructor(cw);
-
-        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC, "evaluate", EVAL_DESC, null, null);
-        mv.visitCode();
-        emitSlotPreloads(mv, varSlots, 1);
-        MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots, 1), safeMath);
-        mv.visitInsn(Opcodes.DRETURN);
-        mv.visitMaxs(0, 0);
-        mv.visitEnd();
-
-        cw.visitEnd();
-        return defineHiddenInstance(cw.toByteArray());
+        byte[] bytecode = buildClass("MathExprA", builder -> {
+            builder.withInterfaceSymbols(EXPR_INTERFACE);
+            builder.withMethodBody("evaluate", EVAL_DESC, ClassFile.ACC_PUBLIC, code -> {
+                emitSlotPreloads(code, varSlots, 1);
+                MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 1), safeMath);
+                code.dreturn();
+            });
+        });
+        return defineHiddenInstance(bytecode);
     }
 
     public static BatchResult compileBatch(String[] expressions, String... varNames) {
@@ -206,9 +151,10 @@ public final class MathEngine {
         }
 
         String cacheKey = "batch\0" + String.join("\0", expressions) + "\0" + Arrays.toString(varNames);
-        BatchResult cached = BATCH_CACHE.get(cacheKey);
-        if (cached != null) return cached;
+        return BATCH_CACHE.get(cacheKey, _ -> doCompileBatch(expressions, varNames));
+    }
 
+    private static BatchResult doCompileBatch(String[] expressions, String[] varNames) {
         Map<String, Integer> indexMap = buildIndexMap(varNames);
         int varCount = varNames.length;
         MathNode[] roots = new MathNode[expressions.length];
@@ -216,63 +162,43 @@ public final class MathEngine {
             roots[i] = MathParser.parseWithIndex(expressions[i], indexMap);
         }
 
-        int classId = CLASS_COUNTER.incrementAndGet();
-        String className = GENERATED_PKG + "/MathBatch$" + classId;
-
-        ClassWriter cw = new ClassWriter(ClassWriter.COMPUTE_FRAMES);
-        cw.visit(Opcodes.V21,
-                Opcodes.ACC_PUBLIC | Opcodes.ACC_FINAL | Opcodes.ACC_SUPER,
-                className, null, "java/lang/Object",
-                null);
-
-        emitDefaultConstructor(cw);
-
-        for (int i = 0; i < roots.length; i++) {
-            emitBatchMethod(cw, roots[i], "eval" + i, varCount);
-        }
-
-        cw.visitEnd();
-        byte[] bytecode = cw.toByteArray();
+        byte[] bytecode = buildClass("MathBatch", builder -> {
+            for (int i = 0; i < roots.length; i++) {
+                emitBatchMethod(builder, roots[i], "eval" + i, varCount);
+            }
+        });
 
         try {
             MethodHandles.Lookup hiddenLookup = LOOKUP.defineHiddenClass(bytecode, false);
             Class<?> hiddenClass = hiddenLookup.lookupClass();
             MethodType evalType = MethodType.methodType(double.class, double[].class);
+            MethodType invokedType = MethodType.methodType(CompiledMathExpression.class);
             CompiledMathExpression[] results = new CompiledMathExpression[roots.length];
             for (int i = 0; i < roots.length; i++) {
-                final MethodHandle target = hiddenLookup.findStatic(hiddenClass, "eval" + i, evalType);
-                results[i] = vars -> {
-                    try {
-                        return (double) target.invokeExact(vars);
-                    } catch (RuntimeException | Error ex) {
-                        throw ex;
-                    } catch (Throwable ex) {
-                        throw new RuntimeException(ex);
-                    }
-                };
+                MethodHandle target = hiddenLookup.findStatic(hiddenClass, "eval" + i, evalType);
+                MethodHandle factory = LambdaMetafactory.metafactory(
+                        hiddenLookup, "evaluate", invokedType, evalType, target, evalType
+                ).getTarget();
+                results[i] = (CompiledMathExpression) factory.invokeExact();
             }
 
-            BatchResult result = new BatchResult(results);
-            BATCH_CACHE.put(cacheKey, result);
-            return result;
+            return new BatchResult(results);
         } catch (Throwable ex) {
             throw new IllegalStateException("Failed to compile batch math expressions", ex);
         }
     }
 
-    private static void emitBatchMethod(ClassWriter cw, MathNode root, String methodName, int varCount) {
-        MethodVisitor mv = cw.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, methodName, EVAL_DESC, null, null);
-        mv.visitCode();
-        if (root instanceof MathNode.LiteralNode(double value)) {
-            MathASMUtils.emitDoubleConst(mv, value);
-        } else {
-            int[] varSlots = allocateCachedSlots(root, varCount, 1);
-            emitSlotPreloads(mv, varSlots, 0);
-            MathNodeEmitter.emit(root, mv, MathNodeEmitter.slotBased(varSlots, 0));
-        }
-        mv.visitInsn(Opcodes.DRETURN);
-        mv.visitMaxs(0, 0);
-        mv.visitEnd();
+    private static void emitBatchMethod(ClassBuilder builder, MathNode root, String methodName, int varCount) {
+        builder.withMethodBody(methodName, EVAL_DESC, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> {
+            if (root instanceof MathNode.LiteralNode(double value)) {
+                code.loadConstant(value);
+            } else {
+                int[] varSlots = allocateCachedSlots(root, varCount, 1);
+                emitSlotPreloads(code, varSlots, 0);
+                MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 0));
+            }
+            code.dreturn();
+        });
     }
 
     private static int[] allocateCachedSlots(MathNode root, int varCount, int firstFreeSlot) {
@@ -289,13 +215,13 @@ public final class MathEngine {
         return varSlots;
     }
 
-    private static void emitSlotPreloads(MethodVisitor mv, int[] varSlots, int arrayLocalSlot) {
+    private static void emitSlotPreloads(CodeBuilder mv, int[] varSlots, int arrayLocalSlot) {
         for (int i = 0; i < varSlots.length; i++) {
             if (varSlots[i] >= 0) {
-                mv.visitVarInsn(Opcodes.ALOAD, arrayLocalSlot);
-                MathASMUtils.emitIntConst(mv, i);
-                mv.visitInsn(Opcodes.DALOAD);
-                mv.visitVarInsn(Opcodes.DSTORE, varSlots[i]);
+                mv.aload(arrayLocalSlot);
+                mv.loadConstant(i);
+                mv.daload();
+                mv.dstore(varSlots[i]);
             }
         }
     }
@@ -308,14 +234,53 @@ public final class MathEngine {
         return map;
     }
 
-    private static void emitDefaultConstructor(ClassWriter cw) {
-        MethodVisitor init = cw.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
-        init.visitCode();
-        init.visitVarInsn(Opcodes.ALOAD, 0);
-        init.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
-        init.visitInsn(Opcodes.RETURN);
-        init.visitMaxs(1, 1);
-        init.visitEnd();
+    static byte[] compileSpecializedBytesForTest(String expression, boolean safeMath, String... varNames) {
+        MathNode root = MathParser.parseWithIndex(expression, buildIndexMap(varNames), safeMath);
+        int varCount = varNames.length;
+        if (varCount <= 3) {
+            Class<?> specInterface = switch (varCount) {
+                case 0 -> Expr0.class;
+                case 1 -> Expr1.class;
+                case 2 -> Expr2.class;
+                case 3 -> Expr3.class;
+                default -> throw new AssertionError();
+            };
+            ClassDesc specDesc = ClassDesc.of(specInterface.getName());
+            ClassDesc[] parameters = new ClassDesc[varCount];
+            Arrays.fill(parameters, CD_double);
+            int[] varSlots = new int[varCount];
+            for (int i = 0; i < varCount; i++) {
+                varSlots[i] = 1 + i * 2;
+            }
+            return buildClass("MathExprVerify", builder -> {
+                builder.withInterfaceSymbols(specDesc);
+                builder.withMethodBody("eval", MethodTypeDesc.of(CD_double, parameters), ClassFile.ACC_PUBLIC, code -> {
+                    MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 1), safeMath);
+                    code.dreturn();
+                });
+            });
+        }
+        int[] varSlots = allocateCachedSlots(root, varCount, 2);
+        return buildClass("MathExprVerify", builder -> {
+            builder.withInterfaceSymbols(EXPR_INTERFACE);
+            builder.withMethodBody("evaluate", EVAL_DESC, ClassFile.ACC_PUBLIC, code -> {
+                emitSlotPreloads(code, varSlots, 1);
+                MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 1), safeMath);
+                code.dreturn();
+            });
+        });
+    }
+
+    private static byte[] buildClass(String prefix, java.util.function.Consumer<ClassBuilder> body) {
+        var name = ClassDesc.ofInternalName(GENERATED_PKG + "/" + prefix + "$" + CLASS_COUNTER.incrementAndGet());
+        byte[] bytes = ClassFile.of().build(name, builder -> {
+            builder.withFlags(ClassFile.ACC_PUBLIC | ClassFile.ACC_FINAL | ClassFile.ACC_SUPER);
+            builder.withMethodBody(INIT_NAME, MTD_void, ClassFile.ACC_PUBLIC, code ->
+                    code.aload(0).invokespecial(CD_Object, INIT_NAME, MTD_void).return_());
+            body.accept(builder);
+        });
+        assert ClassFile.of().verify(bytes).isEmpty() : ClassFile.of().verify(bytes);
+        return bytes;
     }
 
     private static CompiledMathExpression defineHiddenInstance(byte[] bytes) {

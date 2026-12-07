@@ -222,7 +222,7 @@ public final class MethodHandleInvoker {
 
         Confirm confirm = method.getAnnotation(Confirm.class);
         if (confirm != null) {
-            spec.confirm(confirm.timeoutSeconds(), propertyResolver.apply(confirm.messageKey()), confirm.preferDialog());
+            spec.confirm(confirm.timeoutSeconds(), propertyResolver.apply(confirm.messageKey()));
         }
 
         ExecThread execThread = method.getAnnotation(ExecThread.class);

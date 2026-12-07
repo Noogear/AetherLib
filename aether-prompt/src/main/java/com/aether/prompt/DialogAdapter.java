@@ -11,10 +11,15 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 /**
- * Abstraction over Paper 1.21.8+ native {@code Dialog} API for confirmation, text/number/boolean
+ * Abstraction over Paper 26.3+ native {@code Dialog} API for confirmation, text/number/boolean
  * inputs, choice lists, and multi-field forms.
  */
 public interface DialogAdapter {
+
+    default List<net.kyori.adventure.text.event.ClickEvent> choiceClicks(Plugin plugin, Player player, int count,
+            Duration lifetime, java.util.function.IntConsumer callback) {
+        return List.of();
+    }
 
     record ChoiceOption(String id, Component label) {
     }
@@ -204,6 +209,6 @@ public interface DialogAdapter {
             DialogOptions options,
             Consumer<Map<String, Object>> onSubmit
     ) {
-        throw new UnsupportedOperationException("Multi-field dialog forms require Paper 1.21.8+ Dialog backend.");
+        throw new UnsupportedOperationException("Multi-field dialog forms require Paper 26.3+ Dialog backend.");
     }
 }

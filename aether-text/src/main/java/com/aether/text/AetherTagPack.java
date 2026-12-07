@@ -40,9 +40,9 @@ public final class AetherTagPack {
                 .tag("err", Tag.styling(palette.err()))
                 .tag("muted", Tag.styling(palette.muted()))
                 .tag("cmd", Tag.styling(palette.cmd()))
-                .tag("btn_run", (args, ctx) -> buildButton(ClickEvent.Action.RUN_COMMAND, args, ctx))
-                .tag("btn_suggest", (args, ctx) -> buildButton(ClickEvent.Action.SUGGEST_COMMAND, args, ctx))
-                .tag("btn_copy", (args, ctx) -> buildButton(ClickEvent.Action.COPY_TO_CLIPBOARD, args, ctx))
+                .tag("btn_run", (args, ctx) -> buildButton(ClickEvent::runCommand, args, ctx))
+                .tag("btn_suggest", (args, ctx) -> buildButton(ClickEvent::suggestCommand, args, ctx))
+                .tag("btn_copy", (args, ctx) -> buildButton(ClickEvent::copyToClipboard, args, ctx))
                 .tag("bool", (args, ctx) -> resolveBool(args, palette, zh))
                 .tag("time", (args, ctx) -> resolveTime(args, zh))
                 .tag("num", (args, ctx) -> resolveNumber(args))
@@ -51,7 +51,7 @@ public final class AetherTagPack {
     }
 
     private static @Nullable Tag buildButton(
-            ClickEvent.Action action,
+            java.util.function.Function<String, ClickEvent> action,
             ArgumentQueue args,
             net.kyori.adventure.text.minimessage.Context ctx
     ) {
@@ -61,15 +61,7 @@ public final class AetherTagPack {
         String rawValue = args.pop().value();
         String value = rawValue.indexOf('<') >= 0 ? SafeMiniMessage.plainText(ctx.deserialize(rawValue)) : rawValue;
         String hoverRaw = args.hasNext() ? args.pop().value() : null;
-        ClickEvent click = switch (action) {
-            case RUN_COMMAND -> ClickEvent.runCommand(value);
-            case SUGGEST_COMMAND -> ClickEvent.suggestCommand(value);
-            case COPY_TO_CLIPBOARD -> ClickEvent.copyToClipboard(value);
-            default -> null;
-        };
-        if (click == null) {
-            return null;
-        }
+        ClickEvent click = action.apply(value);
         Component hoverComp = (hoverRaw != null && !hoverRaw.isEmpty())
                 ? ctx.deserialize(hoverRaw)
                 : null;

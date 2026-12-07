@@ -21,7 +21,7 @@ import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * High-performance central registry of {@link CustomBlockProvider}s with cached {@link MethodHandle}s
@@ -31,18 +31,35 @@ public final class CustomBlockRegistry {
 
     private static final ConcurrentHashMap<String, CustomBlockProvider> BY_PREFIX = new ConcurrentHashMap<>();
     private static final CopyOnWriteArrayList<CustomBlockProvider> PROVIDERS = new CopyOnWriteArrayList<>();
-    private static final AtomicBoolean BUILTINS_REGISTERED = new AtomicBoolean(false);
+    private record ActiveProviders(long epoch, long expiresAt, CustomBlockProvider[] providers) {}
+    private static volatile @Nullable ActiveProviders active;
+    private static final AtomicLong EPOCH = new AtomicLong();
 
     private CustomBlockRegistry() {
     }
 
-    public static void ensureBuiltInsRegistered() {
-        if (BUILTINS_REGISTERED.compareAndSet(false, true)) {
-            register(new CraftEngineBlockProvider());
-            register(new ItemsAdderBlockProvider());
-            register(new NexoBlockProvider());
-            register(new OraxenBlockProvider());
+    static {
+        register(new CraftEngineBlockProvider());
+        register(new ItemsAdderBlockProvider());
+        register(new NexoBlockProvider());
+        register(new OraxenBlockProvider());
+    }
+
+    public static long epoch() {
+        return EPOCH.get();
+    }
+
+    public static @Nullable String normalizeId(@Nullable String rawId) {
+        if (rawId == null) {
+            return null;
         }
+        String id = rawId.trim().toLowerCase(Locale.ROOT);
+        int separator = id.indexOf(':');
+        if (separator <= 0 || separator == id.length() - 1) {
+            return id;
+        }
+        var provider = BY_PREFIX.get(id.substring(0, separator).trim());
+        return provider == null ? id : provider.namespace().toLowerCase(Locale.ROOT) + ":" + id.substring(separator + 1).trim();
     }
 
     public static void invalidateCache() {
@@ -50,9 +67,10 @@ public final class CustomBlockRegistry {
         ItemsAdderBlockProvider.invalidate();
         NexoBlockProvider.invalidate();
         OraxenBlockProvider.invalidate();
+        EPOCH.incrementAndGet();
     }
 
-    public static void register(CustomBlockProvider provider) {
+    public static synchronized void register(CustomBlockProvider provider) {
         Objects.requireNonNull(provider, "provider");
         if (!PROVIDERS.contains(provider)) {
             PROVIDERS.add(provider);
@@ -63,9 +81,10 @@ public final class CustomBlockRegistry {
                 BY_PREFIX.put(alias.trim().toLowerCase(Locale.ROOT), provider);
             }
         }
+        EPOCH.incrementAndGet();
     }
 
-    public static void unregister(String namespace) {
+    public static synchronized void unregister(String namespace) {
         if (namespace == null || namespace.isBlank()) {
             return;
         }
@@ -73,11 +92,11 @@ public final class CustomBlockRegistry {
         if (removed != null) {
             PROVIDERS.remove(removed);
             BY_PREFIX.entrySet().removeIf(e -> e.getValue() == removed);
+            EPOCH.incrementAndGet();
         }
     }
 
     public static Collection<CustomBlockProvider> providers() {
-        ensureBuiltInsRegistered();
         return Collections.unmodifiableSet(new LinkedHashSet<>(PROVIDERS));
     }
 
@@ -85,13 +104,30 @@ public final class CustomBlockRegistry {
         if (spec == null || spec.isBlank()) {
             return false;
         }
-        ensureBuiltInsRegistered();
         int idx = spec.indexOf(':');
         if (idx <= 0) {
             return false;
         }
         String prefix = spec.substring(0, idx).trim().toLowerCase(Locale.ROOT);
         return BY_PREFIX.containsKey(prefix);
+    }
+
+    private static CustomBlockProvider[] activeProviders() {
+        long now = System.currentTimeMillis();
+        ActiveProviders snapshot = active;
+        if (snapshot != null && snapshot.epoch() == epoch() && snapshot.expiresAt() > now) {
+            return snapshot.providers();
+        }
+        synchronized (CustomBlockRegistry.class) {
+            snapshot = active;
+            long revision = epoch();
+            if (snapshot == null || snapshot.epoch() != revision || snapshot.expiresAt() <= now) {
+                var providers = PROVIDERS.stream().filter(CustomBlockProvider::isAvailable).toArray(CustomBlockProvider[]::new);
+                snapshot = new ActiveProviders(revision, now + 5000L, providers);
+                active = snapshot;
+            }
+            return snapshot.providers();
+        }
     }
 
     /**
@@ -102,16 +138,11 @@ public final class CustomBlockRegistry {
         if (block == null || block.getType().isAir()) {
             return null;
         }
-        ensureBuiltInsRegistered();
-        for (int i = 0, len = PROVIDERS.size(); i < len; i++) {
-            CustomBlockProvider provider = PROVIDERS.get(i);
-            if (!provider.isAvailable()) {
-                continue;
-            }
+        for (CustomBlockProvider provider : activeProviders()) {
             try {
                 String id = provider.identifyBlock(block);
                 if (id != null && !id.isBlank()) {
-                    return provider.namespace() + ":" + id;
+                    return provider.namespace().trim().toLowerCase(Locale.ROOT) + ":" + id.trim().toLowerCase(Locale.ROOT);
                 }
             } catch (Throwable ignored) {
             }
@@ -127,7 +158,6 @@ public final class CustomBlockRegistry {
         if (block == null || block.getType().isAir() || spec == null || spec.isBlank()) {
             return false;
         }
-        ensureBuiltInsRegistered();
         String trimmed = spec.trim();
         int idx = trimmed.indexOf(':');
         if (idx <= 0 || idx >= trimmed.length() - 1) {
@@ -155,7 +185,6 @@ public final class CustomBlockRegistry {
         if (location == null || location.getWorld() == null || spec == null || spec.isBlank()) {
             return false;
         }
-        ensureBuiltInsRegistered();
         String trimmed = spec.trim();
         int idx = trimmed.indexOf(':');
         if (idx <= 0 || idx >= trimmed.length() - 1) {
@@ -183,9 +212,7 @@ public final class CustomBlockRegistry {
         if (block == null || block.getType().isAir()) {
             return false;
         }
-        ensureBuiltInsRegistered();
-        for (int i = 0, len = PROVIDERS.size(); i < len; i++) {
-            CustomBlockProvider provider = PROVIDERS.get(i);
+        for (CustomBlockProvider provider : PROVIDERS) {
             if (!provider.isAvailable()) {
                 continue;
             }
@@ -206,12 +233,7 @@ public final class CustomBlockRegistry {
         if (block == null || block.getType().isAir()) {
             return null;
         }
-        ensureBuiltInsRegistered();
-        for (int i = 0, len = PROVIDERS.size(); i < len; i++) {
-            CustomBlockProvider provider = PROVIDERS.get(i);
-            if (!provider.isAvailable()) {
-                continue;
-            }
+        for (CustomBlockProvider provider : activeProviders()) {
             try {
                 String id = provider.identifyBlock(block);
                 if (id != null && !id.isBlank()) {
@@ -442,7 +464,7 @@ public final class CustomBlockRegistry {
                 try {
                     Object cb = h.byAlreadyPlaced.invoke(block);
                     if (cb != null) {
-                        Object raw = h.getLoot.invoke(cb, tool != null ? tool : new ItemStack(Material.AIR), false);
+                        Object raw = h.getLoot.invoke(cb, tool != null ? tool : ItemStack.empty(), false);
                         if (raw instanceof Collection<?> col && !col.isEmpty()) {
                             List<ItemStack> out = new ArrayList<>(col.size());
                             for (Object o : col) {

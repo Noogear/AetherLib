@@ -123,7 +123,7 @@ public final class SparrowItems {
                     signal,
                     resolverFn,
                     throttle,
-                    click -> MenuAction.executeIconActions(rawIcon, click, session, registry)
+                    MenuAction.bindIconActions(rawIcon, session, registry)
             ));
         }
         return bound;

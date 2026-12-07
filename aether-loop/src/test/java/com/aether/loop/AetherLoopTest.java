@@ -44,9 +44,9 @@ class AetherLoopTest {
 
             CountDownLatch latch = new CountDownLatch(2);
             UUID id = UUID.randomUUID();
-            s1.registerTickable(id, latch::countDown);
+            ShardedEventLoop.TickHandle handle = s1.registerTickHandle(id, latch::countDown);
             assertTrue(latch.await(2, TimeUnit.SECONDS));
-            s1.unregisterTickable(id);
+            handle.cancel();
         }
     }
 
@@ -89,13 +89,71 @@ class AetherLoopTest {
 
             CountDownLatch unregLatch = new CountDownLatch(1);
             UUID tickId = UUID.randomUUID();
-            shard.registerTickable(tickId, () -> {});
-            shard.unregisterTickable(tickId, unregLatch::countDown);
+            ShardedEventLoop.TickHandle tickHandle = shard.registerTickHandle(tickId, () -> {});
+            tickHandle.cancel(unregLatch::countDown);
             assertTrue(unregLatch.await(2, TimeUnit.SECONDS));
 
             assertEquals(group.shardCount(), group.shardStats().size());
             group.releaseShard(owner);
             assertEquals(0, shard.assignedLoad());
         }
+    }
+
+    @Test
+    void pausedTickHandleResumesAndCancellationIsPermanent() throws Exception {
+        try (ShardedEventLoopGroup group = new ShardedEventLoopGroup("Pause", 1, null, Throwable::printStackTrace)) {
+            group.startAll();
+            ShardedEventLoop shard = group.primaryShard();
+            AtomicInteger ticks = new AtomicInteger();
+            CountDownLatch tick = new CountDownLatch(1);
+            var handle = shard.registerTickHandle(UUID.randomUUID(), () -> {
+                ticks.incrementAndGet();
+                tick.countDown();
+            }, true);
+            assertFalse(tick.await(150, TimeUnit.MILLISECONDS));
+            handle.resume();
+            assertTrue(tick.await(2, TimeUnit.SECONDS));
+            CountDownLatch paused = new CountDownLatch(1);
+            shard.execute(() -> {
+                handle.pause();
+                paused.countDown();
+            });
+            assertTrue(paused.await(2, TimeUnit.SECONDS));
+            int before = ticks.get();
+            CountDownLatch cancelled = new CountDownLatch(1);
+            handle.cancel(cancelled::countDown);
+            handle.resume();
+            assertTrue(cancelled.await(2, TimeUnit.SECONDS));
+            assertTrue(handle.isCancelled());
+            assertEquals(0, shard.activeCount());
+            assertEquals(before, ticks.get());
+        }
+    }
+
+    @Test
+    void groupedRetriesWakeOnlyTheirGroupAndIgnoreReplacedTimer() {
+        GroupBackoffScheduler<Integer, String, Integer> scheduler = new GroupBackoffScheduler<>();
+        var retries = new java.util.ArrayList<Integer>();
+        for (int i = 0; i < 550; i++) {
+            scheduler.schedule(i, i < 50 ? "target" : "other", 100, i, (key, value) -> retries.add(value));
+        }
+        assertEquals(50, scheduler.wakeGroup("target", (key, value) ->
+                scheduler.schedule(key, null, 1, value, (id, payload) -> retries.add(payload))));
+        assertEquals(49, scheduler.schedule(49, null, 2, -1, (key, value) -> retries.add(value)));
+        assertEquals(49, scheduler.advanceOneTick(null));
+        assertEquals(1, scheduler.advanceOneTick(null));
+        assertEquals(-1, retries.getLast());
+        assertEquals(500, scheduler.pendingCount());
+
+        AtomicInteger wakeErrors = new AtomicInteger();
+        AtomicInteger wakeSuccess = new AtomicInteger();
+        scheduler.schedule(9001, "faulty", 50, 1, (k, v) -> {});
+        scheduler.schedule(9002, "faulty", 50, 2, (k, v) -> {});
+        assertEquals(2, scheduler.wakeGroup("faulty", (k, v) -> {
+            if (v == 1) throw new IllegalStateException("boom");
+            wakeSuccess.incrementAndGet();
+        }, err -> wakeErrors.incrementAndGet()));
+        assertEquals(1, wakeErrors.get());
+        assertEquals(1, wakeSuccess.get());
     }
 }

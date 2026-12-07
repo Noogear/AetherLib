@@ -1,5 +1,6 @@
 package com.aether.gui.menu;
 
+import com.aether.item.GuiItemSpec;
 import com.aether.item.GuiItems;
 import com.aether.runtime.tx.TransactionGate;
 import net.kyori.adventure.text.Component;
@@ -16,6 +17,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
@@ -153,7 +155,7 @@ public final class ActionContext {
         }
         ItemStack overlay = processingOverlay != null
                 ? processingOverlay
-                : GuiItems.button(Material.CLOCK, Component.text("Processing...", NamedTextColor.YELLOW), List.of(), false);
+                : defaultProcessingOverlay();
         Function<ItemStack, ItemProvider> previousVisualizer = w.visualizerProvider(slot);
         w.frozenAt(slot, true);
         w.setVisualizerItem(slot, raw -> overlay);
@@ -195,7 +197,7 @@ public final class ActionContext {
         }
         ItemStack overlay = processingOverlay != null
                 ? processingOverlay
-                : GuiItems.button(Material.CLOCK, Component.text("Processing...", NamedTextColor.YELLOW), List.of(), false);
+                : defaultProcessingOverlay();
         Function<ItemStack, ItemProvider> previousVisualizer = w.visualizerProvider(slot);
         w.frozenAt(slot, true);
         w.setVisualizerItem(slot, raw -> overlay);
@@ -206,6 +208,25 @@ public final class ActionContext {
     public @Nullable AnimationHandle playSlotAnimation(AnimationDefinition animation) {
         Window w = window();
         return (w != null && animation != null) ? w.visual().play(animation) : null;
+    }
+
+    private ItemStack defaultProcessingOverlay() {
+        GuiItemSpec procSpec = registry.promptTheme().processingItem();
+        Locale locale = registry.resolveLocale(player);
+        String expandedName = procSpec.name() != null
+                ? MenuLocalization.expand(procSpec.name(), locale, registry.messages())
+                : null;
+        GuiItemSpec effective = expandedName != null && !expandedName.equals(procSpec.name())
+                ? GuiItemSpec.named(procSpec.material() != null ? procSpec.material() : "CLOCK", expandedName, procSpec.lore(), procSpec.glow())
+                : procSpec;
+        return GuiItems.fromSpec(
+                effective,
+                Material.CLOCK,
+                Component.text("Processing...", NamedTextColor.YELLOW),
+                List.of(),
+                false,
+                player
+        );
     }
 
     private static void restoreSlotLock(Window window, int slot, @Nullable Function<ItemStack, ItemProvider> previousVisualizer) {

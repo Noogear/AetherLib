@@ -1,7 +1,11 @@
 package com.aether.math;
 
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Opcodes;
+import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.Opcode;
+import java.lang.constant.MethodTypeDesc;
+
+import static java.lang.constant.ConstantDescs.CD_double;
+import static com.aether.math.MathFunction.CD_Math;
 
 import java.util.function.DoubleBinaryOperator;
 
@@ -10,64 +14,64 @@ import java.util.function.DoubleBinaryOperator;
  */
 public enum Operator {
 
-    ADD("+", 1, true, Double::sum, Opcodes.DADD),
-    SUBTRACT("-", 1, true, (l, r) -> l - r, Opcodes.DSUB),
-    MULTIPLY("*", 2, true, (l, r) -> l * r, Opcodes.DMUL),
-    DIVIDE("/", 2, true, (l, r) -> l / r, Opcodes.DDIV),
-    MODULO("%", 2, true, (l, r) -> l % r, Opcodes.DREM),
-    POWER("^", 3, false, Math::pow, -1) {
+    ADD("+", 1, true, Double::sum, CodeBuilder::dadd),
+    SUBTRACT("-", 1, true, (l, r) -> l - r, CodeBuilder::dsub),
+    MULTIPLY("*", 2, true, (l, r) -> l * r, CodeBuilder::dmul),
+    DIVIDE("/", 2, true, (l, r) -> l / r, CodeBuilder::ddiv),
+    MODULO("%", 2, true, (l, r) -> l % r, CodeBuilder::drem),
+    POWER("^", 3, false, Math::pow, null) {
         @Override
-        public void emit(MethodVisitor mv) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", "pow", "(DD)D", false);
+        public void emit(CodeBuilder mv) {
+            mv.invokestatic(CD_Math, "pow", MethodTypeDesc.of(CD_double, CD_double, CD_double));
         }
     },
 
-    EQ("==", 0, true, (l, r) -> l == r ? 1.0 : 0.0, -1) {
+    EQ("==", 0, true, (l, r) -> l == r ? 1.0 : 0.0, null) {
         @Override
-        public void emit(MethodVisitor mv) {
-            MathNodeEmitter.emitCompare(mv, Opcodes.DCMPL, Opcodes.IFEQ);
+        public void emit(CodeBuilder mv) {
+            MathNodeEmitter.emitCompare(mv, Opcode.DCMPL, Opcode.IFNE);
         }
     },
-    NEQ("!=", 0, true, (l, r) -> l != r ? 1.0 : 0.0, -1) {
+    NEQ("!=", 0, true, (l, r) -> l != r ? 1.0 : 0.0, null) {
         @Override
-        public void emit(MethodVisitor mv) {
-            MathNodeEmitter.emitCompare(mv, Opcodes.DCMPL, Opcodes.IFNE);
+        public void emit(CodeBuilder mv) {
+            MathNodeEmitter.emitCompare(mv, Opcode.DCMPL, Opcode.IFEQ);
         }
     },
-    GT(">", 0, true, (l, r) -> l > r ? 1.0 : 0.0, -1) {
+    GT(">", 0, true, (l, r) -> l > r ? 1.0 : 0.0, null) {
         @Override
-        public void emit(MethodVisitor mv) {
-            MathNodeEmitter.emitCompare(mv, Opcodes.DCMPL, Opcodes.IFGT);
+        public void emit(CodeBuilder mv) {
+            MathNodeEmitter.emitCompare(mv, Opcode.DCMPL, Opcode.IFLE);
         }
     },
-    LT("<", 0, true, (l, r) -> l < r ? 1.0 : 0.0, -1) {
+    LT("<", 0, true, (l, r) -> l < r ? 1.0 : 0.0, null) {
         @Override
-        public void emit(MethodVisitor mv) {
-            MathNodeEmitter.emitCompare(mv, Opcodes.DCMPG, Opcodes.IFLT);
+        public void emit(CodeBuilder mv) {
+            MathNodeEmitter.emitCompare(mv, Opcode.DCMPG, Opcode.IFGE);
         }
     },
-    GTE(">=", 0, true, (l, r) -> l >= r ? 1.0 : 0.0, -1) {
+    GTE(">=", 0, true, (l, r) -> l >= r ? 1.0 : 0.0, null) {
         @Override
-        public void emit(MethodVisitor mv) {
-            MathNodeEmitter.emitCompare(mv, Opcodes.DCMPL, Opcodes.IFGE);
+        public void emit(CodeBuilder mv) {
+            MathNodeEmitter.emitCompare(mv, Opcode.DCMPL, Opcode.IFLT);
         }
     },
-    LTE("<=", 0, true, (l, r) -> l <= r ? 1.0 : 0.0, -1) {
+    LTE("<=", 0, true, (l, r) -> l <= r ? 1.0 : 0.0, null) {
         @Override
-        public void emit(MethodVisitor mv) {
-            MathNodeEmitter.emitCompare(mv, Opcodes.DCMPG, Opcodes.IFLE);
+        public void emit(CodeBuilder mv) {
+            MathNodeEmitter.emitCompare(mv, Opcode.DCMPG, Opcode.IFGT);
         }
     },
 
-    AND("&&", -1, true, (l, r) -> (l != 0.0 && r != 0.0) ? 1.0 : 0.0, -1) {
+    AND("&&", -1, true, (l, r) -> (l != 0.0 && r != 0.0) ? 1.0 : 0.0, null) {
         @Override
-        public void emit(MethodVisitor mv) {
+        public void emit(CodeBuilder mv) {
             throw new UnsupportedOperationException("AND is emitted via MathNodeEmitter");
         }
     },
-    OR("||", -2, true, (l, r) -> (l != 0.0 || r != 0.0) ? 1.0 : 0.0, -1) {
+    OR("||", -2, true, (l, r) -> (l != 0.0 || r != 0.0) ? 1.0 : 0.0, null) {
         @Override
-        public void emit(MethodVisitor mv) {
+        public void emit(CodeBuilder mv) {
             throw new UnsupportedOperationException("OR is emitted via MathNodeEmitter");
         }
     };
@@ -80,14 +84,14 @@ public enum Operator {
     private final int precedence;
     private final boolean leftAssociative;
     private final DoubleBinaryOperator evaluator;
-    private final int opcode;
+    private final java.util.function.Consumer<CodeBuilder> instruction;
 
-    Operator(String symbol, int precedence, boolean leftAssociative, DoubleBinaryOperator evaluator, int opcode) {
+    Operator(String symbol, int precedence, boolean leftAssociative, DoubleBinaryOperator evaluator, java.util.function.Consumer<CodeBuilder> instruction) {
         this.symbol = symbol;
         this.precedence = precedence;
         this.leftAssociative = leftAssociative;
         this.evaluator = evaluator;
-        this.opcode = opcode;
+        this.instruction = instruction;
     }
 
     public Category category() {
@@ -155,7 +159,7 @@ public enum Operator {
         return evaluator.applyAsDouble(l, r);
     }
 
-    public void emit(MethodVisitor mv) {
-        mv.visitInsn(opcode);
+    public void emit(CodeBuilder mv) {
+        instruction.accept(mv);
     }
 }

@@ -1,18 +1,15 @@
-val hikariVersion: String by project
-val sqliteJdbcVersion: String by project
-
 dependencies {
     compileOnly(project(":aether-config-core"))
-    compileOnly("com.zaxxer:HikariCP:$hikariVersion") {
+    compileOnly(libs.hikaricp) {
         exclude(group = "org.slf4j", module = "slf4j-api")
     }
 
     testImplementation(project(":aether-config-core"))
     testImplementation(project(":aether-config-yaml"))
-    testImplementation("com.zaxxer:HikariCP:$hikariVersion") {
+    testImplementation(libs.hikaricp) {
         exclude(group = "org.slf4j", module = "slf4j-api")
     }
-    testImplementation("org.xerial:sqlite-jdbc:$sqliteJdbcVersion")
+    testImplementation(libs.sqlite.jdbc)
 }
 
 tasks.named<Test>("test") {

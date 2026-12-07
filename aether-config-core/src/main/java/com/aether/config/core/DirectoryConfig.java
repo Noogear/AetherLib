@@ -9,6 +9,7 @@ import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.migration.VersionManager;
 import com.aether.config.node.ConfigDocument;
 import com.aether.config.node.ConfigNode;
+import com.aether.config.node.ConfigNodeMerger;
 import com.aether.config.node.SourceSpan;
 import com.aether.config.view.ConfigSection;
 import org.jetbrains.annotations.Nullable;
@@ -68,10 +69,12 @@ public final class DirectoryConfig<V> {
     private final DefaultSeedPolicy seedPolicy;
     private final DuplicateKeyPolicy duplicatePolicy;
     private final @Nullable Object hookContext;
+    private final @Nullable String extendsKey;
+    private final @Nullable String abstractKey;
 
     private final FileCache fileCache = new FileCache();
     private final Map<String, Map<String, V>> perFileEntries = new LinkedHashMap<>();
-    private final Map<String, Path> perRelPathFile = new LinkedHashMap<>();
+    private final Map<String, Map<String, ConfigNode.MapNode>> perFileRawEntries = new LinkedHashMap<>();
     private final AtomicReference<Map<String, Path>> entryFiles = new AtomicReference<>(Collections.emptyMap());
     private final AtomicReference<Map<String, V>> mergedEntries = new AtomicReference<>(Collections.emptyMap());
     private final AtomicReference<ConfigDiagnostics> lastDiagnostics = new AtomicReference<>(new ConfigDiagnostics());
@@ -94,6 +97,8 @@ public final class DirectoryConfig<V> {
         this.seedPolicy = builder.seedPolicy;
         this.duplicatePolicy = builder.duplicatePolicy;
         this.hookContext = builder.hookContext;
+        this.extendsKey = builder.extendsKey;
+        this.abstractKey = builder.abstractKey;
     }
 
     public Map<String, V> all() {
@@ -126,8 +131,9 @@ public final class DirectoryConfig<V> {
         Map<String, V> previous;
         synchronized (lock) {
             previous = mergedEntries.get();
-            if (!perFileEntries.isEmpty() && isFresh()) {
-                return new ReloadResult<>(true, false, previous, new ConfigDiagnostics());
+            if ((!perFileEntries.isEmpty() || !perFileRawEntries.isEmpty()) && isFresh()) {
+                ConfigDiagnostics diagnostics = lastDiagnostics.get();
+                return new ReloadResult<>(!diagnostics.hasErrors(), false, previous, diagnostics);
             }
             result = executeLoad(false);
         }
@@ -203,6 +209,10 @@ public final class DirectoryConfig<V> {
             }
         }
 
+        if (extendsKey != null) {
+            return loadInherited(files, extendsKey, initial, diag);
+        }
+
         boolean anyChanged = initial || files.size() != perFileEntries.size();
         Map<String, Map<String, V>> nextPerFile = new LinkedHashMap<>();
         Map<String, Path> nextRelToFile = new LinkedHashMap<>();
@@ -270,8 +280,111 @@ public final class DirectoryConfig<V> {
 
         perFileEntries.clear();
         perFileEntries.putAll(nextPerFile);
-        perRelPathFile.clear();
-        perRelPathFile.putAll(nextRelToFile);
+        return publish(merged, mergedFiles, diag);
+    }
+
+    private ReloadResult<Map<String, V>> loadInherited(List<Path> files, String extendsKey, boolean initial,
+                                                        ConfigDiagnostics diag) {
+        boolean changed = initial || files.size() != perFileRawEntries.size();
+        Map<String, Map<String, ConfigNode.MapNode>> nextFiles = new LinkedHashMap<>();
+        for (Path file : files) {
+            String rel = directory.relativize(file).toString().replace('\\', '/');
+            Map<String, ConfigNode.MapNode> cached = perFileRawEntries.get(rel);
+            if (cached != null && fileCache.isFresh(file)) {
+                nextFiles.put(rel, cached);
+            } else {
+                changed = true;
+                nextFiles.put(rel, readRawEntries(file, rel, diag));
+            }
+        }
+        if (!changed) {
+            ConfigDiagnostics previous = lastDiagnostics.get();
+            return new ReloadResult<>(!previous.hasErrors(), false, mergedEntries.get(), previous);
+        }
+
+        Map<String, ConfigNode.MapNode> raw = new LinkedHashMap<>();
+        Map<String, Path> paths = new LinkedHashMap<>();
+        nextFiles.forEach((rel, entries) -> entries.forEach((id, node) -> {
+            if (raw.containsKey(id) && duplicatePolicy != DuplicateKeyPolicy.LAST_WRITE_WINS) {
+                if (duplicatePolicy == DuplicateKeyPolicy.ERROR_AND_SKIP) {
+                    diag.error(DiagnosticCategory.SCHEMA, node.span(), id,
+                            "Duplicate entry id '" + id + "' (already defined in " + paths.get(id) + "); skipping.");
+                }
+                return;
+            }
+            raw.put(id, node);
+            paths.put(id, directory.resolve(rel));
+        }));
+
+        Map<String, V> merged = new LinkedHashMap<>();
+        ObjectBinder binder = manager.binder();
+        ConfigNodeMerger.resolveInheritance(raw, extendsKey, abstractKey, diag).forEach((id, node) -> {
+            String path = fileAsEntry ? (rootKey == null ? "" : rootKey)
+                    : (rootKey == null || rootKey.isEmpty() ? id : rootKey + "." + id);
+            ConfigSection section = ConfigSection.ofNode(node.span().source(), path, node, diag, binder.codecs());
+            try {
+                V value = entryFactory != null ? entryFactory.create(id, section)
+                        : binder.bind(valueType, section, null, hookContext);
+                if (value != null) {
+                    merged.put(id, value);
+                }
+            } catch (Exception ex) {
+                diag.error(DiagnosticCategory.TYPE, node.span(), path,
+                        "Failed to load entry '" + id + "': " + ex.getMessage());
+            }
+        });
+        if (diag.hasErrors()) {
+            fileCache.clear();
+            if (manager.options().strictMode()) {
+                lastDiagnostics.set(diag);
+                if (initial) {
+                    throw new ConfigException("Directory configuration failed in " + directory, diag);
+                }
+                return new ReloadResult<>(false, false, mergedEntries.get(), diag);
+            }
+        } else {
+            fileCache.purgeStale(directory, recursive, manager.format());
+        }
+        perFileRawEntries.clear();
+        perFileRawEntries.putAll(nextFiles);
+        paths.keySet().retainAll(merged.keySet());
+        return publish(merged, paths, diag);
+    }
+
+    private Map<String, ConfigNode.MapNode> readRawEntries(Path file, String rel, ConfigDiagnostics diag) {
+        try {
+            ConfigNode.MapNode parsed = manager.format().parse(rel, new StringReader(fileCache.read(file)), diag);
+            if (fileAsEntry && valueType != null) {
+                ConfigDocument doc = ConfigDocument.fromNode(parsed);
+                VersionManager.migrateIfNeeded(valueType, file, false, doc, manager.options().naming(),
+                        manager.migrationFor(valueType), diag);
+                parsed = doc.toNode();
+            }
+            ConfigNode.MapNode interpolated = manager.interpolator().interpolate(parsed, diag);
+            ConfigNode scope = rootKey == null || rootKey.isEmpty() ? interpolated : interpolated.child(rootKey);
+            if (!(scope instanceof ConfigNode.MapNode map)) {
+                return Map.of();
+            }
+            if (fileAsEntry) {
+                return Map.of(deriveFileId(rel), map);
+            }
+            Map<String, ConfigNode.MapNode> entries = new LinkedHashMap<>();
+            map.entries().forEach((id, entry) -> {
+                if (entry.value() instanceof ConfigNode.MapNode section) {
+                    entries.put(id, section);
+                } else {
+                    diag.error(DiagnosticCategory.TYPE, entry.value().span(), id, "Expected a map entry");
+                }
+            });
+            return entries;
+        } catch (IOException ex) {
+            diag.error(DiagnosticCategory.IO, SourceSpan.ofSource(rel), "", "Failed to read file: " + ex.getMessage());
+            return Map.of();
+        }
+    }
+
+    private ReloadResult<Map<String, V>> publish(Map<String, V> merged, Map<String, Path> mergedFiles,
+                                                 ConfigDiagnostics diag) {
         entryFiles.set(Collections.unmodifiableMap(mergedFiles));
         Map<String, V> immutableMerged = Collections.unmodifiableMap(merged);
         mergedEntries.set(immutableMerged);
@@ -463,6 +576,8 @@ public final class DirectoryConfig<V> {
         private DefaultSeedPolicy seedPolicy = DefaultSeedPolicy.ONLY_WHEN_EMPTY;
         private DuplicateKeyPolicy duplicatePolicy = DuplicateKeyPolicy.LAST_WRITE_WINS;
         private @Nullable Object hookContext;
+        private @Nullable String extendsKey;
+        private @Nullable String abstractKey;
 
         Builder(ConfigManager manager, Path directory) {
             this.manager = manager;
@@ -513,6 +628,16 @@ public final class DirectoryConfig<V> {
 
         public Builder<V> rootKey(@Nullable String rootKey) {
             this.rootKey = rootKey;
+            return this;
+        }
+
+        public Builder<V> supportInheritance() {
+            return supportInheritance("extends", "abstract");
+        }
+
+        public Builder<V> supportInheritance(String extendsKey, @Nullable String abstractKey) {
+            this.extendsKey = java.util.Objects.requireNonNull(extendsKey);
+            this.abstractKey = abstractKey;
             return this;
         }
 

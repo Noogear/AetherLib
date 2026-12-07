@@ -209,7 +209,7 @@ public final class RichMessageSpec {
         }
         ExternalPlaceholderBackend effBackend = externalBackend != null ? externalBackend : AetherText.externalPlaceholderBackend();
         boolean useExternal = effBackend != null && effBackend.isAvailable();
-        try (PlaceholderEvalScope ignored = useExternal ? PlaceholderEvalScope.open() : null) {
+        Runnable deliver = () -> {
             if (chat != null) {
                 Component comp = chat.renderWithPrefix(locale, prefix, effBackend, owner, viewer, combinedResolver);
                 if (!comp.equals(Component.empty())) {
@@ -252,7 +252,9 @@ public final class RichMessageSpec {
             if (sound != null && !sound.isSilent()) {
                 sound.play(audience);
             }
-        }
+        };
+        if (useExternal) PlaceholderEvalScope.run(deliver);
+        else deliver.run();
     }
 
     public static BossBar.Color parseBossBarColor(@Nullable String raw, BossBar.Color fallback) {

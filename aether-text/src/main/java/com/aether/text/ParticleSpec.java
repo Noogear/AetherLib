@@ -1,5 +1,7 @@
 package com.aether.text;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import org.bukkit.Bukkit;
@@ -13,10 +15,12 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Collection;
 import java.util.Locale;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Immutable, config-bindable particle effect specification supporting Bukkit/Paper 1.21.4+
+ * Immutable, config-bindable particle effect specification supporting Paper 26.3+
  * particle resolution, count, XYZ offsets, speed, {@code longDistance} visibility, and typed
  * particle data ({@code dustColor}/{@code dustSize}, {@code blockMaterial}, {@code itemMaterial}).
  */
@@ -33,6 +37,8 @@ public record ParticleSpec(
         @Nullable Material blockMaterial,
         @Nullable Material itemMaterial
 ) {
+    private static final Cache<String, Particle> PARTICLES = Caffeine.newBuilder().maximumSize(256).build();
+
     public static final ParticleSpec NONE = new ParticleSpec(
             null, 0, 0.0, 0.0, 0.0, 0.0, false, null, 1.0f, null, null
     );
@@ -79,7 +85,7 @@ public record ParticleSpec(
             return blockMaterial.createBlockData();
         }
         if (dataType == ItemStack.class && itemMaterial != null && itemMaterial.isItem()) {
-            return new ItemStack(itemMaterial);
+            return ItemStack.of(itemMaterial);
         }
         if (dataType == Color.class) {
             return dustColor != null ? dustColor : Color.WHITE;
@@ -107,6 +113,21 @@ public record ParticleSpec(
             return;
         }
         world.spawnParticle(particle, loc.getX(), loc.getY(), loc.getZ(), count, offsetX, offsetY, offsetZ, speed, data, longDistance);
+    }
+
+    public void spawn(Collection<Player> receivers, @Nullable Location location) {
+        if (receivers.isEmpty() || location == null || location.getWorld() == null || isDisabled()) {
+            return;
+        }
+        Particle particle = resolveBukkitParticle();
+        if (particle == null) {
+            return;
+        }
+        Object data = buildData(particle);
+        if (data != null || particle.getDataType() == Void.class) {
+            particle.builder().location(location).receivers(receivers).count(count).offset(offsetX, offsetY, offsetZ)
+                    .speed(speed).data(data).force(longDistance).spawn();
+        }
     }
 
     public void spawn(@Nullable Player player, @Nullable Location loc) {
@@ -153,20 +174,28 @@ public record ParticleSpec(
             return null;
         }
         String trimmed = raw.trim();
+        Particle cached = PARTICLES.getIfPresent(trimmed);
+        if (cached != null) {
+            return cached;
+        }
+        Particle found = findParticle(trimmed);
+        if (found != null) {
+            PARTICLES.put(trimmed, found);
+        }
+        return found;
+    }
+
+    private static @Nullable Particle findParticle(String trimmed) {
         if (Bukkit.getServer() != null) {
-            try {
-                NamespacedKey ns = NamespacedKey.fromString(trimmed.toLowerCase(Locale.ROOT));
-                if (ns != null) {
-                    var reg = RegistryAccess.registryAccess().getRegistry(RegistryKey.PARTICLE_TYPE);
-                    if (reg != null) {
-                        Particle matched = reg.get(ns);
-                        if (matched != null) {
-                            return matched;
-                        }
-                    }
+            NamespacedKey ns = NamespacedKey.fromString(trimmed.toLowerCase(Locale.ROOT).replace('-', '_'));
+            if (ns != null) {
+                var reg = RegistryAccess.registryAccess().getRegistry(RegistryKey.PARTICLE_TYPE);
+                Particle matched = reg.get(ns);
+                if (matched != null) {
+                    return matched;
                 }
-            } catch (Throwable ignored) {
             }
+            return null;
         }
         String upper = trimmed.toUpperCase(Locale.ROOT).replace('-', '_');
         if (upper.startsWith("MINECRAFT:")) {
@@ -174,7 +203,7 @@ public record ParticleSpec(
         }
         try {
             return Particle.valueOf(upper);
-        } catch (IllegalArgumentException ex) {
+        } catch (IllegalArgumentException _) {
             return null;
         }
     }

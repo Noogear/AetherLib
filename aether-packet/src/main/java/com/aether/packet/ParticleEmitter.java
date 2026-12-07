@@ -39,6 +39,48 @@ public final class ParticleEmitter {
         this.dispatcher = Objects.requireNonNull(dispatcher, "dispatcher");
     }
 
+    public static boolean previewForPlayer(org.bukkit.entity.Player player, @Nullable String particleName,
+                                           @Nullable org.bukkit.Location anchor, int count) {
+        if (particleName == null || particleName.isBlank() || count <= 0) {
+            return false;
+        }
+        org.bukkit.Location target = anchor;
+        if (target == null || target.getWorld() != player.getWorld()
+                || target.distanceSquared(player.getLocation()) > 24.0 * 24.0) {
+            target = player.getEyeLocation();
+            target.add(target.getDirection().multiply(1.8));
+        }
+        try {
+            org.bukkit.Particle particle = ParticleSpec.resolveParticle(particleName);
+            if (particle == null) return false;
+            Class<?> type = particle.getDataType();
+            Object data;
+            if (type == Void.class) {
+                data = null;
+            } else if (type == org.bukkit.Particle.DustOptions.class) {
+                data = new org.bukkit.Particle.DustOptions(org.bukkit.Color.AQUA, 1.0f);
+            } else if (type == org.bukkit.Particle.DustTransition.class) {
+                data = new org.bukkit.Particle.DustTransition(org.bukkit.Color.AQUA, org.bukkit.Color.WHITE, 1.0f);
+            } else if (type == org.bukkit.block.data.BlockData.class) {
+                data = org.bukkit.Material.STONE.createBlockData();
+            } else if (type == org.bukkit.inventory.ItemStack.class) {
+                data = new org.bukkit.inventory.ItemStack(org.bukkit.Material.STONE);
+            } else if (type == org.bukkit.Color.class) {
+                data = org.bukkit.Color.AQUA;
+            } else if (type == Float.class) {
+                data = 1.0f;
+            } else if (type == Integer.class) {
+                data = 0;
+            } else {
+                return false;
+            }
+            player.spawnParticle(particle, target, count, 0.35, 0.35, 0.35, 0.02, data);
+            return true;
+        } catch (IllegalArgumentException ignored) {
+            return false;
+        }
+    }
+
     public @Nullable ParticleType<?> resolveParticleType(@Nullable String name) {
         if (name == null || name.isBlank()) {
             return null;
@@ -50,12 +92,14 @@ public final class ParticleEmitter {
         }
         String namespaced = key.indexOf(':') >= 0 ? key : "minecraft:" + key;
         ParticleType<?> resolved = ParticleTypes.getByName(namespaced);
-        if (resolved == null) {
-            try {
-                org.bukkit.Particle bukkit = org.bukkit.Particle.valueOf(name.trim().toUpperCase(Locale.ROOT));
-                resolved = SpigotConversionUtil.fromBukkitParticle(bukkit);
-            } catch (IllegalArgumentException ignored) {
-                resolved = null;
+        if (resolved == null && org.bukkit.Bukkit.getServer() != null) {
+            var ns = org.bukkit.NamespacedKey.fromString(key.replace('-', '_'));
+            if (ns != null) {
+                var bukkit = io.papermc.paper.registry.RegistryAccess.registryAccess()
+                        .getRegistry(io.papermc.paper.registry.RegistryKey.PARTICLE_TYPE).get(ns);
+                if (bukkit != null) {
+                    resolved = SpigotConversionUtil.fromBukkitParticle(bukkit);
+                }
             }
         }
         if (resolved != null) {

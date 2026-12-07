@@ -95,7 +95,6 @@ public final class CommandSpec {
     private boolean cooldownPerPlayer = true;
     private int confirmTimeoutSeconds;
     private String confirmMessageKey = "";
-    private boolean confirmPreferDialog = true;
     private ExecThread.Policy threadPolicy = ExecThread.Policy.CALLER;
     private @Nullable Handler handler;
 
@@ -299,10 +298,9 @@ public final class CommandSpec {
         return this;
     }
 
-    public CommandSpec confirm(int timeoutSeconds, @Nullable String messageKey, boolean preferDialog) {
+    public CommandSpec confirm(int timeoutSeconds, @Nullable String messageKey) {
         this.confirmTimeoutSeconds = Math.max(0, timeoutSeconds);
         this.confirmMessageKey = messageKey != null ? messageKey.trim() : "";
-        this.confirmPreferDialog = preferDialog;
         return this;
     }
 
@@ -367,7 +365,6 @@ public final class CommandSpec {
     public boolean cooldownPerPlayer() { return cooldownPerPlayer; }
     public int confirmTimeoutSeconds() { return confirmTimeoutSeconds; }
     public String confirmMessageKey() { return confirmMessageKey; }
-    public boolean confirmPreferDialog() { return confirmPreferDialog; }
     public ExecThread.Policy threadPolicy() { return threadPolicy; }
     public @Nullable Handler handler() { return handler; }
 

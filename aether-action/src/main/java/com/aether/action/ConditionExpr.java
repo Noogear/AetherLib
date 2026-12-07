@@ -10,6 +10,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BiPredicate;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import java.util.regex.PatternSyntaxException;
 
@@ -162,8 +163,8 @@ public interface ConditionExpr {
         }
 
         // Variable or placeholder truthiness: {var} / %papi%
-        String operand = atom;
-        return ctx -> isTruthy(resolveValue(operand, ctx));
+        var operand = compileValue(atom);
+        return ctx -> isTruthy(operand.apply(ctx));
     }
 
     private static ConditionExpr compileIn(String leftRaw, String rightRaw) {
@@ -178,17 +179,19 @@ public interface ConditionExpr {
                 items.add(t);
             }
         }
+        var left = compileValue(leftRaw);
         return ctx -> {
-            String lv = resolveValue(leftRaw, ctx);
+            String lv = left.apply(ctx);
             return lv != null && items.contains(lv.trim().toLowerCase(Locale.ROOT));
         };
     }
 
     private static ConditionExpr compileContains(String leftRaw, String rightRaw) {
-        String right = stripQuotes(rightRaw);
+        var right = compileValue(stripQuotes(rightRaw));
+        var left = compileValue(leftRaw);
         return ctx -> {
-            String lv = resolveValue(leftRaw, ctx);
-            String rv = resolveValue(right, ctx);
+            String lv = left.apply(ctx);
+            String rv = right.apply(ctx);
             return lv != null && rv != null && lv.toLowerCase(Locale.ROOT).contains(rv.toLowerCase(Locale.ROOT));
         };
     }
@@ -201,18 +204,19 @@ public interface ConditionExpr {
         } catch (PatternSyntaxException ex) {
             return ALWAYS_FALSE;
         }
+        var left = compileValue(leftRaw);
         return ctx -> {
-            String lv = resolveValue(leftRaw, ctx);
+            String lv = left.apply(ctx);
             return lv != null && compiled.matcher(lv).matches();
         };
     }
 
     private static ConditionExpr compileComparison(String leftRaw, String op, String rightRaw) {
-        String leftClean = stripQuotes(leftRaw);
-        String rightClean = stripQuotes(rightRaw);
+        var left = compileValue(stripQuotes(leftRaw));
+        var right = compileValue(stripQuotes(rightRaw));
         return ctx -> {
-            String lv = resolveValue(leftClean, ctx);
-            String rv = resolveValue(rightClean, ctx);
+            String lv = left.apply(ctx);
+            String rv = right.apply(ctx);
             if (lv == null) lv = "";
             if (rv == null) rv = "";
             Double ln = tryParseDouble(lv);
@@ -242,17 +246,17 @@ public interface ConditionExpr {
         };
     }
 
-    private static @Nullable String resolveValue(String token, EvalContext ctx) {
+    private static Function<EvalContext, String> compileValue(String token) {
         if (token.startsWith("{") && token.endsWith("}") && token.length() > 2) {
             String key = token.substring(1, token.length() - 1).trim();
-            String direct = ctx.variable(key);
-            if (direct != null) {
-                return direct;
-            }
-            String expanded = ctx.expand(token);
-            return expanded.equals(token) ? "" : expanded;
+            return ctx -> {
+                String direct = ctx.variable(key);
+                if (direct != null) return direct;
+                String expanded = ctx.expand(token);
+                return expanded.equals(token) ? "" : expanded;
+            };
         }
-        return ctx.expand(token);
+        return ctx -> ctx.expand(token);
     }
 
     private static boolean isTruthy(@Nullable String val) {

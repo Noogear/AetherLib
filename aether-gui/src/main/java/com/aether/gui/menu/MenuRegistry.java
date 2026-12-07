@@ -3,6 +3,8 @@ package com.aether.gui.menu;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.view.ConfigSection;
 import com.aether.economy.AetherEconomySPI;
+import com.aether.prompt.DialogAdapter;
+import com.aether.gui.dialog.PromptThemeSpec;
 import com.aether.item.GuiItemSpec;
 import com.aether.text.MiniMessageLinter;
 import net.momirealms.sparrow.ui.item.Item;
@@ -13,14 +15,12 @@ import net.momirealms.sparrow.ui.state.Signal;
 import net.momirealms.sparrow.ui.window.Window;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
-import org.bukkit.event.inventory.ClickType;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
-import java.util.EnumMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -34,6 +34,7 @@ import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 
 /**
  * Central registry compiling and caching declarative menus, globally shared {@link GuiSharedCache}
@@ -52,7 +53,7 @@ public final class MenuRegistry {
     private final ConcurrentHashMap<String, MenuDataSource<?>> dataSources = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, BiPredicate<Player, String>> conditionEvaluators = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, MenuCondition> compiledConditions = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<MenuIconSpec, CompiledIconActions> compiledIconActions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Locale, UnaryOperator<String>> langPre = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Signal<?>[]> symbolSignals = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, KeyedSignal<UUID, ?>[]> viewerSignals = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, List<MenuExtensionItem>> menuExtensions = new ConcurrentHashMap<>();
@@ -63,6 +64,8 @@ public final class MenuRegistry {
     private volatile Function<Player, Locale> localeResolver = Player::locale;
     private volatile MenuParser.MenuDefaults menuDefaults = MenuParser.MenuDefaults.DEFAULT;
     private volatile @Nullable BiPredicate<Player, String> soundPresetPlayer;
+    private volatile PromptThemeSpec promptTheme = PromptThemeSpec.DEFAULT;
+    private volatile @Nullable DialogAdapter dialogAdapter;
 
     public MenuRegistry() {
     }
@@ -140,6 +143,30 @@ public final class MenuRegistry {
         return this;
     }
 
+    public MenuRegistry setPromptTheme(@Nullable PromptThemeSpec promptTheme) {
+        this.promptTheme = promptTheme != null ? promptTheme : PromptThemeSpec.DEFAULT;
+        return this;
+    }
+
+    public PromptThemeSpec promptTheme() {
+        return promptTheme;
+    }
+
+    MenuRegistry bindDialogAdapter(@Nullable DialogAdapter adapter) {
+        this.dialogAdapter = adapter;
+        return this;
+    }
+
+    @Nullable DialogAdapter dialogAdapter() {
+        return dialogAdapter;
+    }
+
+    UnaryOperator<String> langPre(@Nullable Locale locale) {
+        Locale key = locale != null ? locale : Locale.ROOT;
+        return langPre.computeIfAbsent(key, loc -> text ->
+                MenuLocalization.expand(text, loc == Locale.ROOT ? null : loc, messages));
+    }
+
     public boolean playSoundPreset(@Nullable Player player, @Nullable String presetKey) {
         BiPredicate<Player, String> handler = this.soundPresetPlayer;
         if (handler == null || player == null || presetKey == null || presetKey.isBlank()) {
@@ -155,7 +182,6 @@ public final class MenuRegistry {
         Objects.requireNonNull(prefix, "prefix");
         Objects.requireNonNull(compiler, "compiler");
         actionPrefixes.put(prefix.trim().toLowerCase(Locale.ROOT), compiler);
-        compiledIconActions.clear();
         return this;
     }
 
@@ -229,7 +255,6 @@ public final class MenuRegistry {
             }
             return ActionResult.OK;
         }, List.of()));
-        compiledIconActions.clear();
         return this;
     }
 
@@ -248,7 +273,6 @@ public final class MenuRegistry {
                 ? List.of(requiredKeys)
                 : List.of();
         actionHandlers.put(norm, new ActionEntry(handler, req));
-        compiledIconActions.clear();
         return this;
     }
 
@@ -264,11 +288,7 @@ public final class MenuRegistry {
 
     public boolean unregisterAction(@Nullable String id) {
         if (id == null || id.isBlank()) return false;
-        boolean removed = actionHandlers.remove(id.trim().toLowerCase(Locale.ROOT)) != null;
-        if (removed) {
-            compiledIconActions.clear();
-        }
-        return removed;
+        return actionHandlers.remove(id.trim().toLowerCase(Locale.ROOT)) != null;
     }
 
     public <T> MenuRegistry registerDataSource(String id, MenuDataSource<T> source) {
@@ -486,7 +506,6 @@ public final class MenuRegistry {
     public void clearMenus() {
         menus.clear();
         sharedCache.clear();
-        compiledIconActions.clear();
         compiledConditions.clear();
         loggedMissingContextWarnings.clear();
     }
@@ -524,40 +543,59 @@ public final class MenuRegistry {
             validateLangTokens(spec.id(), "title", t, warnings);
             lintMiniMessage(spec.id(), "title", t, warnings);
         }
+        if (spec.renderType() == MenuSpec.RenderType.DIALOG) {
+            MenuSpec.DialogSpec dialog = spec.dialog();
+            if (dialog == null || !spec.icons().containsKey(dialog.yesIcon()) || !spec.icons().containsKey(dialog.noIcon())) {
+                warnings.add("Menu '" + spec.id() + "' is missing dialog button icons");
+            } else {
+                validateLangTokens(spec.id(), "dialog.body", dialog.body(), warnings);
+                lintMiniMessage(spec.id(), "dialog.body", dialog.body(), warnings);
+            }
+        }
         validateActionLines(spec.id(), "events.open", spec.openActions(), knownMenuIds, warnings);
         validateActionLines(spec.id(), "events.close", spec.closeActions(), knownMenuIds, warnings);
+        MenuSpec.DialogSpec dialog = spec.renderType() == MenuSpec.RenderType.DIALOG ? spec.dialog() : null;
         for (MenuIconSpec icon : spec.icons().values()) {
-            if (icon.hasActions() && (!spec.hasSymbol(icon.symbol()) || icon.isVirtualInventory()
+            boolean isDialogButton = dialog != null
+                    && (icon.symbol() == dialog.yesIcon() || icon.symbol() == dialog.noIcon());
+            if (icon.hasActions() && !isDialogButton && (!spec.hasSymbol(icon.symbol()) || icon.isVirtualInventory()
                     || icon.isPinnedExtension() || icon.isExtensionSource() || sharedSubPane(spec.id(), icon.symbol()) != null)) {
                 warnings.add("Menu '" + spec.id() + "' icon '" + icon.symbol() + "' cannot dispatch actions");
             }
-            validateIconSpec(spec, icon, knownMenuIds, warnings);
+            validateIconSpec(spec.id(), "icons." + icon.symbol(), icon, spec.icons(), knownMenuIds, warnings);
         }
     }
 
-    private void validateIconSpec(MenuSpec spec, MenuIconSpec icon, Set<String> knownMenuIds, List<String> warnings) {
+    private void validateIconSpec(
+            String menuId,
+            String pathPrefix,
+            MenuIconSpec icon,
+            Map<Character, MenuIconSpec> scopeIcons,
+            Set<String> knownMenuIds,
+            List<String> warnings
+    ) {
         if (icon.display() != null) {
-            validateLangTokens(spec.id(), "icons." + icon.symbol() + ".display.name", icon.display().name(), warnings);
-            lintMiniMessage(spec.id(), "icons." + icon.symbol() + ".display.name", icon.display().name(), warnings);
+            validateLangTokens(menuId, pathPrefix + ".display.name", icon.display().name(), warnings);
+            lintMiniMessage(menuId, pathPrefix + ".display.name", icon.display().name(), warnings);
             for (String line : icon.display().lore()) {
-                validateLangTokens(spec.id(), "icons." + icon.symbol() + ".display.lore", line, warnings);
-                lintMiniMessage(spec.id(), "icons." + icon.symbol() + ".display.lore", line, warnings);
+                validateLangTokens(menuId, pathPrefix + ".display.lore", line, warnings);
+                lintMiniMessage(menuId, pathPrefix + ".display.lore", line, warnings);
             }
         }
         if (icon.source() != null && !hasDataSource(icon.source())) {
-            warnings.add("Menu '" + spec.id() + "' icon '" + icon.symbol() + "' references unregistered source '" + icon.source() + "'");
+            warnings.add("Menu '" + menuId + "' (" + pathPrefix + ") references unregistered source '" + icon.source() + "'");
         }
-        if (icon.emptyIcon() != null && spec.icon(icon.emptyIcon()) == null) {
-            warnings.add("Menu '" + spec.id() + "' icon '" + icon.symbol() + "' references undefined empty-icon '" + icon.emptyIcon() + "'");
+        if (icon.emptyIcon() != null && !scopeIcons.containsKey(icon.emptyIcon())) {
+            warnings.add("Menu '" + menuId + "' (" + pathPrefix + ") references undefined empty-icon '" + icon.emptyIcon() + "'");
         }
-        for (Map.Entry<String, List<String>> e : icon.actions().entrySet()) {
-            if (!"all".equals(e.getKey()) && MenuAction.mapClickTypes(e.getKey()).isEmpty()) {
-                warnings.add("Menu '" + spec.id() + "' icon '" + icon.symbol() + "' has unknown click type '" + e.getKey() + "'");
+        for (Map.Entry<String, List<MenuReactionSpec>> e : icon.actions().entrySet()) {
+            if (!"all".equalsIgnoreCase(e.getKey()) && MenuAction.mapClickTypes(e.getKey()).isEmpty()) {
+                warnings.add("Menu '" + menuId + "' (" + pathPrefix + ") has invalid click key '" + e.getKey() + "'");
             }
-            validateActionLines(spec.id(), "icons." + icon.symbol() + "." + e.getKey(), e.getValue(), knownMenuIds, warnings);
+            validateActionLines(menuId, pathPrefix + "." + e.getKey(), e.getValue(), knownMenuIds, warnings);
         }
         for (MenuIconSpec sub : icon.subIcons()) {
-            validateIconSpec(spec, sub, knownMenuIds, warnings);
+            validateIconSpec(menuId, pathPrefix, sub, scopeIcons, knownMenuIds, warnings);
         }
     }
 
@@ -603,55 +641,49 @@ public final class MenuRegistry {
         }
     }
 
-    private void validateActionLines(String menuId, String location, List<String> lines, Set<String> knownMenuIds, List<String> warnings) {
-        for (String raw : lines) {
-            if (raw == null || raw.isBlank()) continue;
-            String trimmed = raw.trim();
-            if (trimmed.regionMatches(true, 0, "[IF ", 0, 4)) {
-                int close = trimmed.indexOf(']');
-                if (close > 4 && close + 1 < trimmed.length()) {
-                    trimmed = trimmed.substring(close + 1).trim();
-                }
-            }
-            String lower = trimmed.toLowerCase(Locale.ROOT);
-            if ("close".equals(lower) || "back".equals(lower) || "refresh".equals(lower)) continue;
-            int colon = trimmed.indexOf(':');
-            if (colon <= 0) {
-                if (!hasAction(lower)) {
-                    warnings.add("Menu '" + menuId + "' (" + location + ") calls unregistered action '" + trimmed + "'");
-                }
+    private void validateActionLines(String menuId, String location, List<MenuReactionSpec> lines,
+                                     Set<String> knownMenuIds, List<String> warnings) {
+        String origin = "Menu '" + menuId + "' (" + location + ")";
+        for (MenuReactionSpec reaction : lines) {
+            if (reaction instanceof MenuReactionSpec.Conditional branch) {
+                validateActionLines(menuId, location + ".actions", branch.actions(), knownMenuIds, warnings);
+                validateActionLines(menuId, location + ".deny", branch.deny(), knownMenuIds, warnings);
                 continue;
             }
-            String prefix = trimmed.substring(0, colon).trim().toLowerCase(Locale.ROOT);
-            String payload = trimmed.substring(colon + 1).trim();
+            String raw = ((MenuReactionSpec.ActionLine) reaction).raw();
+            validateLangTokens(menuId, location, raw, warnings);
+            int colon = raw.indexOf(':');
+            String prefix = (colon > 0 ? raw.substring(0, colon) : raw).trim().toLowerCase(Locale.ROOT);
+            String payload = colon > 0 ? raw.substring(colon + 1).trim() : "";
             switch (prefix) {
-                case "call" -> {
-                    List<String> tokens = MenuAction.splitTokens(payload);
-                    if (!tokens.isEmpty()) {
-                        String actionId = tokens.getFirst().toLowerCase(Locale.ROOT);
-                        if (!hasAction(actionId)) {
-                            warnings.add("Menu '" + menuId + "' (" + location + ") calls unregistered action '" + actionId + "'");
-                        }
-                    }
-                }
+                case "call" -> validateActionTarget(origin, payload, warnings);
                 case "open" -> {
-                    String target = payload.toLowerCase(Locale.ROOT);
+                    List<String> tokens = MenuAction.splitTokens(payload);
+                    String target = tokens.isEmpty() ? "" : tokens.getFirst().toLowerCase(Locale.ROOT);
                     if (!hasAction("open:" + target) && !knownMenuIds.contains(target)) {
-                        warnings.add("Menu '" + menuId + "' (" + location + ") opens unknown menu '" + target + "'");
+                        warnings.add(origin + " opens unknown menu '" + target + "'");
+                    }
+                    if ("confirm".equals(target)) {
+                        if (tokens.size() < 4) warnings.add(origin + " requires confirm action, title and body arguments");
+                        else validateActionTarget(origin, tokens.get(1), warnings);
                     }
                 }
-                case "sound", "tell", "actionbar", "title", "page", "tab", "scroll", "cost", "delay", "command", "console" -> {}
+                case "state" -> {
+                    if (MenuAction.compile(raw, this) == MenuAction.NOOP) warnings.add(origin + " has invalid state action");
+                }
+                case "close", "back", "refresh", "return", "break", "clear-state", "sound", "tell", "actionbar",
+                     "title", "page", "tab", "layout", "shape", "scroll", "cost", "delay", "command", "console" -> {}
                 default -> {
-                    if (!hasActionPrefix(prefix) && !hasAction(lower)) {
-                        warnings.add("Menu '" + menuId + "' (" + location + ") calls unregistered action '" + trimmed + "'");
-                    }
+                    if (!hasActionPrefix(prefix)) validateActionTarget(origin, raw, warnings);
                 }
             }
         }
     }
 
-    CompiledIconActions compiledActionsFor(MenuIconSpec icon) {
-        return compiledIconActions.computeIfAbsent(icon, i -> CompiledIconActions.compile(i, this));
+    private void validateActionTarget(String origin, String expression, List<String> warnings) {
+        List<String> tokens = MenuAction.splitTokens(expression);
+        String action = tokens.isEmpty() ? "" : tokens.getFirst().toLowerCase(Locale.ROOT);
+        if (!action.contains("{") && !hasAction(action)) warnings.add(origin + " calls unregistered action '" + action + "'");
     }
 
     @Nullable ActionEntry findActionEntryNormalized(String normalizedId) {
@@ -736,39 +768,4 @@ public final class MenuRegistry {
     ) {
     }
 
-    record CompiledIconActions(
-            List<MenuAction> allActions,
-            EnumMap<ClickType, List<MenuAction>> byClickType
-    ) {
-        static CompiledIconActions compile(MenuIconSpec icon, MenuRegistry registry) {
-            List<MenuAction> all = compileList(icon.actions().get("all"), registry);
-            EnumMap<ClickType, List<MenuAction>> byClick = new EnumMap<>(ClickType.class);
-            for (Map.Entry<String, List<String>> entry : icon.actions().entrySet()) {
-                if ("all".equalsIgnoreCase(entry.getKey())) continue;
-                List<MenuAction> compiled = compileList(entry.getValue(), registry);
-                if (compiled.isEmpty()) continue;
-                for (ClickType ct : MenuAction.mapClickTypes(entry.getKey())) {
-                    byClick.merge(ct, compiled, (a, b) -> {
-                        List<MenuAction> merged = new ArrayList<>(a.size() + b.size());
-                        merged.addAll(a);
-                        merged.addAll(b);
-                        return List.copyOf(merged);
-                    });
-                }
-            }
-            return new CompiledIconActions(all, byClick);
-        }
-
-        private static List<MenuAction> compileList(@Nullable List<String> lines, MenuRegistry registry) {
-            if (lines == null || lines.isEmpty()) return List.of();
-            List<MenuAction> out = new ArrayList<>(lines.size());
-            for (String line : lines) {
-                MenuAction action = MenuAction.compile(line, registry);
-                if (action != MenuAction.NOOP) {
-                    out.add(action);
-                }
-            }
-            return List.copyOf(out);
-        }
-    }
 }

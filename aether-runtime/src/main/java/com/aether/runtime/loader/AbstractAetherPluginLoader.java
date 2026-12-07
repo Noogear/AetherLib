@@ -11,20 +11,12 @@ import org.eclipse.aether.repository.RemoteRepository;
 import java.util.Collection;
 import java.util.List;
 
-/**
- * Shared Paper {@link PluginLoader} base class for {@code -slim} Aether plugin distributions.
- *
- * <p>Resolves the Maven Central mirror safely across Paper/Folia 1.21.4+ versions (reflectively
- * reading {@code MavenLibraryResolver.MAVEN_CENTRAL_DEFAULT_MIRROR} with a Google Maven Central
- * mirror fallback) without embedding domain-specific artifact coordinates.
- */
+/** Resolves runtime libraries for the shared Aether plugin. */
 @SuppressWarnings("UnstableApiUsage")
 public abstract class AbstractAetherPluginLoader implements PluginLoader {
 
     public static final String MIRROR_SYSTEM_PROPERTY = "aether.maven.mirror";
     public static final String MIRROR_ENV_VAR = "AETHER_MAVEN_MIRROR";
-    public static final String DEFAULT_CENTRAL_MIRROR =
-            "https://maven-central.storage-download.googleapis.com/maven2";
 
     @Override
     public final void classloader(PluginClasspathBuilder classpathBuilder) {
@@ -74,13 +66,6 @@ public abstract class AbstractAetherPluginLoader implements PluginLoader {
         if (envOverride != null && !envOverride.isBlank()) {
             return envOverride.trim();
         }
-        try {
-            Object val = MavenLibraryResolver.class.getField("MAVEN_CENTRAL_DEFAULT_MIRROR").get(null);
-            if (val instanceof String url && !url.isBlank()) {
-                return url;
-            }
-        } catch (ReflectiveOperationException ignored) {
-        }
-        return DEFAULT_CENTRAL_MIRROR;
+        return MavenLibraryResolver.MAVEN_CENTRAL_DEFAULT_MIRROR;
     }
 }

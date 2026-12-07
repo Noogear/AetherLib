@@ -1,7 +1,5 @@
-val paperApiVersion: String by project
-
 dependencies {
-    compileOnly("io.papermc.paper:paper-api:$paperApiVersion")
+    compileOnly(libs.paper.api)
 
-    testImplementation("io.papermc.paper:paper-api:$paperApiVersion")
+    testImplementation(libs.paper.api)
 }

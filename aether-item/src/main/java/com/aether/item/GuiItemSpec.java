@@ -10,7 +10,7 @@ import java.util.Map;
 
 /**
  * Declarative YAML-bindable item specification supporting material, amount, MiniMessage name
- * &amp; lore, enchantment glow, tooltip hiding, 1.21.4+ {@code item-model}, {@code custom-model-data},
+ * &amp; lore, enchantment glow, tooltip hiding, {@code item-model}, {@code custom-model-data},
  * skull texture ({@code base64:...}, {@code player:...}, or raw base64), leather/potion/map hex
  * color, enchantments, armor trim, item flags, and click sound.
  */
@@ -22,7 +22,6 @@ public record GuiItemSpec(
         @Default("false") boolean glow,
         @Default("false") boolean hideTooltip,
         @Nullable String itemModel,
-        @Nullable Integer customModelData,
         @Nullable String head,
         @Nullable String color,
         @Nullable List<String> itemFlags,
@@ -65,7 +64,7 @@ public record GuiItemSpec(
 
     public static GuiItemSpec of(String material, @Nullable String name, @Nullable List<String> lore) {
         return new GuiItemSpec(
-                material, 1, name, lore, false, false, null, null, null, null, List.of(), null,
+                material, 1, name, lore, false, false, null, null, null, List.of(), null,
                 Map.of(), null, null, null, null, null, false, null, null, null,
                 List.of(), List.of(), List.of(), List.of(), List.of()
         );
@@ -73,7 +72,7 @@ public record GuiItemSpec(
 
     public static GuiItemSpec filler(String material) {
         return new GuiItemSpec(
-                material, 1, " ", List.of(), false, true, null, null, null, null, List.of(), null,
+                material, 1, " ", List.of(), false, true, null, null, null, List.of(), null,
                 Map.of(), null, null, null, null, null, false, null, null, null,
                 List.of(), List.of(), List.of(), List.of(), List.of()
         );
@@ -85,7 +84,7 @@ public record GuiItemSpec(
     }
 
     public boolean isPlainMaterial() {
-        return !glow && glintOverride == null && !hideTooltip && itemModel == null && customModelData == null
+        return !glow && glintOverride == null && !hideTooltip && itemModel == null
                 && !hasFullCustomModelData() && head == null && color == null && itemFlags.isEmpty()
                 && enchantments.isEmpty() && trimMaterial == null && trimPattern == null
                 && tooltipStyle == null && rarity == null && !unbreakable && maxStackSize == null
@@ -97,7 +96,7 @@ public record GuiItemSpec(
         if (color != null && !color.isBlank()) {
             return this;
         }
-        return new GuiItemSpec(material, amount, name, lore, glow, hideTooltip, itemModel, customModelData,
+        return new GuiItemSpec(material, amount, name, lore, glow, hideTooltip, itemModel,
                 head, hexColor, itemFlags, clickSound, enchantments, trimMaterial, trimPattern,
                 glintOverride, tooltipStyle, rarity, unbreakable, maxStackSize, damage, potionType,
                 customModelFloats, customModelFlags, customModelStrings, customModelColors, bannerPatterns);
@@ -105,7 +104,7 @@ public record GuiItemSpec(
 
     public GuiItemSpec withFallbackIcon(@Nullable String newMaterial, @Nullable String newHead, boolean extraGlow) {
         return new GuiItemSpec(
-                newMaterial, amount, name, lore, glow || extraGlow, hideTooltip, itemModel, customModelData,
+                newMaterial, amount, name, lore, glow || extraGlow, hideTooltip, itemModel,
                 newHead, color, itemFlags, clickSound, enchantments, trimMaterial, trimPattern,
                 glintOverride, tooltipStyle, rarity, unbreakable, maxStackSize, damage, potionType,
                 customModelFloats, customModelFlags, customModelStrings, customModelColors, bannerPatterns
@@ -114,7 +113,7 @@ public record GuiItemSpec(
 
     public static GuiItemSpec named(String material, @Nullable String name, List<String> lore, boolean glow) {
         return new GuiItemSpec(
-                material, 1, name, lore, glow, false, null, null, null, null, List.of(), null,
+                material, 1, name, lore, glow, false, null, null, null, List.of(), null,
                 Map.of(), null, null, null, null, null, false, null, null, null,
                 List.of(), List.of(), List.of(), List.of(), List.of()
         );

@@ -1,5 +1,8 @@
 package com.aether.hook.permission;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -32,14 +35,16 @@ import java.util.function.Consumer;
  */
 public final class UnifiedPermissionService implements Listener, AutoCloseable {
 
-    private record CachedBool(boolean allowed, long expiresAtMs) {
+    private static final int MAX_BOOL_CACHE_ENTRIES = 32_768;
+
+    private record BoolKey(UUID playerId, String permission) {
     }
 
     private final Plugin plugin;
     private final long fallbackTtlMs;
     private final boolean syncCommandsOnChange;
     private final PermissionLimitResolver limits;
-    private final ConcurrentHashMap<UUID, ConcurrentHashMap<String, CachedBool>> playerBoolCache = new ConcurrentHashMap<>();
+    private final Cache<BoolKey, Boolean> playerBoolCache;
     private final CopyOnWriteArrayList<Consumer<UUID>> recalculateListeners = new CopyOnWriteArrayList<>();
 
     private volatile boolean luckPermsHooked;
@@ -54,6 +59,12 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
         this.fallbackTtlMs = Math.max(250L, fallbackTtlMs);
         this.syncCommandsOnChange = syncCommandsOnChange;
         this.limits = new PermissionLimitResolver(this.fallbackTtlMs);
+        this.playerBoolCache = Caffeine.newBuilder()
+                .maximumSize(MAX_BOOL_CACHE_ENTRIES)
+                .expireAfter(Expiry.<BoolKey, Boolean>writing((_, _) -> luckPermsHooked
+                        ? java.time.Duration.ofNanos(Long.MAX_VALUE)
+                        : java.time.Duration.ofMillis(this.fallbackTtlMs)))
+                .build();
         if (Bukkit.getServer() != null) {
             Bukkit.getPluginManager().registerEvents(this, plugin);
             tryHookLuckPerms();
@@ -78,16 +89,13 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
         if (!(sender instanceof Player player)) {
             return sender.hasPermission(permission);
         }
-        UUID uid = player.getUniqueId();
-        ConcurrentHashMap<String, CachedBool> map = playerBoolCache.computeIfAbsent(uid, k -> new ConcurrentHashMap<>());
-        long now = System.currentTimeMillis();
-        CachedBool cached = map.get(permission);
-        if (cached != null && (luckPermsHooked || cached.expiresAtMs() > now)) {
-            return cached.allowed();
+        BoolKey key = new BoolKey(player.getUniqueId(), permission);
+        Boolean cached = playerBoolCache.getIfPresent(key);
+        if (cached != null) {
+            return cached;
         }
         boolean allowed = player.hasPermission(permission);
-        long expiry = luckPermsHooked ? Long.MAX_VALUE : (now + fallbackTtlMs);
-        map.put(permission, new CachedBool(allowed, expiry));
+        playerBoolCache.put(key, allowed);
         return allowed;
     }
 
@@ -123,12 +131,12 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
         if (playerId == null) {
             return;
         }
-        playerBoolCache.remove(playerId);
+        playerBoolCache.asMap().keySet().removeIf(k -> k.playerId().equals(playerId));
         limits.invalidatePlayer(playerId);
     }
 
     public void invalidateAll() {
-        playerBoolCache.clear();
+        playerBoolCache.invalidateAll();
         limits.invalidateAll();
     }
 

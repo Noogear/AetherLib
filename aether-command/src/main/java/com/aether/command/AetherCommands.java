@@ -18,6 +18,7 @@ import com.aether.command.spi.CommandAbortException;
 import com.aether.command.spi.CommandMessages;
 import com.aether.command.spi.CommandPolicy;
 import com.aether.command.spi.ConfirmUiProvider;
+import com.aether.command.bridge.AetherCommandBridge;
 import com.aether.command.spi.DefaultCommandMessages;
 import com.aether.command.spi.PermissionChecker;
 import com.aether.command.spi.ResultRenderer;
@@ -60,7 +61,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Predicate;
 
 /**
- * Unified Paper 1.21.4+ / Folia command framework entry point.
+ * Unified Paper 26.3+ / Folia command framework entry point.
  *
  * <p>Combines:
  * <ul>
@@ -660,38 +661,49 @@ public final class AetherCommands {
         HelpRenderer.HelpPage hp = helpPage(slotId, sender, page, pageSize, categoryFilter);
         RootSlotDef slot = rootSlots.get(normalizeSlot(slotId));
         String helpPath = slot != null && slot.helpPath() != null ? slot.helpPath() : "help";
-        HelpRenderer.renderTo(sender, rootLabel, helpPath, hp, categoryFilter, messages);
+        List<net.kyori.adventure.text.event.ClickEvent> navigation = List.of();
+        if (hp.totalPages() > 1 && plugin != null && sender instanceof Player player) {
+            var dialog = com.aether.prompt.AetherDialogs.nativeDialogs();
+            navigation = dialog.choiceClicks(plugin, player, 2, java.time.Duration.ofMinutes(5),
+                    button -> renderHelp(slotId, rootLabel, sender, hp.page() + (button == 0 ? -1 : 1),
+                            pageSize, categoryFilter));
+        }
+        HelpRenderer.renderTo(sender, rootLabel, helpPath, hp, categoryFilter, messages, navigation);
     }
 
-    boolean promptConfirmation(CommandContext context, String ownerId, int timeoutSeconds, boolean preferDialog,
+    boolean promptConfirmation(CommandContext context, String ownerId, int timeoutSeconds,
                                @Nullable String messageKey, Runnable onConfirm) {
         CommandSender sender = context.sender();
         String fullInput = context.fullInput();
         int timeout = Math.max(1, timeoutSeconds);
-        UUID senderId = sender instanceof Player p ? p.getUniqueId() : CONSOLE_UUID;
-        ConfirmManager.Confirmation token = confirms.checkOrArm(ownerId, senderId, fullInput, timeout);
-        if (token == null) {
-            return false;
-        }
         boolean custom = messageKey != null && !messageKey.isBlank();
         CommandMessages catalog = messages;
         Locale locale = catalog.resolveLocale(sender);
         var args = TagArgs.of("seconds", timeout, "command", fullInput);
-        ConfirmUiProvider ui = confirmUiProvider;
-        if (preferDialog && ui != null && plugin != null && sender instanceof Player player) {
-            Component title = catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_TITLE, args);
-            Component body = catalog.render(locale, custom ? messageKey : CommandMessages.KEY_CONFIRM_DIALOG_BODY, args);
-            Component yes = catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_YES, args);
-            Component no = catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_NO, args);
-            token.onConfirm(onConfirm);
-            if (ui.showConfirm(plugin, player, title, body, yes, no, timeout, token::run)) {
-                if (Bukkit.getServer() != null) {
-                    Bukkit.getGlobalRegionScheduler().runDelayed(plugin, task -> token.expire(), timeout * 20L);
+        if (plugin != null && sender instanceof Player player) {
+            ConfirmUiProvider ui = confirmUiProvider != null ? confirmUiProvider : AetherCommandBridge.dialogConfirm(null);
+            var token = confirms.arm(ownerId, player.getUniqueId(), fullInput, timeout, onConfirm);
+            try {
+                boolean shown = ui.showConfirm(plugin, player,
+                        catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_TITLE, args),
+                        catalog.render(locale, custom ? messageKey : CommandMessages.KEY_CONFIRM_DIALOG_BODY, args),
+                        catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_YES, args),
+                        catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_NO, args),
+                        timeout, token::run);
+                if (shown) {
+                    if (Bukkit.getServer() != null) {
+                        Bukkit.getGlobalRegionScheduler().runDelayed(plugin, _ -> token.expire(), timeout * 20L);
+                    }
+                    return true;
                 }
-                return true;
+                token.expire();
+            } catch (RuntimeException | Error failure) {
+                token.expire();
+                throw failure;
             }
-            token.onConfirm(null);
         }
+        UUID senderId = sender instanceof Player player ? player.getUniqueId() : CONSOLE_UUID;
+        if (confirms.checkOrArm(ownerId, senderId, fullInput, timeout) == null) return false;
         String chatKey = custom ? messageKey + "-chat" : CommandMessages.KEY_CONFIRM_PROMPT;
         if (custom && !catalog.hasKey(locale, chatKey)) {
             catalog.send(sender, messageKey, args);
@@ -973,7 +985,7 @@ public final class AetherCommands {
 
                 // 2. High-risk confirmation gate
                 if (spec.confirmTimeoutSeconds() > 0 && promptConfirmation(cmdCtx, ownerId(),
-                        spec.confirmTimeoutSeconds(), spec.confirmPreferDialog(), spec.confirmMessageKey(),
+                        spec.confirmTimeoutSeconds(), spec.confirmMessageKey(),
                         () -> invokeWithThreadPolicy(spec, meta, cmdCtx))) {
                     return 1;
                 }

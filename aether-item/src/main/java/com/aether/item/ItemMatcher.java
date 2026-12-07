@@ -1,12 +1,13 @@
 package com.aether.item;
 
+import com.aether.runtime.PaperMaterials;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
-import org.bukkit.Tag;
+import io.papermc.paper.registry.RegistryAccess;
+import io.papermc.paper.registry.RegistryKey;
+import io.papermc.paper.registry.tag.TagKey;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.EnchantmentStorageMeta;
-import org.bukkit.inventory.meta.ItemMeta;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -27,13 +28,13 @@ import java.util.Locale;
 public final class ItemMatcher {
 
     private final String raw;
-    private final Kind kind;
-    private final @Nullable Material material;
-    private final @Nullable NamespacedKey tagKey;
-    private final @Nullable String customSpec;
-    private final @Nullable Float requiredCmd;
+    final Kind kind;
+    final @Nullable Material material;
+    final @Nullable NamespacedKey tagKey;
+    final @Nullable String customSpec;
+    final @Nullable Float requiredCmd;
 
-    private enum Kind {
+    enum Kind {
         ANY,
         MATERIAL,
         TAG,
@@ -80,13 +81,25 @@ public final class ItemMatcher {
         if (atIdx > 0 && atIdx < trimmed.length() - 1) {
             try {
                 cmd = Float.parseFloat(trimmed.substring(atIdx + 1).trim());
+                if (!Float.isFinite(cmd)) {
+                    return new ItemMatcher(trimmed, Kind.INVALID, null, null, null, null);
+                }
                 matPart = trimmed.substring(0, atIdx).trim();
             } catch (NumberFormatException ignored) {
             }
         }
-        Material mat = Material.matchMaterial(matPart);
+        Material mat = PaperMaterials.find(matPart);
         if (mat != null) {
             return new ItemMatcher(trimmed, Kind.MATERIAL, mat, null, null, cmd);
+        }
+        if (LocalItemPriceTable.isCustomId(trimmed)) {
+            int colon = trimmed.indexOf(':');
+            String suffix = trimmed.substring(colon + 1);
+            boolean legacyData = suffix.chars().allMatch(Character::isDigit)
+                    && PaperMaterials.find(trimmed.substring(0, colon)) != null;
+            if (!legacyData) {
+                return new ItemMatcher(trimmed, Kind.CUSTOM, null, null, trimmed, null);
+            }
         }
         return new ItemMatcher(trimmed, Kind.INVALID, null, null, null, null);
     }
@@ -107,18 +120,6 @@ public final class ItemMatcher {
         return List.copyOf(out);
     }
 
-    public static boolean matchesAny(@Nullable ItemStack stack, Collection<ItemMatcher> matchers) {
-        if (stack == null || stack.getType().isAir() || matchers == null || matchers.isEmpty()) {
-            return false;
-        }
-        for (ItemMatcher m : matchers) {
-            if (m.matches(stack)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     public boolean isValid() {
         return kind != Kind.INVALID;
     }
@@ -128,41 +129,56 @@ public final class ItemMatcher {
     }
 
     public boolean matches(@Nullable ItemStack stack) {
-        if (stack == null || stack.getType().isAir()) {
+        if (stack == null || ItemComponents.isAir(stack.getType())) {
             return false;
         }
         return switch (kind) {
             case ANY -> true;
-            case MATERIAL -> {
-                if (stack.getType() != material) {
-                    yield false;
-                }
-                if (requiredCmd != null) {
-                    ItemMeta meta = stack.getItemMeta();
-                    if (meta == null) {
-                        yield false;
-                    }
-                    List<Float> floats = meta.getCustomModelDataComponent().getFloats();
-                    yield floats.contains(requiredCmd);
-                }
-                yield true;
-            }
+            case MATERIAL -> stack.getType() == material
+                    && (requiredCmd == null || ItemComponents.hasFloatCustomModelData(stack, requiredCmd));
             case TAG -> matchesTag(stack.getType());
             case CUSTOM -> CustomItemRegistry.matches(stack, customSpec);
             case INVALID -> false;
         };
     }
 
+    private volatile @Nullable java.util.Set<Material> taggedMaterials;
+
     private boolean matchesTag(Material mat) {
         if (tagKey == null || Bukkit.getServer() == null) {
             return false;
         }
-        Tag<Material> itemTag = Bukkit.getTag(Tag.REGISTRY_ITEMS, tagKey, Material.class);
-        if (itemTag != null && itemTag.isTagged(mat)) {
-            return true;
+        var cached = taggedMaterials;
+        if (cached == null) {
+            var resolved = java.util.EnumSet.noneOf(Material.class);
+            collectTaggedMaterials(tagKey, resolved);
+            taggedMaterials = cached = resolved;
         }
-        Tag<Material> blockTag = Bukkit.getTag(Tag.REGISTRY_BLOCKS, tagKey, Material.class);
-        return blockTag != null && blockTag.isTagged(mat);
+        return cached.contains(mat);
+    }
+
+    static void collectTaggedMaterials(NamespacedKey key, java.util.Set<Material> target) {
+        var access = RegistryAccess.registryAccess();
+        var items = access.getRegistry(RegistryKey.ITEM);
+        var itemTag = TagKey.create(RegistryKey.ITEM, key);
+        if (items.hasTag(itemTag)) {
+            for (var entry : items.getTag(itemTag)) {
+                var type = items.get(entry);
+                if (type != null && type.asMaterial() != null) {
+                    target.add(type.asMaterial());
+                }
+            }
+        }
+        var blocks = access.getRegistry(RegistryKey.BLOCK);
+        var blockTag = TagKey.create(RegistryKey.BLOCK, key);
+        if (blocks.hasTag(blockTag)) {
+            for (var entry : blocks.getTag(blockTag)) {
+                var type = blocks.get(entry);
+                if (type != null && type.asMaterial() != null) {
+                    target.add(type.asMaterial());
+                }
+            }
+        }
     }
 
     @Override
@@ -171,68 +187,47 @@ public final class ItemMatcher {
     }
 
     /**
-     * Metadata-aware item filter shared across auto-sell, pet equip guards, and storage filters.
+     * Zero-copy metadata-aware O(1) item filter backed by {@link CompiledItemMatcher} and {@link ItemComponents}.
      */
     public record ItemFilter(
-            List<ItemMatcher> whitelist,
-            List<ItemMatcher> blacklist,
+            CompiledItemMatcher whitelist,
+            CompiledItemMatcher blacklist,
             boolean skipNamedItems,
             boolean skipEnchantedItems,
             boolean skipLoreItems,
             boolean skipCustomItems
     ) {
-        public static final ItemFilter ALLOW_ALL = new ItemFilter(List.of(), List.of(), false, false, false, false);
+        public static final ItemFilter ALLOW_ALL = new ItemFilter(
+                CompiledItemMatcher.EMPTY, CompiledItemMatcher.EMPTY, false, false, false, false);
 
         public ItemFilter {
-            whitelist = whitelist != null ? List.copyOf(whitelist) : List.of();
-            blacklist = blacklist != null ? List.copyOf(blacklist) : List.of();
+            whitelist = whitelist != null ? whitelist : CompiledItemMatcher.EMPTY;
+            blacklist = blacklist != null ? blacklist : CompiledItemMatcher.EMPTY;
+        }
+
+        public static ItemFilter of(
+                @Nullable Collection<String> whitelistSpecs,
+                @Nullable Collection<String> blacklistSpecs,
+                boolean skipNamedItems,
+                boolean skipEnchantedItems,
+                boolean skipLoreItems,
+                boolean skipCustomItems
+        ) {
+            return new ItemFilter(
+                    CompiledItemMatcher.compile(whitelistSpecs),
+                    CompiledItemMatcher.compile(blacklistSpecs),
+                    skipNamedItems,
+                    skipEnchantedItems,
+                    skipLoreItems,
+                    skipCustomItems
+            );
         }
 
         public boolean isAllowed(@Nullable ItemStack stack) {
-            if (stack == null || stack.getType().isAir()) {
-                return false;
-            }
-            if (!whitelist.isEmpty() && !matchesAny(stack, whitelist)) {
-                return false;
-            }
-            if (!blacklist.isEmpty() && matchesAny(stack, blacklist)) {
-                return false;
-            }
-            if (!skipNamedItems && !skipEnchantedItems && !skipLoreItems && !skipCustomItems) {
-                return true;
-            }
-            if (!stack.hasItemMeta()) {
-                return true;
-            }
-            ItemMeta meta = stack.getItemMeta();
-            if (meta == null) {
-                return true;
-            }
-            if (skipNamedItems && (meta.hasCustomName() || meta.hasItemName())) {
-                return false;
-            }
-            if (skipEnchantedItems && (meta.hasEnchants()
-                    || (meta instanceof EnchantmentStorageMeta storage && storage.hasStoredEnchants()))) {
-                return false;
-            }
-            if (skipLoreItems && meta.hasLore()) {
-                return false;
-            }
-            if (skipCustomItems && hasCustomItemData(meta)) {
-                return false;
-            }
-            return true;
-        }
-
-        public static boolean hasCustomItemData(ItemMeta meta) {
-            if (meta.hasItemModel() || !meta.getPersistentDataContainer().getKeys().isEmpty()) {
-                return true;
-            }
-            var cmd = meta.getCustomModelDataComponent();
-            return !cmd.getFloats().isEmpty()
-                    || !cmd.getFlags().isEmpty()
-                    || !cmd.getStrings().isEmpty()
-                    || !cmd.getColors().isEmpty();
+            return (whitelist.isEmpty() || whitelist.matches(stack))
+                    && !blacklist.matches(stack)
+                    && ItemComponents.passesSafetyGuards(stack, skipNamedItems, skipEnchantedItems,
+                            skipLoreItems, skipCustomItems);
         }
     }
 }

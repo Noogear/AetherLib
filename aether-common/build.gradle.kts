@@ -1,1 +1,7 @@
-// Pure Java 21 utilities (formatting, fast trigonometry, sliding-window metrics, cooldowns, update checks).
+dependencies {
+    compileOnly(libs.caffeine)
+    compileOnly(libs.gson)
+
+    testImplementation(libs.caffeine)
+    testImplementation(libs.gson)
+}

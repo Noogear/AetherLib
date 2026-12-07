@@ -1,5 +1,6 @@
 package com.aether.command.argument;
 
+import com.aether.runtime.PaperMaterials;
 import com.aether.command.RegistrationHandle;
 import com.aether.command.annotation.Arg;
 import com.aether.command.spi.CommandMessages;
@@ -25,7 +26,6 @@ import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -58,12 +58,22 @@ public final class ArgumentRegistry {
         }
     };
     private static final class MaterialSuggestions {
-        static final SuggestionSource SOURCE = SuggestionSource.fixed(Arrays.stream(Material.values())
-                .filter(material -> !material.isLegacy())
-                .map(material -> Suggest.item(material.name().toLowerCase(Locale.ROOT)))
-                .toList());
+        static final SuggestionSource SOURCE = SuggestionSource.fixed(loadItems());
+
+        private static List<Suggest.Item> loadItems() {
+            if (Bukkit.getServer() != null) {
+                var reg = io.papermc.paper.registry.RegistryAccess.registryAccess()
+                        .getRegistry(io.papermc.paper.registry.RegistryKey.ITEM);
+                List<Suggest.Item> out = new java.util.ArrayList<>();
+                reg.forEach(item -> out.add(Suggest.item(item.key().value())));
+                return out;
+            }
+            return Arrays.stream(Material.values())
+                    .filter(material -> !material.name().startsWith("LEGACY_"))
+                    .map(material -> Suggest.item(material.name().toLowerCase(Locale.ROOT)))
+                    .toList();
+        }
     }
-    private volatile @Nullable List<Suggest.Item> biomeSuggestions;
     private final Map<Class<?>, ArgumentTypeAdapter<?>> adapters = new ConcurrentHashMap<>();
     private final Map<String, SuggestionSource> namedSuggesters = new ConcurrentHashMap<>();
 
@@ -99,34 +109,45 @@ public final class ArgumentRegistry {
                 null
         ));
 
-        register(World.class, ArgumentTypeAdapter.word(
-                World.class,
+        register(World.class, ArgumentTypeAdapter.word(World.class,
                 raw -> Bukkit.getServer() != null ? Optional.ofNullable(Bukkit.getWorld(raw)) : Optional.empty(),
-                SuggestionSource.direct((ctx, builder) -> {
-                    if (Bukkit.getServer() != null) {
-                        for (World world : Bukkit.getWorlds()) {
-                            Suggest.prefix(builder, world.getName());
-                        }
-                    }
-                }),
-                null
-        ));
+                null, null));
 
         register(Material.class, ArgumentTypeAdapter.word(
                 Material.class,
-                raw -> Optional.ofNullable(Material.matchMaterial(raw)),
+                raw -> Optional.ofNullable(PaperMaterials.find(raw)),
                 (ctx, remaining) -> MaterialSuggestions.SOURCE.suggest(ctx, remaining),
                 null
         ));
 
-        register(Biome.class, ArgumentTypeAdapter.word(
-                Biome.class,
-                ArgumentRegistry::resolveBiome,
-                SuggestionSource.sync(ctx -> biomeItems()),
-                null
-        ));
-
+        register(Biome.class, ArgumentTypeAdapter.word(Biome.class, ArgumentRegistry::resolveBiome, null, null));
+        registerNativePaperTypes();
         namedSuggesters.put("online_players", ONLINE_PLAYERS);
+    }
+
+    private void registerNativePaperTypes() {
+        if (Bukkit.getServer() == null) {
+            return;
+        }
+        try {
+            registerPaper(World.class, ArgumentTypes.world());
+            registerPaper(Biome.class, ArgumentTypes.resource(RegistryKey.BIOME));
+            registerPaper(org.bukkit.enchantments.Enchantment.class, ArgumentTypes.resource(RegistryKey.ENCHANTMENT));
+            registerPaper(org.bukkit.entity.EntityType.class, ArgumentTypes.resource(RegistryKey.ENTITY_TYPE));
+            registerPaper(org.bukkit.potion.PotionEffectType.class, ArgumentTypes.resource(RegistryKey.MOB_EFFECT));
+            registerPaper(org.bukkit.Sound.class, ArgumentTypes.resource(RegistryKey.SOUND_EVENT));
+            registerPaper(org.bukkit.inventory.ItemType.class, ArgumentTypes.resource(RegistryKey.ITEM));
+            registerPaper(org.bukkit.block.BlockType.class, ArgumentTypes.resource(RegistryKey.BLOCK));
+            registerPaper(org.bukkit.inventory.ItemStack.class, ArgumentTypes.itemStack());
+            registerPaper(io.papermc.paper.command.brigadier.argument.resolvers.PlayerProfileListResolver.class,
+                    ArgumentTypes.playerProfiles());
+        } catch (IllegalStateException | NoSuchElementException | LinkageError ignored) {
+            // Headless Paper implementations may have no vanilla argument provider.
+        }
+    }
+
+    private <T> void registerPaper(Class<T> type, com.mojang.brigadier.arguments.ArgumentType<T> argument) {
+        register(type, ArgumentTypeAdapter.nativeType(argument, (ctx, name) -> ctx.getArgument(name, type), null));
     }
 
     public <T> RegistrationHandle register(Class<T> type, ArgumentTypeAdapter<T> adapter) {
@@ -350,23 +371,5 @@ public final class ArgumentRegistry {
         } catch (Throwable ignored) {
         }
         return Optional.empty();
-    }
-
-    private List<Suggest.Item> biomeItems() {
-        var cached = biomeSuggestions;
-        if (cached != null) {
-            return cached;
-        }
-        try {
-            var registry = RegistryAccess.registryAccess().getRegistry(RegistryKey.BIOME);
-            var items = new ArrayList<Suggest.Item>();
-            for (Biome biome : registry) {
-                items.add(Suggest.item(biome.key().asString()));
-            }
-            biomeSuggestions = List.copyOf(items);
-            return biomeSuggestions;
-        } catch (IllegalStateException | NoSuchElementException | LinkageError ignored) {
-            return List.of();
-        }
     }
 }

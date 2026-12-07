@@ -107,12 +107,12 @@ class CompiledPlaceholderEngineTest {
         };
 
         CompiledPlaceholderTemplate tpl = CompiledPlaceholderTemplate.compile("%vault_bal% / %vault_bal% / %unknown_x%");
-        try (PlaceholderEvalScope scope = PlaceholderEvalScope.open()) {
-            try (PlaceholderEvalScope nested = PlaceholderEvalScope.open()) {
+        PlaceholderEvalScope.run(() -> {
+            PlaceholderEvalScope.run(() -> {
                 assertEquals("1234 / 1234 / %unknown_x%", tpl.evaluatePlain(backend, viewer, viewer));
                 assertEquals("1234 / 1234 / %unknown_x%", tpl.evaluatePlain(backend, viewer, viewer));
-            }
-        }
+            });
+        });
         // 3 compiled tokens -> each pins its handle once; %vault_bal% evaluated only ONCE across entire scope!
         assertEquals(3, handleLookups.get());
         assertEquals(1, evalCalls.get());

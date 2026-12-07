@@ -1,14 +1,19 @@
 [versions]
-aetherLib = "1.0.0-SNAPSHOT"
-paper = "1.21.4-R0.1-SNAPSHOT"
+aetherLib = "1.0.0"
+paper = "26.3.build.273-stable"
 packetevents = "2.14.0"
 sparrowUi = "beta.38"
 hikaricp = "6.2.1"
 sqlite = "3.49.1.0"
 snakeyaml = "2.2"
-fastutil = "8.5.15"
+fastutil = "8.5.18"
 jetbrainsAnnotations = "24.1.0"
 junit = "5.11.4"
+
+netty = "4.2.16.Final"
+caffeine = "3.2.3"
+gson = "2.14.0"
+jedis = "6.2.0"
 
 [libraries]
 aether-bom = { module = "com.aether:aether-bom", version.ref = "aetherLib" }
@@ -21,3 +26,8 @@ snakeyaml = { module = "org.yaml:snakeyaml", version.ref = "snakeyaml" }
 fastutil = { module = "it.unimi.dsi:fastutil", version.ref = "fastutil" }
 jetbrains-annotations = { module = "org.jetbrains:annotations", version.ref = "jetbrainsAnnotations" }
 junit-jupiter = { module = "org.junit.jupiter:junit-jupiter", version.ref = "junit" }
+
+netty-buffer = { module = "io.netty:netty-buffer", version.ref = "netty" }
+caffeine = { module = "com.github.ben-manes.caffeine:caffeine", version.ref = "caffeine" }
+gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
+jedis = { module = "redis.clients:jedis", version.ref = "jedis" }

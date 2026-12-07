@@ -1,25 +1,28 @@
 package com.aether.hook.permission;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import org.bukkit.entity.Player;
 import org.bukkit.permissions.PermissionAttachmentInfo;
 import org.jetbrains.annotations.Nullable;
 
+import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Pure Bukkit cached permission and numeric limit resolver supporting both prefix nodes
- * (e.g. {@code myplugin.limit.15}) and named group limits with short-TTL per-player caching.
+ * (e.g. {@code myplugin.limit.15}) and named group limits with bounded short-TTL Caffeine caching.
  */
 public final class PermissionLimitResolver {
 
     public static final long DEFAULT_TTL_MS = 3_000L;
+    private static final int MAX_ENTRIES = 16_384;
 
     private final long cacheTtlMs;
-    private final ConcurrentHashMap<CacheKey, CachedInt> cache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<CacheKey, CachedDouble> doubleCache = new ConcurrentHashMap<>();
+    private final Cache<CacheKey, Integer> cache;
+    private final Cache<CacheKey, Double> doubleCache;
 
     public PermissionLimitResolver() {
         this(DEFAULT_TTL_MS);
@@ -27,6 +30,9 @@ public final class PermissionLimitResolver {
 
     public PermissionLimitResolver(long cacheTtlMs) {
         this.cacheTtlMs = Math.max(250L, cacheTtlMs);
+        Duration ttl = Duration.ofMillis(this.cacheTtlMs);
+        this.cache = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterWrite(ttl).build();
+        this.doubleCache = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterWrite(ttl).build();
     }
 
     public long cacheTtlMs() {
@@ -64,10 +70,9 @@ public final class PermissionLimitResolver {
         }
 
         CacheKey key = new CacheKey(player.getUniqueId(), cacheNamespace);
-        long now = System.currentTimeMillis();
-        CachedInt cached = cache.get(key);
-        if (cached != null && (now - cached.timestampMs) < cacheTtlMs) {
-            return cached.value;
+        Integer cached = cache.getIfPresent(key);
+        if (cached != null) {
+            return cached;
         }
 
         int best = defaultLimit;
@@ -82,7 +87,7 @@ public final class PermissionLimitResolver {
             best = Math.max(best, parseHighestPrefixLimit(player, numericPrefix, best));
         }
 
-        cache.put(key, new CachedInt(best, now));
+        cache.put(key, best);
         return best;
     }
 
@@ -137,10 +142,9 @@ public final class PermissionLimitResolver {
             return Double.POSITIVE_INFINITY;
         }
         CacheKey key = new CacheKey(player.getUniqueId(), cacheNamespace);
-        long now = System.currentTimeMillis();
-        CachedDouble cached = doubleCache.get(key);
-        if (cached != null && (now - cached.timestampMs) < cacheTtlMs) {
-            return cached.value;
+        Double cached = doubleCache.getIfPresent(key);
+        if (cached != null) {
+            return cached;
         }
         double best = defaultLimit;
         if (groupLimits != null) {
@@ -154,7 +158,7 @@ public final class PermissionLimitResolver {
         if (numericPrefix != null && !numericPrefix.isBlank()) {
             best = Math.max(best, parseHighestDoublePrefixLimit(player, numericPrefix, best, allowUnlimited));
         }
-        doubleCache.put(key, new CachedDouble(best, now));
+        doubleCache.put(key, best);
         return best;
     }
 
@@ -195,22 +199,16 @@ public final class PermissionLimitResolver {
 
     public void invalidatePlayer(@Nullable UUID playerId) {
         if (playerId != null) {
-            cache.keySet().removeIf(k -> k.playerId.equals(playerId));
-            doubleCache.keySet().removeIf(k -> k.playerId.equals(playerId));
+            cache.asMap().keySet().removeIf(k -> k.playerId.equals(playerId));
+            doubleCache.asMap().keySet().removeIf(k -> k.playerId.equals(playerId));
         }
     }
 
     public void invalidateAll() {
-        cache.clear();
-        doubleCache.clear();
-    }
-
-    private record CachedDouble(double value, long timestampMs) {
+        cache.invalidateAll();
+        doubleCache.invalidateAll();
     }
 
     private record CacheKey(UUID playerId, String namespace) {
-    }
-
-    private record CachedInt(int value, long timestampMs) {
     }
 }

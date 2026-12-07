@@ -1,6 +1,8 @@
 package com.aether.packet;
 
 import com.github.retrooper.packetevents.protocol.player.User;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.objects.ObjectOpenHashSet;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -12,10 +14,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * Lock-free chunk-bucketed spatial index caching PacketEvents {@link User} handles for O(k) nearby
- * viewer queries from async {@code ShardedEventLoop} threads without touching Bukkit world APIs.
+ * Lock-free zero-boxing chunk-bucketed spatial index caching PacketEvents {@link User} handles for
+ * O(k) nearby viewer queries from async {@code ShardedEventLoop} threads without touching Bukkit world APIs.
+ *
+ * <p>Per-world chunk snapshots use copy-on-write primitive {@link Long2ObjectOpenHashMap} of {@code UUID[]}
+ * updated only on player join/quit/chunk-cross; intra-chunk movement updates volatile coordinates in place
+ * with zero allocations, and all spatial queries execute 100% lock-free with zero {@code Long} boxing or
+ * iterator allocation.
  */
 public final class WorldSpatialGrid {
+
+    private static final UUID[] EMPTY_UUIDS = new UUID[0];
 
     public record ViewerEntry(UUID uuid, User user) {
     }
@@ -23,7 +32,7 @@ public final class WorldSpatialGrid {
     public record Point3d(double x, double y, double z) {
     }
 
-    private final ConcurrentHashMap<UUID, ConcurrentHashMap<Long, Set<UUID>>> worldBuckets = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, WorldChunks> worldBuckets = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, PlayerEntry> playerPositions = new ConcurrentHashMap<>();
     private final AtomicLong topologyVersion = new AtomicLong(0L);
 
@@ -47,16 +56,16 @@ public final class WorldSpatialGrid {
                 previous.z = z;
                 return;
             }
-            removeFromBucket(previous.worldId, previous.chunkKey, playerId);
+            WorldChunks prevWorld = worldBuckets.get(previous.worldId);
+            if (prevWorld != null) {
+                prevWorld.remove(previous.chunkKey, playerId);
+            }
         }
 
         User resolvedUser = user != null ? user : (previous != null ? previous.user : null);
         PlayerEntry entry = new PlayerEntry(worldId, chunkKey, resolvedUser, x, y, z);
         playerPositions.put(playerId, entry);
-        worldBuckets
-                .computeIfAbsent(worldId, ignored -> new ConcurrentHashMap<>())
-                .computeIfAbsent(chunkKey, ignored -> ConcurrentHashMap.newKeySet())
-                .add(playerId);
+        worldBuckets.computeIfAbsent(worldId, ignored -> new WorldChunks()).add(chunkKey, playerId);
         topologyVersion.incrementAndGet();
     }
 
@@ -68,7 +77,10 @@ public final class WorldSpatialGrid {
     public void removePlayer(UUID playerId) {
         PlayerEntry removed = playerPositions.remove(playerId);
         if (removed != null) {
-            removeFromBucket(removed.worldId, removed.chunkKey, playerId);
+            WorldChunks chunks = worldBuckets.get(removed.worldId);
+            if (chunks != null) {
+                chunks.remove(removed.chunkKey, playerId);
+            }
             topologyVersion.incrementAndGet();
         }
     }
@@ -78,8 +90,12 @@ public final class WorldSpatialGrid {
     }
 
     public List<UUID> queryNearby(UUID worldId, double x, double y, double z, double radius) {
-        ConcurrentHashMap<Long, Set<UUID>> buckets = worldBuckets.get(worldId);
-        if (buckets == null || buckets.isEmpty()) {
+        WorldChunks chunks = worldBuckets.get(worldId);
+        if (chunks == null) {
+            return List.of();
+        }
+        Long2ObjectOpenHashMap<UUID[]> buckets = chunks.snapshot;
+        if (buckets.isEmpty()) {
             return List.of();
         }
 
@@ -88,14 +104,15 @@ public final class WorldSpatialGrid {
         int chunkRadius = Math.max(1, (int) Math.ceil(radius / 16.0));
         double radiusSq = radius * radius;
 
-        List<UUID> result = new ArrayList<>();
+        List<UUID> result = null;
         for (int cx = centerChunkX - chunkRadius; cx <= centerChunkX + chunkRadius; cx++) {
             for (int cz = centerChunkZ - chunkRadius; cz <= centerChunkZ + chunkRadius; cz++) {
-                Set<UUID> bucket = buckets.get(packChunkKey(cx, cz));
-                if (bucket == null || bucket.isEmpty()) {
+                UUID[] bucket = buckets.get(packChunkKey(cx, cz));
+                if (bucket == null) {
                     continue;
                 }
-                for (UUID playerId : bucket) {
+                for (int i = 0, len = bucket.length; i < len; i++) {
+                    UUID playerId = bucket[i];
                     PlayerEntry pos = playerPositions.get(playerId);
                     if (pos == null || !pos.worldId.equals(worldId)) {
                         continue;
@@ -104,17 +121,36 @@ public final class WorldSpatialGrid {
                     double dy = pos.y - y;
                     double dz = pos.z - z;
                     if (dx * dx + dy * dy + dz * dz <= radiusSq) {
+                        if (result == null) {
+                            result = new ArrayList<>();
+                        }
                         result.add(playerId);
                     }
                 }
             }
         }
-        return result;
+        return result == null ? List.of() : result;
     }
 
     public List<ViewerEntry> queryNearbyUsers(UUID worldId, double x, double y, double z, double radius) {
-        ConcurrentHashMap<Long, Set<UUID>> buckets = worldBuckets.get(worldId);
-        if (buckets == null || buckets.isEmpty()) {
+        return queryNewNearbyUsers(worldId, x, y, z, radius, Set.of());
+    }
+
+    boolean isWithinDistance(UUID id, UUID worldId, double x, double y, double z, double radius) {
+        PlayerEntry pos = playerPositions.get(id);
+        if (pos == null || pos.user == null || !pos.worldId.equals(worldId)) return false;
+        double dx = pos.x - x, dy = pos.y - y, dz = pos.z - z;
+        return dx * dx + dy * dy + dz * dz <= radius * radius;
+    }
+
+    List<ViewerEntry> queryNewNearbyUsers(UUID worldId, double x, double y, double z,
+                                          double radius, Set<UUID> excluded) {
+        WorldChunks chunks = worldBuckets.get(worldId);
+        if (chunks == null) {
+            return List.of();
+        }
+        Long2ObjectOpenHashMap<UUID[]> buckets = chunks.snapshot;
+        if (buckets.isEmpty()) {
             return List.of();
         }
 
@@ -123,14 +159,18 @@ public final class WorldSpatialGrid {
         int chunkRadius = Math.max(1, (int) Math.ceil(radius / 16.0));
         double radiusSq = radius * radius;
 
-        List<ViewerEntry> result = new ArrayList<>();
+        List<ViewerEntry> result = null;
         for (int cx = centerChunkX - chunkRadius; cx <= centerChunkX + chunkRadius; cx++) {
             for (int cz = centerChunkZ - chunkRadius; cz <= centerChunkZ + chunkRadius; cz++) {
-                Set<UUID> bucket = buckets.get(packChunkKey(cx, cz));
-                if (bucket == null || bucket.isEmpty()) {
+                UUID[] bucket = buckets.get(packChunkKey(cx, cz));
+                if (bucket == null) {
                     continue;
                 }
-                for (UUID playerId : bucket) {
+                for (int i = 0, len = bucket.length; i < len; i++) {
+                    UUID playerId = bucket[i];
+                    if (excluded.contains(playerId)) {
+                        continue;
+                    }
                     PlayerEntry pos = playerPositions.get(playerId);
                     if (pos == null || !pos.worldId.equals(worldId)) {
                         continue;
@@ -143,12 +183,15 @@ public final class WorldSpatialGrid {
                     double dy = pos.y - y;
                     double dz = pos.z - z;
                     if (dx * dx + dy * dy + dz * dz <= radiusSq) {
+                        if (result == null) {
+                            result = new ArrayList<>();
+                        }
                         result.add(new ViewerEntry(playerId, user));
                     }
                 }
             }
         }
-        return result;
+        return result == null ? List.of() : result;
     }
 
     public Optional<Point3d> findNearestPlayerPos(
@@ -159,8 +202,12 @@ public final class WorldSpatialGrid {
             double z,
             double radius
     ) {
-        ConcurrentHashMap<Long, Set<UUID>> buckets = worldBuckets.get(worldId);
-        if (buckets == null || buckets.isEmpty()) {
+        WorldChunks chunks = worldBuckets.get(worldId);
+        if (chunks == null) {
+            return Optional.empty();
+        }
+        Long2ObjectOpenHashMap<UUID[]> buckets = chunks.snapshot;
+        if (buckets.isEmpty()) {
             return Optional.empty();
         }
 
@@ -172,11 +219,12 @@ public final class WorldSpatialGrid {
 
         for (int cx = centerChunkX - chunkRadius; cx <= centerChunkX + chunkRadius; cx++) {
             for (int cz = centerChunkZ - chunkRadius; cz <= centerChunkZ + chunkRadius; cz++) {
-                Set<UUID> bucket = buckets.get(packChunkKey(cx, cz));
-                if (bucket == null || bucket.isEmpty()) {
+                UUID[] bucket = buckets.get(packChunkKey(cx, cz));
+                if (bucket == null) {
                     continue;
                 }
-                for (UUID playerId : bucket) {
+                for (int i = 0, len = bucket.length; i < len; i++) {
+                    UUID playerId = bucket[i];
                     if (playerId.equals(excludeUuid)) {
                         continue;
                     }
@@ -208,26 +256,45 @@ public final class WorldSpatialGrid {
         topologyVersion.incrementAndGet();
     }
 
-    private void removeFromBucket(UUID worldId, long chunkKey, UUID playerId) {
-        ConcurrentHashMap<Long, Set<UUID>> buckets = worldBuckets.get(worldId);
-        if (buckets == null) {
-            return;
-        }
-        Set<UUID> bucket = buckets.get(chunkKey);
-        if (bucket != null) {
-            bucket.remove(playerId);
-            if (bucket.isEmpty()) {
-                buckets.remove(chunkKey, bucket);
-            }
-        }
-    }
-
     private static int floorDiv16(double coord) {
-        return Math.floorDiv((int) Math.floor(coord), 16);
+        return ((int) Math.floor(coord)) >> 4;
     }
 
     private static long packChunkKey(int chunkX, int chunkZ) {
         return (((long) chunkX) << 32) | (chunkZ & 0xFFFFFFFFL);
+    }
+
+    private static final class WorldChunks {
+        private final Long2ObjectOpenHashMap<ObjectOpenHashSet<UUID>> mutable = new Long2ObjectOpenHashMap<>();
+        private volatile Long2ObjectOpenHashMap<UUID[]> snapshot = new Long2ObjectOpenHashMap<>(0);
+
+        synchronized void add(long chunkKey, UUID playerId) {
+            ObjectOpenHashSet<UUID> set = mutable.get(chunkKey);
+            if (set == null) {
+                set = new ObjectOpenHashSet<>(4);
+                mutable.put(chunkKey, set);
+            }
+            if (set.add(playerId)) {
+                Long2ObjectOpenHashMap<UUID[]> next = snapshot.clone();
+                next.put(chunkKey, set.toArray(EMPTY_UUIDS));
+                snapshot = next;
+            }
+        }
+
+        synchronized void remove(long chunkKey, UUID playerId) {
+            ObjectOpenHashSet<UUID> set = mutable.get(chunkKey);
+            if (set == null || !set.remove(playerId)) {
+                return;
+            }
+            Long2ObjectOpenHashMap<UUID[]> next = snapshot.clone();
+            if (set.isEmpty()) {
+                mutable.remove(chunkKey);
+                next.remove(chunkKey);
+            } else {
+                next.put(chunkKey, set.toArray(EMPTY_UUIDS));
+            }
+            snapshot = next;
+        }
     }
 
     private static final class PlayerEntry {

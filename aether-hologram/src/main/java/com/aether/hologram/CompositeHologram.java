@@ -38,7 +38,7 @@ public final class CompositeHologram {
         }
         List<PacketWrapper<?>> bundle = new ArrayList<>(parts.size() * 2);
         for (AetherHologram part : parts) {
-            if (!part.isDestroyed() && part.viewers.add(player.getUniqueId())) {
+            if (!part.isDestroyed() && part.viewerUsers.putIfAbsent(player.getUniqueId(), user) == null) {
                 part.appendSpawnPackets(player, bundle);
             }
         }
@@ -53,8 +53,11 @@ public final class CompositeHologram {
         }
         int[] ids = new int[parts.size()];
         int count = 0;
+        User user = null;
         for (AetherHologram part : parts) {
-            if (part.viewers.remove(player.getUniqueId())) {
+            User registered = part.viewerUsers.remove(player.getUniqueId());
+            if (registered != null) {
+                user = registered;
                 part.onViewerRemoved(player.getUniqueId());
                 ids[count++] = part.entityId();
             }
@@ -62,7 +65,6 @@ public final class CompositeHologram {
         if (count == 0) {
             return;
         }
-        User user = AetherHologram.resolveUser(player);
         if (user != null) {
             int[] trimmed = count == ids.length ? ids : java.util.Arrays.copyOf(ids, count);
             dispatcher.writeOrSend(user, new WrapperPlayServerDestroyEntities(trimmed));

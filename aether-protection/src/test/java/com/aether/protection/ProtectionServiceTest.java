@@ -231,49 +231,15 @@ class ProtectionServiceTest {
             }
         });
 
-        Location loc = new Location(worldProxy("skyworld"), 10, 80, 10);
+        World world = worldProxy("skyworld");
+        Location loc = new Location(world, 10, 80, 10);
         assertTrue(service.canBreakOffline(ownerPlayer, loc));
         assertFalse(service.canBreakOffline(kickedPlayer, loc));
         Verdict denied = service.checkOffline(ProtectionAction.OPEN_CONTAINER, kickedPlayer, loc);
         assertFalse(denied.allowed());
         assertEquals("AetherSky", denied.culprit());
         assertEquals("provider-offline-denied", denied.reason());
-    }
-
-    @Test
-    void relocationSafeBridgingWorksForProtectionAndRegionQuotaProviders() {
-        UUID allowedUser = UUID.randomUUID();
-        Location loc = new Location(worldProxy("sky"), 100, 64, 200);
-
-        ProtectionProvider localImpl = new ProtectionProvider() {
-            @Override
-            public String name() {
-                return "RelocatedSky";
-            }
-
-            @Override
-            public ProviderDecision check(ProtectionAction action, Player player, Location location) {
-                return player.getUniqueId().equals(allowedUser) ? ProviderDecision.ALLOW : ProviderDecision.DENY;
-            }
-
-            @Override
-            public ProviderDecision checkOffline(ProtectionAction action, UUID playerId, Location location) {
-                return playerId.equals(allowedUser) ? ProviderDecision.ALLOW : ProviderDecision.DENY;
-            }
-        };
-        ProtectionProvider bridged = ProtectionService.bridgeForeignProvider(ProtectionProvider.class, localImpl);
-        assertNotNull(bridged);
-        assertEquals("RelocatedSky", bridged.name());
-        assertEquals(ProviderDecision.ALLOW, bridged.check(ProtectionAction.BREAK, playerProxy(allowedUser, null), loc));
-        assertEquals(ProviderDecision.DENY, bridged.checkOffline(ProtectionAction.BREAK, UUID.randomUUID(), loc));
-
-        RegionQuotaProvider localQuota = l -> new RegionIdentity("AetherSky", "island-42");
-        RegionQuotaProvider bridgedQuota = RegionQuotaService.bridgeForeignProvider(RegionQuotaProvider.class, localQuota);
-        assertNotNull(bridgedQuota);
-        RegionIdentity resolved = bridgedQuota.resolveRegion(loc);
-        assertNotNull(resolved);
-        assertEquals("AetherSky", resolved.provider());
-        assertEquals("island-42", resolved.id());
+        java.lang.ref.Reference.reachabilityFence(world);
     }
 
     @Test

@@ -10,9 +10,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.LinkedHashSet;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * Strict Aether declarative YAML menu parser ({@code title}, {@code title-update}, {@code options},
@@ -47,31 +45,28 @@ public final class MenuParser {
 
         long minClickDelayMs = def.minClickDelayMs();
         boolean backOnClose = def.backOnClose();
+        String defaultLayout = null;
         MenuSpec.MenuType type = MenuSpec.MenuType.parse(root.getString("type", null), def.type());
         if (root.has("options")) {
             ConfigSection opts = root.section("options");
             minClickDelayMs = opts.getLong("min-click-delay", def.minClickDelayMs());
             backOnClose = opts.getBoolean("back-on-close", def.backOnClose());
+            defaultLayout = blankToNull(opts.getString("default-layout", null));
             if (opts.has("type")) {
                 type = MenuSpec.MenuType.parse(opts.getString("type", null), type);
             }
         }
 
-        List<String> openActions = List.of();
-        List<String> closeActions = List.of();
+        List<MenuReactionSpec> openActions = List.of();
+        List<MenuReactionSpec> closeActions = List.of();
         if (root.has("events")) {
             ConfigSection events = root.section("events");
-            openActions = events.has("open") ? events.getStringList("open") : List.of();
-            closeActions = events.has("close") ? events.getStringList("close") : List.of();
+            openActions = parseReactions(events, nodeOf(events, "open"));
+            closeActions = parseReactions(events, nodeOf(events, "close"));
         }
 
-        List<String> rawLayout = root.has("layout") ? root.getStringList("layout") : List.of();
-        List<String> layout = new ArrayList<>(rawLayout.size());
-        for (String row : rawLayout) {
-            if (row != null) {
-                layout.add(stripBackticks(row));
-            }
-        }
+        Map<String, List<String>> layouts = parseLayouts(root);
+        List<String> primaryLayout = layouts.isEmpty() ? List.of() : layouts.values().iterator().next();
 
         Map<Character, MenuIconSpec> icons = new LinkedHashMap<>();
         if (root.has("icons")) {
@@ -84,19 +79,77 @@ public final class MenuParser {
         }
 
         Map<String, Object> extra = parseExtra(root);
+        MenuSpec.RenderType renderType = MenuSpec.RenderType.valueOf(
+                root.getString("render-type", "window").trim().toUpperCase(Locale.ROOT));
+        MenuSpec.DialogSpec dialog = renderType == MenuSpec.RenderType.DIALOG ? parseDialog(root.section("dialog")) : null;
 
         return new MenuSpec(
                 id, titles, titleUpdateTicks, minClickDelayMs, backOnClose,
-                openActions, closeActions, layout, icons, extra, type
+                openActions, closeActions, primaryLayout, icons, extra, type, layouts, defaultLayout, renderType, dialog
         );
+    }
+
+    /**
+     * Parses {@code layout:} supporting all 3 forms seamlessly:
+     * <ol>
+     *   <li>Single layout: {@code layout: ['#########', ...]}</li>
+     *   <li>Indexed multi-layout: {@code layout: [['#########', ...], ['#########', ...]]}</li>
+     *   <li>Named multi-layout: {@code layout: { overview: [...], ledger: [...] }}</li>
+     * </ol>
+     */
+    private static Map<String, List<String>> parseLayouts(ConfigSection root) {
+        ConfigNode raw = nodeOf(root, "layout");
+        Map<String, List<String>> result = new LinkedHashMap<>();
+        if (raw instanceof ConfigNode.MapNode mapNode) {
+            for (ConfigNode.MapEntry entry : mapNode.entries().values()) {
+                if (entry.value() instanceof ConfigNode.ListNode rowsNode) {
+                    result.put(entry.key().trim().toLowerCase(Locale.ROOT), extractLayoutRows(rowsNode));
+                }
+            }
+            return result;
+        }
+        if (raw instanceof ConfigNode.ListNode listNode) {
+            if (listNode.elements().isEmpty()) {
+                return result;
+            }
+            boolean nestedMulti = listNode.elements().getFirst() instanceof ConfigNode.ListNode;
+            if (nestedMulti) {
+                int idx = 0;
+                for (ConfigNode elem : listNode.elements()) {
+                    if (elem instanceof ConfigNode.ListNode rowsNode) {
+                        result.put(String.valueOf(idx++), extractLayoutRows(rowsNode));
+                    }
+                }
+            } else {
+                result.put("0", extractLayoutRows(listNode));
+            }
+        }
+        return result;
+    }
+
+    private static List<String> extractLayoutRows(ConfigNode.ListNode rowsNode) {
+        List<String> rows = new ArrayList<>(rowsNode.elements().size());
+        for (ConfigNode elem : rowsNode.elements()) {
+            if (elem instanceof ConfigNode.ScalarNode scalar) {
+                String s = scalarToString(scalar);
+                if (s != null) {
+                    rows.add(stripBackticks(s));
+                }
+            }
+        }
+        return rows;
     }
 
     private static MenuIconSpec parseIcon(
             char symbol,
             ConfigSection sec,
             @Nullable GuiItemSpec parentDisplay,
-            @Nullable Map<String, List<String>> parentActions
+            @Nullable Map<String, List<MenuReactionSpec>> parentActions
     ) {
+        if (sec.has("confirm")) {
+            throw new IllegalArgumentException("Legacy confirm block at " + sec.basePath()
+                    + ". Use slot state or open a confirmation menu before executing the action.");
+        }
         String condition = blankToNull(sec.getString("condition", null));
         int updateTicks = sec.getInt("update", 0);
         boolean refreshOnClick = sec.getBoolean("refresh", false);
@@ -112,7 +165,7 @@ public final class MenuParser {
             display = parentDisplay;
         }
 
-        Map<String, List<String>> actions;
+        Map<String, List<MenuReactionSpec>> actions;
         if (sec.has("actions")) {
             actions = parseActions(sec);
         } else if (parentActions != null && !parentActions.isEmpty() && (display == null || !display.hideTooltip())) {
@@ -161,7 +214,6 @@ public final class MenuParser {
         boolean glow = subSec.has("glow") ? sub.glow() : parent.glow();
         boolean hideTooltip = subSec.has("hide-tooltip") ? sub.hideTooltip() : parent.hideTooltip();
         String itemModel = subSec.has("item-model") ? sub.itemModel() : parent.itemModel();
-        Integer cmd = subSec.has("custom-model-data") ? sub.customModelData() : parent.customModelData();
         String head;
         if (hasExplicitHead || (hasExplicitMaterial && sub.head() != null)) {
             head = sub.head();
@@ -191,7 +243,7 @@ public final class MenuParser {
         List<String> bannerPatterns = subSec.has("banner-patterns") ? sub.bannerPatterns() : parent.bannerPatterns();
         return new GuiItemSpec(
                 material, amount, name, lore, glow, hideTooltip,
-                itemModel, cmd, head, color, flags, clickSound,
+                itemModel, head, color, flags, clickSound,
                 enchantments, trimMaterial, trimPattern,
                 glintOverride, tooltipStyle, rarity, unbreakable,
                 maxStackSize, damage, potionType,
@@ -203,44 +255,53 @@ public final class MenuParser {
         return ItemCodecs.parseGuiItemSpec(sec);
     }
 
-    private static Map<String, List<String>> parseActions(ConfigSection sec) {
+    private static MenuSpec.DialogSpec parseDialog(ConfigSection section) {
+        String type = section.getString("type", "confirmation");
+        String yes = section.getString("yes-icon", "Y");
+        String no = section.getString("no-icon", "N");
+        if (!"confirmation".equalsIgnoreCase(type) || yes.length() != 1 || no.length() != 1 || yes.equals(no)) {
+            throw new IllegalArgumentException("Invalid confirmation dialog at " + section.basePath());
+        }
+        return new MenuSpec.DialogSpec(section.getString("body", ""), yes.charAt(0), no.charAt(0),
+                blankToNull(section.getString("destructive-if", null)));
+    }
+
+    private static Map<String, List<MenuReactionSpec>> parseActions(ConfigSection sec) {
         ConfigNode raw = nodeOf(sec, "actions");
-        if (raw == null) {
-            return Map.of();
+        if (raw instanceof ConfigNode.MapNode map && !map.entries().containsKey("condition")) {
+            Map<String, List<MenuReactionSpec>> result = new LinkedHashMap<>();
+            for (ConfigNode.MapEntry entry : map.entries().values()) {
+                result.put(entry.key().trim().toLowerCase(Locale.ROOT), parseReactions(sec, entry.value()));
+            }
+            return result;
         }
-        Map<String, List<String>> result = new LinkedHashMap<>();
+        List<MenuReactionSpec> reactions = parseReactions(sec, raw);
+        return reactions.isEmpty() ? Map.of() : Map.of("all", reactions);
+    }
+
+    private static List<MenuReactionSpec> parseReactions(ConfigSection sec, @Nullable ConfigNode raw) {
+        if (raw == null) return List.of();
+        if (raw instanceof ConfigNode.ListNode list) {
+            List<MenuReactionSpec> reactions = new ArrayList<>();
+            for (ConfigNode element : list.elements()) {
+                reactions.addAll(parseReactions(sec, element));
+            }
+            return List.copyOf(reactions);
+        }
         if (raw instanceof ConfigNode.ScalarNode scalar) {
-            String s = scalarToString(scalar);
-            if (s != null && !s.isBlank()) {
-                result.put("all", List.of(s.trim()));
-            }
-            return result;
+            String line = scalarToString(scalar);
+            return line == null || line.isBlank() ? List.of() : List.of(new MenuReactionSpec.ActionLine(line.trim()));
         }
-        if (raw instanceof ConfigNode.ListNode listNode) {
-            List<String> list = extractStrings(listNode);
-            if (!list.isEmpty()) {
-                result.put("all", list);
-            }
-            return result;
-        }
-        if (raw instanceof ConfigNode.MapNode mapNode) {
-            for (ConfigNode.MapEntry entry : mapNode.entries().values()) {
-                String clickKey = entry.key().trim().toLowerCase(Locale.ROOT);
-                ConfigNode val = entry.value();
-                if (val instanceof ConfigNode.ScalarNode scalar) {
-                    String s = scalarToString(scalar);
-                    if (s != null && !s.isBlank()) {
-                        result.put(clickKey, List.of(s.trim()));
-                    }
-                } else if (val instanceof ConfigNode.ListNode listNode) {
-                    List<String> list = extractStrings(listNode);
-                    if (!list.isEmpty()) {
-                        result.put(clickKey, list);
-                    }
-                }
+        if (raw instanceof ConfigNode.MapNode map) {
+            ConfigSection branch = ConfigSection.ofNode(sec.source(), sec.basePath(), map, sec.diagnostics(), sec.codecs());
+            String condition = blankToNull(branch.getString("condition", null));
+            if (condition != null && branch.keys().stream().allMatch(
+                    key -> key.equals("condition") || key.equals("actions") || key.equals("deny"))) {
+                return List.of(new MenuReactionSpec.Conditional(condition,
+                        parseReactions(branch, nodeOf(branch, "actions")), parseReactions(branch, nodeOf(branch, "deny"))));
             }
         }
-        return result;
+        throw new IllegalArgumentException("Invalid menu reaction at " + sec.basePath());
     }
 
     private static List<String> parseTitles(ConfigSection root) {

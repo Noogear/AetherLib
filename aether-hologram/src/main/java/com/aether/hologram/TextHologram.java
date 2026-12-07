@@ -107,11 +107,11 @@ public final class TextHologram extends AetherHologram {
      */
     public int refreshDynamic(PacketDispatcher dispatcher) {
         Function<Player, Component> provider = this.textProvider;
-        if (provider == null || destroyed || viewers.isEmpty() || Bukkit.getServer() == null) {
+        if (provider == null || destroyed || viewerUsers.isEmpty() || Bukkit.getServer() == null) {
             return 0;
         }
         int updated = 0;
-        for (UUID uuid : viewers) {
+        for (UUID uuid : viewers()) {
             Player viewer = Bukkit.getPlayer(uuid);
             if (viewer != null && viewer.isOnline() && refreshDynamicForViewer(viewer, dispatcher)) {
                 updated++;
@@ -132,27 +132,20 @@ public final class TextHologram extends AetherHologram {
             return false;
         }
         UUID uuid = viewer.getUniqueId();
-        if (!viewers.contains(uuid)) {
+        User user = viewerUsers.get(uuid);
+        if (user == null) {
             return false;
         }
-        Component rendered = provider.apply(viewer);
-        if (rendered == null) {
-            rendered = Component.empty();
-        }
-        Component previous = lastSentPerViewer.put(uuid, rendered);
-        if (Objects.equals(previous, rendered)) {
-            return false;
-        }
-        User user = resolveUser(viewer);
-        if (user != null) {
-            WrapperPlayServerEntityMetadata packet = new WrapperPlayServerEntityMetadata(
-                    entityId,
-                    List.of(new EntityData<>(IDX_TEXT_CONTENT, EntityDataTypes.ADV_COMPONENT, rendered))
-            );
-            dispatcher.writeOrSend(user, packet);
-            return true;
-        }
-        return false;
+        Component rendered = Objects.requireNonNullElse(provider.apply(viewer), Component.empty());
+        if (Objects.equals(lastSentPerViewer.get(uuid), rendered)) return false;
+        dispatcher.executeForViewer(user, () -> {
+            if (destroyed || textProvider != provider || viewerUsers.get(uuid) != user) return;
+            Component previous = lastSentPerViewer.put(uuid, rendered);
+            if (Objects.equals(previous, rendered)) return;
+            dispatcher.writeOrSend(user, new WrapperPlayServerEntityMetadata(entityId,
+                    List.of(new EntityData<>(IDX_TEXT_CONTENT, EntityDataTypes.ADV_COMPONENT, rendered))));
+        });
+        return true;
     }
 
     public Component resolveTextFor(@Nullable Player viewer) {

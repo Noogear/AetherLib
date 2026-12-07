@@ -92,9 +92,9 @@ public final class HologramTemplateBinder {
             return false;
         }
         if (viewerMode) {
-            try (PlaceholderEvalScope ignored = PlaceholderEvalScope.open()) {
+            return PlaceholderEvalScope.call(() -> {
                 return hologram.refreshDynamic(dispatcher) > 0;
-            }
+            });
         }
         return refreshGlobal(hologram, dispatcher, false);
     }

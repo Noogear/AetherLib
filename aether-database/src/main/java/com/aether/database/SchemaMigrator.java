@@ -7,6 +7,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.Comparator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -180,6 +181,55 @@ public final class SchemaMigrator {
             }
         }
         return false;
+    }
+
+    public static boolean indexExists(Connection conn, String tableName, String indexName) throws SQLException {
+        DatabaseMetaData meta = conn.getMetaData();
+        var tables = new LinkedHashSet<>(List.of(tableName, tableName.toLowerCase(Locale.ROOT),
+                tableName.toUpperCase(Locale.ROOT)));
+        for (String table : tables) {
+            try (ResultSet rows = meta.getIndexInfo(conn.getCatalog(), conn.getSchema(), table, false, false)) {
+                while (rows.next()) {
+                    if (indexName.equalsIgnoreCase(rows.getString("INDEX_NAME"))
+                            && tableName.equalsIgnoreCase(rows.getString("TABLE_NAME"))) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    public static boolean ensureIndex(Connection conn, SqlDialect dialect, String tableName, String indexName,
+                                      boolean unique, String... columns) throws SQLException {
+        requireIdentifier(tableName);
+        requireIdentifier(indexName);
+        if (columns.length == 0) {
+            throw new IllegalArgumentException("An index requires at least one column");
+        }
+        for (String column : columns) {
+            requireIdentifier(column.replaceFirst(" (?i:ASC|DESC)$", ""));
+        }
+        if (indexExists(conn, tableName, indexName)) {
+            return false;
+        }
+        String conditional = dialect == SqlDialect.MYSQL ? "" : "IF NOT EXISTS ";
+        try (Statement statement = conn.createStatement()) {
+            statement.execute("CREATE " + (unique ? "UNIQUE " : "") + "INDEX " + conditional + indexName
+                    + " ON " + tableName + " (" + String.join(", ", columns) + ")");
+        } catch (SQLException ex) {
+            if (dialect == SqlDialect.MYSQL && ex.getErrorCode() == 1061 && indexExists(conn, tableName, indexName)) {
+                return false;
+            }
+            throw ex;
+        }
+        return true;
+    }
+
+    private static void requireIdentifier(String identifier) {
+        if (!identifier.matches("[A-Za-z_][A-Za-z0-9_]*")) {
+            throw new IllegalArgumentException("Invalid SQL identifier: " + identifier);
+        }
     }
 
     private static void upsertVersion(Connection conn, SqlDialect dialect, String verTable, int version) throws SQLException {

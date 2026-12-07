@@ -94,8 +94,26 @@ public final class PaperRuntime {
         return Bukkit.getServer() != null;
     }
 
+    private static final class TickThreads {
+        private static final Class<?> TYPE = bind();
+
+        private static Class<?> bind() {
+            try {
+                return Class.forName("ca.spottedleaf.moonrise.common.util.TickThread", false,
+                        Bukkit.getServer().getClass().getClassLoader());
+            } catch (ClassNotFoundException ex) {
+                throw new IllegalStateException("Paper 26.3 TickThread is unavailable", ex);
+            }
+        }
+    }
+
+    public static boolean isTickThread() {
+        return Bukkit.getServer() != null && (Bukkit.isGlobalTickThread() || Bukkit.isPrimaryThread()
+                || isFolia() && TickThreads.TYPE.isInstance(Thread.currentThread()));
+    }
+
     public static boolean isCurrentThreadAsync() {
-        return Bukkit.getServer() != null && !Bukkit.isPrimaryThread();
+        return Bukkit.getServer() != null && !isTickThread();
     }
 
     public static void callEvent(Event event) {
@@ -120,7 +138,7 @@ public final class PaperRuntime {
             }
             return;
         }
-        Bukkit.getAsyncScheduler().runNow(plugin, ignored -> {
+        Bukkit.getAsyncScheduler().runNow(plugin, _ -> {
             Event event = eventSupplier.get();
             if (event != null) {
                 Bukkit.getPluginManager().callEvent(event);

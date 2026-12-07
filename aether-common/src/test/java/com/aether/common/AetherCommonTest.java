@@ -76,5 +76,8 @@ class AetherCommonTest {
         var us = com.aether.common.format.NumberFormatter.of(com.aether.common.format.NumberFormatConfig.DEFAULT);
         assertEquals("1.5K", NumberFormatUtil.format(1_500.0, com.aether.common.format.NumberFormatConfig.DEFAULT));
         assertEquals("$1.5K", us.formatCurrency(1_500.0));
+        assertEquals("1,000,000", us.formatGrouped(new java.math.BigDecimal("999999.996")));
+        assertEquals("-1,234.5", us.formatGrouped(new java.math.BigDecimal("-1234.5000")));
+        assertEquals("-0", us.formatGrouped(new java.math.BigDecimal("-0.001")));
     }
 }

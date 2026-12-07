@@ -1,6 +1,7 @@
 package com.aether.hologram;
 
 import com.aether.packet.PacketDispatcher;
+import com.aether.packet.VisibilityMode;
 import com.aether.runtime.spatial.ChunkKey;
 import com.github.retrooper.packetevents.PacketEvents;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
@@ -15,7 +16,6 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEn
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerEntityTeleport;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerSpawnEntity;
 import org.bukkit.Bukkit;
-import org.bukkit.Location;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
@@ -28,7 +28,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Predicate;
 
 /**
  * Base packet-driven Display hologram using {@link PacketDispatcher} for version-bucketed
@@ -36,7 +35,7 @@ import java.util.function.Predicate;
  */
 public abstract class AetherHologram {
 
-    // Delegates to MetadataSchemaRegistry for 1.21.4-26.3 Display SynchedEntityData layout.
+    // Delegates to MetadataSchemaRegistry for MC 26.3+ Display SynchedEntityData layout.
     protected static final int IDX_INTERPOLATION_DELAY = com.aether.packet.MetadataSchemaRegistry.DISPLAY_INTERPOLATION_DELAY;
     protected static final int IDX_INTERPOLATION_DURATION = com.aether.packet.MetadataSchemaRegistry.DISPLAY_TRANSFORM_INTERP_DURATION;
     protected static final int IDX_TELEPORT_DURATION = com.aether.packet.MetadataSchemaRegistry.DISPLAY_POS_ROT_INTERP_DURATION;
@@ -61,10 +60,11 @@ public abstract class AetherHologram {
     protected volatile RenderMode renderMode = RenderMode.NEARBY;
     protected volatile double viewDistanceSq = 48.0 * 48.0;
     protected volatile HologramDisplayOptions options;
-    protected volatile Predicate<Player> viewCondition = player -> true;
+    private volatile VisibilityMode visibilityMode = VisibilityMode.NEAR_RADIUS;
     protected volatile boolean destroyed;
 
-    protected final Set<UUID> viewers = ConcurrentHashMap.newKeySet();
+    protected final ConcurrentHashMap<UUID, User> viewerUsers = new ConcurrentHashMap<>();
+    private final Set<UUID> viewerIds = Collections.unmodifiableSet(viewerUsers.keySet());
     protected final Set<UUID> explicitViewers = ConcurrentHashMap.newKeySet();
     protected final Set<UUID> blacklistedViewers = ConcurrentHashMap.newKeySet();
 
@@ -153,24 +153,27 @@ public abstract class AetherHologram {
      */
     public void setOptions(HologramDisplayOptions options, @Nullable PacketDispatcher dispatcher) {
         this.options = Objects.requireNonNull(options, "options");
-        if (dispatcher == null || destroyed || viewers.isEmpty() || Bukkit.getServer() == null) {
+        if (dispatcher == null || destroyed || viewerUsers.isEmpty() || Bukkit.getServer() == null) {
             return;
         }
-        for (UUID uuid : viewers) {
-            Player viewer = Bukkit.getPlayer(uuid);
-            if (viewer == null || !viewer.isOnline()) {
-                continue;
-            }
-            User user = resolveUser(viewer);
-            if (user != null) {
+        viewerUsers.forEach((id, user) -> {
+            Player viewer = Bukkit.getPlayer(id);
+            if (viewer != null && viewer.isOnline()) {
                 dispatcher.writeOrSend(user, new WrapperPlayServerEntityMetadata(entityId, buildFullMetadata(viewer)));
             }
-        }
+        });
     }
 
-    public AetherHologram viewCondition(Predicate<Player> condition) {
-        this.viewCondition = Objects.requireNonNull(condition, "condition");
+    public AetherHologram visibilityMode(VisibilityMode mode) {
+        visibilityMode = Objects.requireNonNull(mode);
         return this;
+    }
+
+    public VisibilityMode visibilityMode() {
+        return switch (renderMode) {
+            case NEARBY, NONE -> visibilityMode;
+            default -> VisibilityMode.CHUNK_ONLY;
+        };
     }
 
     public void addExplicitViewer(UUID playerId) {
@@ -190,44 +193,31 @@ public abstract class AetherHologram {
     }
 
     public Set<UUID> viewers() {
-        return Collections.unmodifiableSet(viewers);
+        return viewerIds;
     }
 
     public boolean hasViewer(UUID playerId) {
-        return viewers.contains(playerId);
+        return viewerUsers.containsKey(playerId);
     }
 
     public boolean isDestroyed() {
         return destroyed;
     }
 
-    public boolean shouldView(Player player, Location playerLoc) {
-        if (destroyed || player == null || !player.isOnline()) {
-            return false;
-        }
-        UUID uuid = player.getUniqueId();
-        if (blacklistedViewers.contains(uuid)) {
-            return false;
-        }
-        RenderMode mode = this.renderMode;
-        if (mode == RenderMode.NONE) {
-            return false;
-        }
-        if (playerLoc.getWorld() == null || !playerLoc.getWorld().getName().equalsIgnoreCase(worldName)) {
-            return false;
-        }
-        if (mode == RenderMode.VIEWER_LIST) {
-            return explicitViewers.contains(uuid);
-        }
-        if (mode == RenderMode.NEARBY) {
-            double dx = playerLoc.getX() - x;
-            double dy = playerLoc.getY() - y;
-            double dz = playerLoc.getZ() - z;
-            if ((dx * dx + dy * dy + dz * dz) > viewDistanceSq) {
-                return false;
-            }
-        }
-        return viewCondition.test(player);
+    boolean canView(UUID viewer) {
+        RenderMode mode = renderMode;
+        return !destroyed && !blacklistedViewers.contains(viewer) && mode != RenderMode.NONE
+                && (mode != RenderMode.VIEWER_LIST || explicitViewers.contains(viewer));
+    }
+
+    void markDestroyed() { destroyed = true; }
+
+    void spawnFor(UUID viewerId, User user, PacketDispatcher dispatcher) {
+        if (destroyed || viewerUsers.putIfAbsent(viewerId, user) != null) return;
+        Player viewer = Bukkit.getServer() != null ? Bukkit.getPlayer(viewerId) : null;
+        List<PacketWrapper<?>> packets = new ArrayList<>(2);
+        appendSpawnPackets(viewer, packets);
+        dispatcher.writeAtomicBundle(user, packets);
     }
 
     public void appendSpawnPackets(@Nullable Player viewer, List<PacketWrapper<?>> out) {
@@ -259,7 +249,11 @@ public abstract class AetherHologram {
         if (user == null) {
             return;
         }
-        if (!viewers.add(player.getUniqueId())) {
+        spawnFor(player, user, dispatcher);
+    }
+
+    void spawnFor(Player player, User user, PacketDispatcher dispatcher) {
+        if (destroyed || viewerUsers.putIfAbsent(player.getUniqueId(), user) != null) {
             return;
         }
         List<PacketWrapper<?>> packets = new ArrayList<>(2);
@@ -268,27 +262,16 @@ public abstract class AetherHologram {
     }
 
     public void despawnFor(Player player, PacketDispatcher dispatcher) {
-        if (player == null || !viewers.remove(player.getUniqueId())) {
-            return;
-        }
-        onViewerRemoved(player.getUniqueId());
-        User user = resolveUser(player);
-        if (user != null) {
-            dispatcher.writeOrSend(user, buildDestroyPacket());
+        if (player != null) {
+            despawnFor(player.getUniqueId(), dispatcher);
         }
     }
 
     public void despawnFor(UUID playerId, PacketDispatcher dispatcher) {
-        if (!viewers.remove(playerId)) {
-            return;
-        }
-        onViewerRemoved(playerId);
-        Player player = Bukkit.getServer() != null ? Bukkit.getPlayer(playerId) : null;
-        if (player != null && player.isOnline()) {
-            User user = resolveUser(player);
-            if (user != null) {
-                dispatcher.writeOrSend(user, buildDestroyPacket());
-            }
+        User user = viewerUsers.remove(playerId);
+        if (user != null) {
+            onViewerRemoved(playerId);
+            dispatcher.writeOrSend(user, buildDestroyPacket());
         }
     }
 
@@ -313,8 +296,8 @@ public abstract class AetherHologram {
 
     public void destroy(PacketDispatcher dispatcher) {
         this.destroyed = true;
-        Collection<User> users = resolveActiveViewerUsers();
-        viewers.clear();
+        Collection<User> users = List.copyOf(viewerUsers.values());
+        viewerUsers.clear();
         clearViewerState();
         if (!users.isEmpty()) {
             dispatcher.broadcastSharedPacket(users, buildDestroyPacket());
@@ -345,21 +328,7 @@ public abstract class AetherHologram {
     }
 
     protected Collection<User> resolveActiveViewerUsers() {
-        if (viewers.isEmpty() || Bukkit.getServer() == null) {
-            return List.of();
-        }
-        List<User> list = new ArrayList<>(viewers.size());
-        for (UUID uuid : viewers) {
-            Player p = Bukkit.getPlayer(uuid);
-            if (p == null || !p.isOnline()) {
-                continue;
-            }
-            User u = resolveUser(p);
-            if (u != null) {
-                list.add(u);
-            }
-        }
-        return list;
+        return viewerUsers.values();
     }
 
     protected static @Nullable User resolveUser(Player player) {

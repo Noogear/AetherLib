@@ -14,6 +14,9 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Unified SQL persistence engine supporting SQLite (WAL mode with synchronized single connection)
@@ -41,6 +44,7 @@ public final class AetherDatabase implements AutoCloseable {
 
     private volatile boolean initialized;
     private @Nullable Connection sqliteConnection;
+    private @Nullable ExecutorService sqliteExecutor;
     private @Nullable HikariPoolSupport.PoolHandle poolHandle;
 
     public AetherDatabase(Path dataDirectory, DatabaseConfig config, String poolName) {
@@ -145,6 +149,10 @@ public final class AetherDatabase implements AutoCloseable {
                 executeOptionalPragma(st, "PRAGMA mmap_size=134217728");
             }
             this.sqliteConnection = conn;
+            if (this.sqliteExecutor == null || this.sqliteExecutor.isShutdown()) {
+                this.sqliteExecutor = Executors.newSingleThreadExecutor(
+                        Thread.ofPlatform().daemon(true).name(poolName + "-sqlite-", 1).factory());
+            }
         } else {
             try {
                 this.poolHandle = HikariPoolSupport.open(config, poolName, buildJdbcUrl(config));
@@ -232,6 +240,16 @@ public final class AetherDatabase implements AutoCloseable {
         });
     }
 
+    private Executor effectiveExecutor(Executor callerExecutor) {
+        if (databaseType == DatabaseType.SQLITE) {
+            ExecutorService dedicated = this.sqliteExecutor;
+            if (dedicated != null && !dedicated.isShutdown()) {
+                return dedicated;
+            }
+        }
+        return callerExecutor;
+    }
+
     public <T> CompletableFuture<T> queryAsync(Executor executor, SqlFunction<T> work) {
         return CompletableFuture.supplyAsync(() -> {
             try {
@@ -239,7 +257,7 @@ public final class AetherDatabase implements AutoCloseable {
             } catch (SQLException ex) {
                 throw new CompletionException(ex);
             }
-        }, executor);
+        }, effectiveExecutor(executor));
     }
 
     public CompletableFuture<Void> executeAsync(Executor executor, SqlConsumer work) {
@@ -249,7 +267,7 @@ public final class AetherDatabase implements AutoCloseable {
             } catch (SQLException ex) {
                 throw new CompletionException(ex);
             }
-        }, executor);
+        }, effectiveExecutor(executor));
     }
 
     public CompletableFuture<Void> transactionAsync(Executor executor, SqlConsumer work) {
@@ -259,12 +277,25 @@ public final class AetherDatabase implements AutoCloseable {
             } catch (SQLException ex) {
                 throw new CompletionException(ex);
             }
-        }, executor);
+        }, effectiveExecutor(executor));
     }
 
     @Override
     public synchronized void close() {
         initialized = false;
+        ExecutorService dedicated = this.sqliteExecutor;
+        this.sqliteExecutor = null;
+        if (dedicated != null) {
+            dedicated.shutdown();
+            try {
+                if (!dedicated.awaitTermination(3000L, TimeUnit.MILLISECONDS)) {
+                    dedicated.shutdownNow();
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                dedicated.shutdownNow();
+            }
+        }
         synchronized (sqliteLock) {
             if (sqliteConnection != null) {
                 try {

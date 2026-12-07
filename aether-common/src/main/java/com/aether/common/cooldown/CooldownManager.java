@@ -3,8 +3,10 @@ package com.aether.common.cooldown;
 import java.time.Duration;
 import java.util.Objects;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+import com.github.benmanes.caffeine.cache.Expiry;
+import java.util.concurrent.ConcurrentMap;
 
 /**
  * Thread-safe per-(subject, actionKey) cooldown manager with atomic acquire/remaining inspection
@@ -13,21 +15,23 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class CooldownManager {
 
     private static final int DEFAULT_MAX_ENTRIES = 8192;
-    private static final int SWEEP_INTERVAL_MASK = 255;
 
     private record Key(UUID subject, String action) {
     }
 
-    private final ConcurrentHashMap<Key, Long> expiries = new ConcurrentHashMap<>();
-    private final AtomicInteger writeCounter = new AtomicInteger();
-    private final int maxEntries;
+    private final Cache<Key, Long> cache;
+    private final ConcurrentMap<Key, Long> expiries;
 
     public CooldownManager() {
         this(DEFAULT_MAX_ENTRIES);
     }
 
     public CooldownManager(int maxEntries) {
-        this.maxEntries = Math.max(64, maxEntries);
+        cache = Caffeine.newBuilder().maximumSize(Math.max(64, maxEntries))
+                .expireAfter(Expiry.<Key, Long>writing((_, deadline) ->
+                        Duration.ofMillis(Math.max(0L, deadline - System.currentTimeMillis()))))
+                .build();
+        expiries = cache.asMap();
     }
 
     public void set(UUID subject, String action, Duration duration) {
@@ -43,7 +47,6 @@ public final class CooldownManager {
             return;
         }
         long now = System.currentTimeMillis();
-        maybeEvict(now);
         expiries.put(new Key(subject, action), now + durationMillis);
     }
 
@@ -94,9 +97,8 @@ public final class CooldownManager {
         }
         Key key = new Key(subject, action);
         long now = System.currentTimeMillis();
-        maybeEvict(now);
         long[] remaining = {0L};
-        expiries.compute(key, (k, existing) -> {
+        expiries.compute(key, (_, existing) -> {
             if (existing != null && existing > now) {
                 remaining[0] = existing - now;
                 return existing;
@@ -126,15 +128,8 @@ public final class CooldownManager {
     }
 
     public int purgeExpired() {
-        long now = System.currentTimeMillis();
         int before = expiries.size();
-        expiries.entrySet().removeIf(e -> e.getValue() <= now);
+        cache.cleanUp();
         return Math.max(0, before - expiries.size());
-    }
-
-    private void maybeEvict(long now) {
-        if ((writeCounter.incrementAndGet() & SWEEP_INTERVAL_MASK) == 0 || expiries.size() >= maxEntries) {
-            expiries.entrySet().removeIf(e -> e.getValue() <= now);
-        }
     }
 }

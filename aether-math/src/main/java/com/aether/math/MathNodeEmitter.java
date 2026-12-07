@@ -1,8 +1,12 @@
 package com.aether.math;
 
-import org.objectweb.asm.Label;
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Opcodes;
+import java.lang.classfile.CodeBuilder;
+import java.lang.classfile.Label;
+import java.lang.classfile.Opcode;
+import java.lang.classfile.TypeKind;
+import java.lang.constant.MethodTypeDesc;
+
+import static java.lang.constant.ConstantDescs.CD_double;
 
 /**
  * Unified {@link MathNode} to JVM bytecode emitter with integer-power expansion, short-circuit
@@ -21,38 +25,38 @@ public final class MathNodeEmitter {
         return (var, mv) -> {
             int slot = varSlots[var.index()];
             if (slot >= 0) {
-                mv.visitVarInsn(Opcodes.DLOAD, slot);
+                mv.dload(slot);
             } else {
-                mv.visitVarInsn(Opcodes.ALOAD, arrayLocalSlot);
-                MathASMUtils.emitIntConst(mv, var.index());
-                mv.visitInsn(Opcodes.DALOAD);
+                mv.aload(arrayLocalSlot);
+                mv.loadConstant(var.index());
+                mv.daload();
             }
             if (var.hasDefault()) {
-                Label ok = new Label();
-                mv.visitInsn(Opcodes.DUP2);
-                mv.visitInsn(Opcodes.DUP2);
-                mv.visitInsn(Opcodes.DCMPL);
-                mv.visitJumpInsn(Opcodes.IFEQ, ok);
-                mv.visitInsn(Opcodes.POP2);
-                MathASMUtils.emitDoubleConst(mv, var.defaultVal());
-                mv.visitLabel(ok);
+                Label ok = mv.newLabel();
+                mv.dup2();
+                mv.dup2();
+                mv.dcmpl();
+                mv.ifeq(ok);
+                mv.pop2();
+                mv.loadConstant(var.defaultVal());
+                mv.labelBinding(ok);
             }
         };
     }
 
-    public static void emit(MathNode node, MethodVisitor mv, VariableEmitter varEmitter) {
+    public static void emit(MathNode node, CodeBuilder mv, VariableEmitter varEmitter) {
         emit(node, mv, varEmitter, false);
     }
 
-    public static void emit(MathNode node, MethodVisitor mv, VariableEmitter varEmitter, boolean safeMath) {
+    public static void emit(MathNode node, CodeBuilder mv, VariableEmitter varEmitter, boolean safeMath) {
         switch (node) {
-            case MathNode.LiteralNode lit -> MathASMUtils.emitDoubleConst(mv, lit.value());
+            case MathNode.LiteralNode lit -> mv.loadConstant(lit.value());
 
             case MathNode.VariableNode v -> varEmitter.emit(v, mv);
 
             case MathNode.UnaryNode u -> {
                 emit(u.operand(), mv, varEmitter, safeMath);
-                if (u.isNegation()) mv.visitInsn(Opcodes.DNEG);
+                if (u.isNegation()) mv.dneg();
             }
 
             case MathNode.BinaryNode b -> emitBinary(b, mv, varEmitter, safeMath);
@@ -60,39 +64,39 @@ public final class MathNodeEmitter {
             case MathNode.FunctionNode f -> {
                 for (MathNode arg : f.arguments()) emit(arg, mv, varEmitter, safeMath);
                 if (safeMath && f.function() == MathFunction.SQRT) {
-                    mv.visitMethodInsn(Opcodes.INVOKESTATIC, MathFunction.INTERNAL_NAME, "safeSqrt", "(D)D", false);
+                    mv.invokestatic(MathFunction.CD_FUNCTION, "safeSqrt", MethodTypeDesc.of(CD_double, CD_double));
                 } else {
                     f.function().emit(mv, f.arguments().size());
                 }
             }
 
             case MathNode.TernaryNode t -> {
-                Label falseLabel = new Label();
-                Label endLabel = new Label();
+                Label falseLabel = mv.newLabel();
+                Label endLabel = mv.newLabel();
                 emit(t.condition(), mv, varEmitter, safeMath);
-                mv.visitInsn(Opcodes.DCONST_0);
-                mv.visitInsn(Opcodes.DCMPL);
-                mv.visitJumpInsn(Opcodes.IFEQ, falseLabel);
+                mv.dconst_0();
+                mv.dcmpl();
+                mv.ifeq(falseLabel);
                 emit(t.trueExpr(), mv, varEmitter, safeMath);
-                mv.visitJumpInsn(Opcodes.GOTO, endLabel);
-                mv.visitLabel(falseLabel);
+                mv.goto_(endLabel);
+                mv.labelBinding(falseLabel);
                 emit(t.falseExpr(), mv, varEmitter, safeMath);
-                mv.visitLabel(endLabel);
+                mv.labelBinding(endLabel);
             }
 
             case MathNode.CustomFunctionNode cf -> {
-                mv.visitLdcInsn(cf.name());
+                mv.loadConstant(cf.name());
                 int argCount = cf.arguments().size();
                 if (argCount <= 3) {
                     for (MathNode arg : cf.arguments()) emit(arg, mv, varEmitter, safeMath);
                 } else {
-                    MathASMUtils.emitIntConst(mv, argCount);
-                    mv.visitIntInsn(Opcodes.NEWARRAY, Opcodes.T_DOUBLE);
+                    mv.loadConstant(argCount);
+                    mv.newarray(TypeKind.DOUBLE);
                     for (int i = 0; i < argCount; i++) {
-                        mv.visitInsn(Opcodes.DUP);
-                        MathASMUtils.emitIntConst(mv, i);
+                        mv.dup();
+                        mv.loadConstant(i);
                         emit(cf.arguments().get(i), mv, varEmitter, safeMath);
-                        mv.visitInsn(Opcodes.DASTORE);
+                        mv.dastore();
                     }
                 }
                 MathFunction.emitCustom(mv, argCount);
@@ -100,88 +104,88 @@ public final class MathNodeEmitter {
         }
     }
 
-    private static void emitBinary(MathNode.BinaryNode b, MethodVisitor mv, VariableEmitter varEmitter, boolean safeMath) {
+    private static void emitBinary(MathNode.BinaryNode b, CodeBuilder mv, VariableEmitter varEmitter, boolean safeMath) {
         if (b.op() == Operator.POWER && b.right() instanceof MathNode.LiteralNode(double value)) {
             if (value == 2.0) {
                 emit(b.left(), mv, varEmitter, safeMath);
-                mv.visitInsn(Opcodes.DUP2);
-                mv.visitInsn(Opcodes.DMUL);
+                mv.dup2();
+                mv.dmul();
                 return;
             } else if (value == 3.0) {
                 emit(b.left(), mv, varEmitter, safeMath);
-                mv.visitInsn(Opcodes.DUP2);
-                mv.visitInsn(Opcodes.DUP2);
-                mv.visitInsn(Opcodes.DMUL);
-                mv.visitInsn(Opcodes.DMUL);
+                mv.dup2();
+                mv.dup2();
+                mv.dmul();
+                mv.dmul();
                 return;
             } else if (value == 4.0) {
                 emit(b.left(), mv, varEmitter, safeMath);
-                mv.visitInsn(Opcodes.DUP2);
-                mv.visitInsn(Opcodes.DMUL);
-                mv.visitInsn(Opcodes.DUP2);
-                mv.visitInsn(Opcodes.DMUL);
+                mv.dup2();
+                mv.dmul();
+                mv.dup2();
+                mv.dmul();
                 return;
             }
         }
 
         if (b.op() == Operator.AND) {
-            Label falseLabel = new Label();
-            Label endLabel = new Label();
+            Label falseLabel = mv.newLabel();
+            Label endLabel = mv.newLabel();
             emit(b.left(), mv, varEmitter, safeMath);
-            mv.visitInsn(Opcodes.DCONST_0);
-            mv.visitInsn(Opcodes.DCMPL);
-            mv.visitJumpInsn(Opcodes.IFEQ, falseLabel);
+            mv.dconst_0();
+            mv.dcmpl();
+            mv.ifeq(falseLabel);
             emit(b.right(), mv, varEmitter, safeMath);
-            mv.visitInsn(Opcodes.DCONST_0);
-            mv.visitInsn(Opcodes.DCMPL);
-            mv.visitJumpInsn(Opcodes.IFEQ, falseLabel);
-            mv.visitInsn(Opcodes.DCONST_1);
-            mv.visitJumpInsn(Opcodes.GOTO, endLabel);
-            mv.visitLabel(falseLabel);
-            mv.visitInsn(Opcodes.DCONST_0);
-            mv.visitLabel(endLabel);
+            mv.dconst_0();
+            mv.dcmpl();
+            mv.ifeq(falseLabel);
+            mv.dconst_1();
+            mv.goto_(endLabel);
+            mv.labelBinding(falseLabel);
+            mv.dconst_0();
+            mv.labelBinding(endLabel);
             return;
         }
 
         if (b.op() == Operator.OR) {
-            Label trueLabel = new Label();
-            Label endLabel = new Label();
+            Label trueLabel = mv.newLabel();
+            Label endLabel = mv.newLabel();
             emit(b.left(), mv, varEmitter, safeMath);
-            mv.visitInsn(Opcodes.DCONST_0);
-            mv.visitInsn(Opcodes.DCMPL);
-            mv.visitJumpInsn(Opcodes.IFNE, trueLabel);
+            mv.dconst_0();
+            mv.dcmpl();
+            mv.ifne(trueLabel);
             emit(b.right(), mv, varEmitter, safeMath);
-            mv.visitInsn(Opcodes.DCONST_0);
-            mv.visitInsn(Opcodes.DCMPL);
-            mv.visitJumpInsn(Opcodes.IFNE, trueLabel);
-            mv.visitInsn(Opcodes.DCONST_0);
-            mv.visitJumpInsn(Opcodes.GOTO, endLabel);
-            mv.visitLabel(trueLabel);
-            mv.visitInsn(Opcodes.DCONST_1);
-            mv.visitLabel(endLabel);
+            mv.dconst_0();
+            mv.dcmpl();
+            mv.ifne(trueLabel);
+            mv.dconst_0();
+            mv.goto_(endLabel);
+            mv.labelBinding(trueLabel);
+            mv.dconst_1();
+            mv.labelBinding(endLabel);
             return;
         }
 
         emit(b.left(), mv, varEmitter, safeMath);
         emit(b.right(), mv, varEmitter, safeMath);
         if (safeMath && b.op() == Operator.DIVIDE) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, MathFunction.INTERNAL_NAME, "safeDiv", "(DD)D", false);
+            mv.invokestatic(MathFunction.CD_FUNCTION, "safeDiv", MethodTypeDesc.of(CD_double, CD_double, CD_double));
         } else if (safeMath && b.op() == Operator.MODULO) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, MathFunction.INTERNAL_NAME, "safeMod", "(DD)D", false);
+            mv.invokestatic(MathFunction.CD_FUNCTION, "safeMod", MethodTypeDesc.of(CD_double, CD_double, CD_double));
         } else {
             b.op().emit(mv);
         }
     }
 
-    static void emitCompare(MethodVisitor mv, int cmpOpcode, int trueJumpOpcode) {
-        mv.visitInsn(cmpOpcode);
-        Label falseLabel = new Label();
-        Label endLabel = new Label();
-        mv.visitJumpInsn(MathASMUtils.invertJump(trueJumpOpcode), falseLabel);
-        mv.visitInsn(Opcodes.DCONST_1);
-        mv.visitJumpInsn(Opcodes.GOTO, endLabel);
-        mv.visitLabel(falseLabel);
-        mv.visitInsn(Opcodes.DCONST_0);
-        mv.visitLabel(endLabel);
+    static void emitCompare(CodeBuilder mv, Opcode cmpOpcode, Opcode falseJumpOpcode) {
+        mv.with(java.lang.classfile.instruction.OperatorInstruction.of(cmpOpcode));
+        Label falseLabel = mv.newLabel();
+        Label endLabel = mv.newLabel();
+        mv.branch(falseJumpOpcode, falseLabel);
+        mv.dconst_1();
+        mv.goto_(endLabel);
+        mv.labelBinding(falseLabel);
+        mv.dconst_0();
+        mv.labelBinding(endLabel);
     }
 }

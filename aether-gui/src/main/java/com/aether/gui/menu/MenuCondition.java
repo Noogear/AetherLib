@@ -3,26 +3,52 @@ package com.aether.gui.menu;
 import com.aether.action.ConditionExpr;
 import com.aether.action.EvalContext;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.ClickType;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.function.BiPredicate;
+import java.util.regex.Pattern;
 
 /**
  * Declarative menu condition adapter delegating compilation and evaluation to the unified
  * {@code aether-action} {@link ConditionExpr} engine.
  */
-@FunctionalInterface
-public interface MenuCondition {
+public final class MenuCondition {
 
-    MenuCondition ALWAYS_TRUE = (player, session) -> true;
-    MenuCondition ALWAYS_FALSE = (player, session) -> false;
+    private static final Pattern VARIABLE = Pattern.compile("\\{\\s*([a-zA-Z0-9_.-]+)\\s*}");
+    static final Pattern STATE = Pattern.compile("\\{\\s*state(?:[._]seconds)?\\s*}", Pattern.CASE_INSENSITIVE);
 
-    boolean test(@Nullable Player player, MenuSession session);
+    public static final MenuCondition ALWAYS_TRUE = new MenuCondition(ConditionExpr.ALWAYS_TRUE, false);
+    public static final MenuCondition ALWAYS_FALSE = new MenuCondition(ConditionExpr.ALWAYS_FALSE, false);
 
-    static MenuCondition compile(
+    private final ConditionExpr expression;
+    private final boolean usesSlotState;
+
+    private MenuCondition(ConditionExpr expression, boolean usesSlotState) {
+        this.expression = expression;
+        this.usesSlotState = usesSlotState;
+    }
+
+    public boolean test(@Nullable Player player, MenuSession session) {
+        return test(player, session, -1, null, null);
+    }
+
+    boolean usesSlotState() {
+        return usesSlotState;
+    }
+
+    boolean test(@Nullable Player player, MenuSession session, int slot,
+                 @Nullable SlotStateController state, @Nullable ClickType click) {
+        if (expression == ConditionExpr.ALWAYS_TRUE) return true;
+        if (expression == ConditionExpr.ALWAYS_FALSE) return false;
+        return expression.test(new SlotEvalContext(player, session != null ? session : MenuSession.EMPTY,
+                usesSlotState && state != null ? state.at(slot) : null, click));
+    }
+
+    public static MenuCondition compile(
             @Nullable String expression,
             Map<String, BiPredicate<Player, String>> customEvaluators
     ) {
@@ -39,27 +65,23 @@ public interface MenuCondition {
                 }
             }
         }
-        ConditionExpr compiled = ConditionExpr.compile(expression, adapted);
-        return (player, session) -> compiled.test(new SessionEvalContext(player, session != null ? session : MenuSession.EMPTY));
+        String normalized = VARIABLE.matcher(expression).replaceAll(
+                match -> "{" + match.group(1).toLowerCase(Locale.ROOT) + "}");
+        ConditionExpr compiled = ConditionExpr.compile(normalized, adapted);
+        return new MenuCondition(compiled, STATE.matcher(normalized).find());
     }
 
-    final class SessionEvalContext implements EvalContext {
-        private final @Nullable Player player;
-        private final MenuSession session;
-
-        private SessionEvalContext(@Nullable Player player, MenuSession session) {
-            this.player = player;
-            this.session = session;
-        }
-
-        @Override
-        public @Nullable Player player() {
-            return player;
-        }
-
+    private record SlotEvalContext(@Nullable Player player, MenuSession session,
+                                   @Nullable SlotStateController.State state,
+                                   @Nullable ClickType click) implements EvalContext {
         @Override
         public @Nullable String variable(String key) {
-            return session.resolveConditionValue(key, player);
+            return switch (key) {
+                case "click" -> click != null ? click.name() : "";
+                case "state" -> state != null ? state.name() : "";
+                case "state.seconds", "state_seconds" -> state != null ? Integer.toString(state.seconds()) : "";
+                default -> session.resolveNormalizedConditionValue(key, player);
+            };
         }
 
         @Override

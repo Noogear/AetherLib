@@ -1,5 +1,7 @@
 package com.aether.text.placeholder;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.Tag;
@@ -36,7 +38,8 @@ public final class CompiledPlaceholderTemplate {
     private static final int MAX_NEST_DEPTH = 2;
     private static final String SYNTHETIC_TAG_PREFIX = "__ap";
     private static final String[] EMPTY_VALUES = new String[0];
-    private static final ConcurrentHashMap<String, CompiledPlaceholderTemplate> TEMPLATE_CACHE = new ConcurrentHashMap<>();
+    private static final Cache<String, CompiledPlaceholderTemplate> TEMPLATE_CACHE =
+            Caffeine.newBuilder().maximumSize(MAX_CACHE_SIZE).build();
 
     public enum TokenKind {
         DEFAULT,
@@ -240,20 +243,11 @@ public final class CompiledPlaceholderTemplate {
         if (!hasPotentialToken(raw)) {
             return staticOf(raw);
         }
-        CompiledPlaceholderTemplate cached = TEMPLATE_CACHE.get(raw);
-        if (cached != null) {
-            return cached;
-        }
-        CompiledPlaceholderTemplate compiled = compile(raw);
-        if (TEMPLATE_CACHE.size() >= MAX_CACHE_SIZE) {
-            TEMPLATE_CACHE.clear();
-        }
-        TEMPLATE_CACHE.putIfAbsent(raw, compiled);
-        return compiled;
+        return TEMPLATE_CACHE.get(raw, CompiledPlaceholderTemplate::compile);
     }
 
     public static void clearTemplateCache() {
-        TEMPLATE_CACHE.clear();
+        TEMPLATE_CACHE.invalidateAll();
     }
 
     public static CompiledPlaceholderTemplate compile(@Nullable String raw) {

@@ -1,6 +1,7 @@
 package com.aether.packet;
 
 import com.github.retrooper.packetevents.protocol.entity.pose.EntityPose;
+import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import net.kyori.adventure.text.Component;
 import org.jetbrains.annotations.Nullable;
 
@@ -57,11 +58,41 @@ public interface MetadataWriter {
 
     void setDisplayTranslation(float x, float y, float z);
 
+    default void setDisplayLeftRotation(float x, float y, float z, float w) {
+    }
+
+    default void setDisplayLeftRotationEulerDeg(float pitch, float yaw, float roll) {
+        float[] q = com.aether.common.math.QuaternionMath.fromEulerDeg(pitch, yaw, roll);
+        setDisplayLeftRotation(q[0], q[1], q[2], q[3]);
+    }
+
+    default void setDisplayRightRotation(float x, float y, float z, float w) {
+    }
+
+    default void setDisplayInterpolation(int delayTicks, int transformDurationTicks, int posRotDurationTicks) {
+    }
+
+    default void setDisplayBillboard(byte ordinal) {
+    }
+
+    default void setDisplayBrightness(int packedBrightness) {
+    }
+
+    default void setDisplayShadow(float radius, float strength) {
+    }
+
+    default void setDisplayViewRange(float range) {
+    }
+
+    default void setDisplayItem(ItemStack packetItem, byte transformOrdinal) {
+    }
+
+    default void setDisplayBlockState(int globalBlockStateId) {
+    }
+
     void setTextDisplayText(Component text);
 
     void setTextDisplayStyle(int lineWidth, int backgroundColor, byte opacity, boolean shadow, boolean seeThrough);
-
-    void setTextDisplayBillboard(byte billboardOrdinal);
 
     void setInteractionSize(float width, float height, boolean responsive);
 

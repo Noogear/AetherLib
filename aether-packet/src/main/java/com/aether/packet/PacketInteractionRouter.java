@@ -1,19 +1,18 @@
 package com.aether.packet;
 
-import com.github.retrooper.packetevents.event.PacketListenerAbstract;
-import com.github.retrooper.packetevents.event.PacketListenerPriority;
+import com.aether.runtime.hub.AetherServiceHub;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
-import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientInteractEntity;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
+import java.time.Duration;
 import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiConsumer;
 
@@ -23,7 +22,7 @@ import java.util.function.BiConsumer;
  *
  * @param <T> owner/target key type
  */
-public final class PacketInteractionRouter<T> extends PacketListenerAbstract implements AutoCloseable {
+public final class PacketInteractionRouter<T> implements AutoCloseable {
 
     @FunctionalInterface
     public interface ClickHandler<T> {
@@ -33,23 +32,47 @@ public final class PacketInteractionRouter<T> extends PacketListenerAbstract imp
     private final @Nullable Plugin plugin;
     private final ClickHandler<T> clickHandler;
     private final ConcurrentHashMap<Integer, T> entityToTarget = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<DebounceKey<T>, Long> lastClickNanos = new ConcurrentHashMap<>();
-    private final AtomicInteger debounceTicks = new AtomicInteger(0);
+    private final Cache<DebounceKey<T>, Long> lastClickNanos = Caffeine.newBuilder()
+            .maximumSize(4_096).expireAfterWrite(Duration.ofSeconds(10)).build();
     private volatile long debounceNanos;
     private final AtomicLong debounceWindowMs = new AtomicLong(200L);
-    private final ConcurrentHashMap<EntityDebounceKey, Long> entityDebounceMap = new ConcurrentHashMap<>();
+    private final Cache<EntityDebounceKey, Long> entityDebounceMap = Caffeine.newBuilder()
+            .maximumSize(4_096).expireAfterWrite(Duration.ofSeconds(10)).build();
+    private @Nullable AetherServiceHub hub;
+    private @Nullable AetherNettyIngress shared;
+    private volatile boolean closed;
     private volatile @Nullable BiConsumer<UUID, Integer> ownerPulseSink;
 
     public PacketInteractionRouter(@Nullable Plugin plugin, long debounceMs, ClickHandler<T> clickHandler) {
-        super(PacketListenerPriority.NORMAL);
         this.plugin = plugin;
         this.clickHandler = Objects.requireNonNull(clickHandler, "clickHandler");
         this.debounceNanos = Math.max(50L, debounceMs) * 1_000_000L;
         this.debounceWindowMs.set(Math.max(0L, debounceMs));
     }
 
+    public static <T> PacketInteractionRouter<T> sharedOrLocal(@Nullable Plugin owner, long debounceMs,
+                                                             ClickHandler<T> handler) {
+        var router = new PacketInteractionRouter<>(owner, debounceMs, handler);
+        if (owner != null) {
+            router.hub = AetherServiceHub.forPlugin(owner);
+            PacketSpatialBootstrap.install(owner);
+            router.shared = AetherNettyIngress.sharedOrLocal(owner);
+            router.shared.add(router);
+            router.hub.track(owner, router);
+        }
+        return router;
+    }
+
     public void setOwnerPulseSink(@Nullable BiConsumer<UUID, Integer> sink) {
         this.ownerPulseSink = sink;
+        var ingress = shared;
+        if (ingress != null && !closed) {
+            ingress.setPulseEnabled(this, sink != null);
+        }
+    }
+
+    boolean hasOwnerPulseSink() {
+        return ownerPulseSink != null;
     }
 
     public void setDebounceWindowMs(long debounceMs) {
@@ -62,21 +85,18 @@ public final class PacketInteractionRouter<T> extends PacketListenerAbstract imp
             return false;
         }
         EntityDebounceKey key = new EntityDebounceKey(actorUuid, entityId);
-        Long previous = entityDebounceMap.get(key);
+        Long previous = entityDebounceMap.getIfPresent(key);
         if (previous != null && (nowMs - previous) < window) {
             return true;
         }
         entityDebounceMap.put(key, nowMs);
-        if (entityDebounceMap.size() > 2048) {
-            entityDebounceMap.entrySet().removeIf(e -> (nowMs - e.getValue()) > window * 10L);
-        }
         return false;
     }
 
-    public void dispatchAnimationPulse(PacketReceiveEvent event) {
-        BiConsumer<UUID, Integer> sink = this.ownerPulseSink;
-        if (sink != null && event.getUser() != null && event.getUser().getUUID() != null) {
-            sink.accept(event.getUser().getUUID(), 1);
+    void dispatchAnimationPulse(@Nullable UUID playerId) {
+        BiConsumer<UUID, Integer> sink = ownerPulseSink;
+        if (!closed && sink != null && playerId != null) {
+            sink.accept(playerId, 1);
         }
     }
 
@@ -85,18 +105,28 @@ public final class PacketInteractionRouter<T> extends PacketListenerAbstract imp
         this.debounceWindowMs.set(Math.max(0L, debounceMs));
     }
 
-    public void registerEntity(int entityId, T targetId) {
+    public synchronized void registerEntity(int entityId, T targetId) {
+        if (closed) {
+            return;
+        }
         entityToTarget.put(entityId, targetId);
+        if (shared != null && !shared.register(entityId, this)) {
+            entityToTarget.remove(entityId, targetId);
+            throw new IllegalArgumentException("Duplicate virtual entity ID " + entityId);
+        }
     }
 
     public void registerAll(T targetId, int... entityIds) {
         for (int id : entityIds) {
-            entityToTarget.put(id, targetId);
+            registerEntity(id, targetId);
         }
     }
 
-    public void unregisterEntity(int entityId) {
+    public synchronized void unregisterEntity(int entityId) {
         entityToTarget.remove(entityId);
+        if (shared != null) {
+            shared.unregister(entityId, this);
+        }
     }
 
     public @Nullable T lookup(int entityId) {
@@ -109,34 +139,42 @@ public final class PacketInteractionRouter<T> extends PacketListenerAbstract imp
 
     public void unregisterAll(int... entityIds) {
         for (int id : entityIds) {
-            entityToTarget.remove(id);
+            unregisterEntity(id);
         }
     }
 
     public void clearPlayerDebounce(UUID playerId) {
-        lastClickNanos.keySet().removeIf(k -> k.playerId.equals(playerId));
+        lastClickNanos.asMap().keySet().removeIf(k -> k.playerId.equals(playerId));
     }
 
-    public void clearAll() {
+    public synchronized void clearAll() {
+        if (shared != null) {
+            entityToTarget.keySet().forEach(id -> shared.unregister(id, this));
+        }
         entityToTarget.clear();
-        lastClickNanos.clear();
+        entityDebounceMap.invalidateAll();
+        lastClickNanos.invalidateAll();
     }
 
     @Override
     public void close() {
-        clearAll();
+        synchronized (this) {
+            closed = true;
+            clearAll();
+            if (shared != null) {
+                shared.remove(this);
+            }
+            ownerPulseSink = null;
+        }
+        if (hub != null) {
+            hub.forget(plugin, this);
+        }
     }
 
-    @Override
-    public void onPacketReceive(PacketReceiveEvent event) {
-        if (event.getPacketType() == PacketType.Play.Client.ANIMATION) {
-            dispatchAnimationPulse(event);
+    void dispatchInteraction(PacketReceiveEvent event, WrapperPlayClientInteractEntity wrapper) {
+        if (closed) {
             return;
         }
-        if (event.getPacketType() != PacketType.Play.Client.INTERACT_ENTITY) {
-            return;
-        }
-        WrapperPlayClientInteractEntity wrapper = new WrapperPlayClientInteractEntity(event);
         T targetId = entityToTarget.get(wrapper.getEntityId());
         if (targetId == null) {
             return;
@@ -144,35 +182,25 @@ public final class PacketInteractionRouter<T> extends PacketListenerAbstract imp
 
         event.setCancelled(true);
 
-        Object playerObj = event.getPlayer();
-        if (!(playerObj instanceof Player player)) {
-            return;
-        }
-
-        UUID playerId = player.getUniqueId();
-        long now = System.nanoTime();
-        DebounceKey<T> key = new DebounceKey<>(playerId, targetId);
-        Long prev = lastClickNanos.get(key);
-        if (prev != null && (now - prev) < debounceNanos) {
-            return;
-        }
-        lastClickNanos.put(key, now);
-
-        if ((debounceTicks.incrementAndGet() & 255) == 0 && lastClickNanos.size() > 512) {
-            long staleCutoff = now - Math.max(5_000_000_000L, debounceNanos * 4L);
-            lastClickNanos.entrySet().removeIf(e -> e.getValue() < staleCutoff);
-        }
-
-        WrapperPlayClientInteractEntity.InteractAction action = wrapper.getAction();
+        UUID playerId = event.getUser().getUUID();
+        var ingress = shared;
+        if (playerId == null || ingress == null || plugin == null) return;
+        var action = wrapper.getAction();
         boolean sneaking = wrapper.isSneaking().orElse(false);
+        ingress.execute(playerId, () -> dispatchOnShard(playerId, targetId, sneaking, action));
+    }
 
-        if (Bukkit.getServer() != null && plugin.isEnabled()) {
-            player.getScheduler().run(plugin, ignored -> {
-                if (player.isOnline()) {
-                    clickHandler.onInteract(player, targetId, sneaking, action);
-                }
-            }, null);
-        }
+    private void dispatchOnShard(UUID playerId, T targetId, boolean sneaking,
+                                 WrapperPlayClientInteractEntity.InteractAction action) {
+        if (closed || !plugin.isEnabled()) return;
+        long now = System.nanoTime();
+        var key = new DebounceKey<>(playerId, targetId);
+        Long prev = lastClickNanos.getIfPresent(key);
+        if (prev != null && now - prev < debounceNanos) return;
+        lastClickNanos.put(key, now);
+        shared.runOnPlayer(plugin, playerId, player -> {
+            if (!closed && player.isOnline()) clickHandler.onInteract(player, targetId, sneaking, action);
+        });
     }
 
     private record DebounceKey<T>(UUID playerId, T targetId) {

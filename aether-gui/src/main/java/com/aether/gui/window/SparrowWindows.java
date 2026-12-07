@@ -25,8 +25,7 @@ import net.momirealms.sparrow.ui.window.WindowSession;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.inventory.meta.SkullMeta;
+import com.aether.item.ItemComponents;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
@@ -162,18 +161,7 @@ public final class SparrowWindows {
                 return raw;
             }
             ItemStack copy = raw.clone();
-            ItemMeta meta = copy.getItemMeta();
-            if (meta == null) {
-                return raw;
-            }
-            List<Component> existing = meta.lore();
-            List<Component> merged = new ArrayList<>((existing != null ? existing.size() : 0) + extra.size());
-            if (existing != null) {
-                merged.addAll(existing);
-            }
-            merged.addAll(extra);
-            meta.lore(merged);
-            copy.setItemMeta(meta);
+            ItemComponents.appendLore(copy, extra);
             return copy;
         });
     }
@@ -208,14 +196,7 @@ public final class SparrowWindows {
 
     private static ItemStack applySkin(ItemStack base, UUID ownerId, String ownerName, SkinService.ResolvedSkin skin) {
         ItemStack copy = base.clone();
-        ItemMeta meta = copy.getItemMeta();
-        if (meta instanceof SkullMeta skull) {
-            try {
-                skull.setPlayerProfile(skin.toBukkitProfile(ownerId, ownerName != null ? ownerName : "Player"));
-                copy.setItemMeta(skull);
-            } catch (Throwable ignored) {
-            }
-        }
+        ItemComponents.setProfile(copy, skin.toBukkitProfile(ownerId, ownerName != null ? ownerName : "Player"));
         return copy;
     }
 

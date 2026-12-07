@@ -1,13 +1,17 @@
 package com.aether.item;
 
+import com.aether.config.codec.CodecRegistry;
 import com.aether.config.codec.ConfigCodec;
+import com.aether.config.node.ConfigDocument;
 import com.aether.config.node.ConfigNode;
 import com.aether.config.view.ConfigSection;
 import org.jetbrains.annotations.Nullable;
 
+import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 import java.util.Locale;
 import java.util.Map;
 
@@ -29,7 +33,7 @@ public final class ItemCodecs {
                         String head = blankToNull(raw.trim().substring("head:".length()));
                         return new GuiItemSpec(
                                 "PLAYER_HEAD", 1, null, List.of(), false, false,
-                                null, null, head, null, List.of(), null,
+                                null, head, null, List.of(), null,
                                 Map.of(), null, null, null, null, null, false, null, null, null,
                                 List.of(), List.of(), List.of(), List.of(), List.of()
                         );
@@ -41,38 +45,58 @@ public final class ItemCodecs {
             (spec, ctx) -> encodeGuiItemSpec(spec)
     );
 
+    public static final ConfigCodec<LocalItemPriceTable> ITEM_PRICE_TABLE = ConfigCodec.of(value -> {
+        ConfigSection section = value.asSection();
+        Map<String, BigDecimal> prices = new LinkedHashMap<>();
+        for (String key : section.keys()) {
+            var price = section.valueExact(key);
+            try {
+                prices.put(key, new BigDecimal(price.asString("")));
+            } catch (NumberFormatException ex) {
+                price.diagnostics().warn(com.aether.config.diagnostic.DiagnosticCategory.TYPE,
+                        price.node().span(), section.fullPath(key), "Expected a decimal item price");
+            }
+        }
+        return LocalItemPriceTable.compile(prices, section.diagnostics(), section.source());
+    }, (table, context) -> ConfigDocument.toNode(table.rawPrices()));
+
+    public static final ConfigCodec<CompiledItemMatcher> COMPILED_ITEM_MATCHER = ConfigCodec.of(
+            value -> CompiledItemMatcher.compile(value.node() instanceof ConfigNode.ScalarNode
+                    ? List.of(value.asString("")) : value.asStringList()),
+            (matcher, context) -> ConfigDocument.toNode(matcher.specs()));
+
+    public static CodecRegistry registerDefaults(CodecRegistry registry) {
+        return registry.register(GuiItemSpec.class, GUI_ITEM_SPEC)
+                .register(LocalItemPriceTable.class, ITEM_PRICE_TABLE)
+                .register(CompiledItemMatcher.class, COMPILED_ITEM_MATCHER);
+    }
+
     public static GuiItemSpec parseGuiItemSpec(ConfigSection sec) {
-        String material = blankToNull(sec.getString("material", null));
+        return parseGuiItemSpec(sec, blankToNull(sec.getString("material", null)), null, List.of());
+    }
+
+    public static GuiItemSpec parseGuiItemSpec(ConfigSection sec, @Nullable String material,
+                                               @Nullable String defaultName, List<String> defaultLore) {
         int amount = sec.getInt("amount", 1);
-        String name = sec.has("name") ? sec.getString("name", null) : null;
-        List<String> lore = sec.has("lore") ? sec.getStringList("lore") : List.of();
+        String name = sec.getString("name", defaultName);
+        List<String> lore = sec.has("lore") ? sec.getStringList("lore") : defaultLore;
         boolean glow = sec.getBoolean("glow", false);
         boolean hideTooltip = sec.getBoolean("hide-tooltip", false);
         String itemModel = blankToNull(sec.getString("item-model", null));
-        Integer cmd = null;
         List<Float> cmdFloats = List.of();
         List<Boolean> cmdFlags = List.of();
         List<String> cmdStrings = List.of();
         List<String> cmdColors = List.of();
         if (sec.has("custom-model-data")) {
-            ConfigNode cmdNode = sec.node().child("custom-model-data");
-            if (cmdNode instanceof ConfigNode.MapNode) {
-                ConfigSection cmdSec = sec.section("custom-model-data");
-                if (cmdSec.has("floats")) {
-                    cmdFloats = parseFloatList(cmdSec.node().child("floats"));
-                }
-                if (cmdSec.has("flags")) {
-                    cmdFlags = parseBoolList(cmdSec.node().child("flags"));
-                }
-                if (cmdSec.has("strings")) {
-                    cmdStrings = cmdSec.getStringList("strings");
-                }
-                if (cmdSec.has("colors")) {
-                    cmdColors = cmdSec.getStringList("colors");
-                }
-            } else {
-                cmd = sec.getInt("custom-model-data", 0);
+            if (!(sec.node().child("custom-model-data") instanceof ConfigNode.MapNode)) {
+                throw new IllegalArgumentException("custom-model-data requires a map with floats, flags, strings or colors");
             }
+            ConfigSection cmdSec = sec.section("custom-model-data");
+            cmdSec.warnUnknownKeys(Set.of("floats", "flags", "strings", "colors"));
+            cmdFloats = parseFloatList(cmdSec.node().child("floats"));
+            cmdFlags = parseBoolList(cmdSec.node().child("flags"));
+            cmdStrings = cmdSec.getStringList("strings");
+            cmdColors = cmdSec.getStringList("colors");
         }
 
         String head = blankToNull(sec.getString("head", null));
@@ -130,7 +154,7 @@ public final class ItemCodecs {
 
         return new GuiItemSpec(
                 material, amount, name, lore, glow, hideTooltip,
-                itemModel, cmd, head, color, flags, clickSound,
+                itemModel, head, color, flags, clickSound,
                 enchantments, trimMaterial, trimPattern,
                 glintOverride, tooltipStyle, rarity, unbreakable, maxStackSize, damage, potionType,
                 cmdFloats, cmdFlags, cmdStrings, cmdColors, bannerPatterns
@@ -171,8 +195,6 @@ public final class ItemCodecs {
                         spec.customModelColors().stream().<ConfigNode>map(ConfigNode.ScalarNode::of).toList())));
             }
             entries.add(ConfigNode.MapEntry.of("custom-model-data", ConfigNode.MapNode.ofEntries(cmdEntries)));
-        } else if (spec.customModelData() != null && spec.customModelData() > 0) {
-            entries.add(ConfigNode.MapEntry.of("custom-model-data", ConfigNode.ScalarNode.of(spec.customModelData())));
         }
         if (spec.glintOverride() != null) {
             entries.add(ConfigNode.MapEntry.of("glint-override", ConfigNode.ScalarNode.of(spec.glintOverride())));

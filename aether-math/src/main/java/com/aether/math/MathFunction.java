@@ -1,7 +1,10 @@
 package com.aether.math;
 
-import org.objectweb.asm.MethodVisitor;
-import org.objectweb.asm.Opcodes;
+import java.lang.classfile.CodeBuilder;
+import java.lang.constant.ClassDesc;
+import java.lang.constant.MethodTypeDesc;
+
+import static java.lang.constant.ConstantDescs.*;
 
 import java.util.HashMap;
 import java.util.Locale;
@@ -20,9 +23,9 @@ public enum MathFunction {
     ABS(1, a -> Math.abs(a[0]), "abs"),
     ROUND(1, a -> (double) Math.round(a[0]), null) {
         @Override
-        public void emit(MethodVisitor mv, int argCount) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", "round", "(D)J", false);
-            mv.visitInsn(Opcodes.L2D);
+        public void emit(CodeBuilder mv, int argCount) {
+            mv.invokestatic(CD_Math, "round", MethodTypeDesc.of(CD_long, CD_double));
+            mv.l2d();
         }
     },
     CEIL(1, a -> Math.ceil(a[0]), "ceil"),
@@ -45,41 +48,41 @@ public enum MathFunction {
     MAX(2, a -> Math.max(a[0], a[1]), "max"),
     STEP(2, a -> step(a[0], a[1]), null) {
         @Override
-        public void emit(MethodVisitor mv, int argCount) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "step", "(DD)D", false);
+        public void emit(CodeBuilder mv, int argCount) {
+            mv.invokestatic(CD_FUNCTION, "step", MethodTypeDesc.of(CD_double, CD_double, CD_double));
         }
     },
 
     SIGN(1, a -> Math.signum(a[0]), "signum"),
     SATURATE(1, a -> saturate(a[0]), null) {
         @Override
-        public void emit(MethodVisitor mv, int argCount) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "saturate", "(D)D", false);
+        public void emit(CodeBuilder mv, int argCount) {
+            mv.invokestatic(CD_FUNCTION, "saturate", MethodTypeDesc.of(CD_double, CD_double));
         }
     },
     CLAMP(3, a -> clamp(a[0], a[1], a[2]), null) {
         @Override
-        public void emit(MethodVisitor mv, int argCount) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "clamp", "(DDD)D", false);
+        public void emit(CodeBuilder mv, int argCount) {
+            mv.invokestatic(CD_FUNCTION, "clamp", MethodTypeDesc.of(CD_double, CD_double, CD_double, CD_double));
         }
     },
     LERP(3, a -> lerp(a[0], a[1], a[2]), null) {
         @Override
-        public void emit(MethodVisitor mv, int argCount) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "lerp", "(DDD)D", false);
+        public void emit(CodeBuilder mv, int argCount) {
+            mv.invokestatic(CD_FUNCTION, "lerp", MethodTypeDesc.of(CD_double, CD_double, CD_double, CD_double));
         }
     },
     SMOOTHSTEP(3, a -> a.length == 1 ? smoothstep(a[0]) : smoothstep(a[0], a[1], a[2]), null) {
         @Override
-        public void emit(MethodVisitor mv, int argCount) {
-            String desc = argCount == 1 ? "(D)D" : "(DDD)D";
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "smoothstep", desc, false);
+        public void emit(CodeBuilder mv, int argCount) {
+            MethodTypeDesc desc = argCount == 1 ? MethodTypeDesc.of(CD_double, CD_double) : MethodTypeDesc.of(CD_double, CD_double, CD_double, CD_double);
+            mv.invokestatic(CD_FUNCTION, "smoothstep", desc);
         }
     },
     MAP(5, a -> map(a[0], a[1], a[2], a[3], a[4]), null) {
         @Override
-        public void emit(MethodVisitor mv, int argCount) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "map", "(DDDDD)D", false);
+        public void emit(CodeBuilder mv, int argCount) {
+            mv.invokestatic(CD_FUNCTION, "map", MethodTypeDesc.of(CD_double, CD_double, CD_double, CD_double, CD_double, CD_double));
         }
     },
 
@@ -95,17 +98,16 @@ public enum MathFunction {
         }
 
         @Override
-        public void emit(MethodVisitor mv, int argCount) {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC,
-                    "java/util/concurrent/ThreadLocalRandom", "current",
-                    "()Ljava/util/concurrent/ThreadLocalRandom;", false);
-            mv.visitMethodInsn(Opcodes.INVOKEVIRTUAL,
-                    "java/util/concurrent/ThreadLocalRandom", "nextDouble", "()D", false);
-            mv.visitInsn(Opcodes.DMUL);
+        public void emit(CodeBuilder mv, int argCount) {
+            mv.invokestatic(CD_RANDOM, "current", MethodTypeDesc.of(CD_RANDOM));
+            mv.invokevirtual(CD_RANDOM, "nextDouble", MethodTypeDesc.of(CD_double));
+            mv.dmul();
         }
     };
 
-    static final String INTERNAL_NAME = MathFunction.class.getName().replace('.', '/');
+    static final ClassDesc CD_Math = ClassDesc.of(Math.class.getName());
+    static final ClassDesc CD_FUNCTION = ClassDesc.of(MathFunction.class.getName());
+    private static final ClassDesc CD_RANDOM = ClassDesc.of(ThreadLocalRandom.class.getName());
     private static final Map<String, MathFunction> BY_NAME;
     private static final ConcurrentHashMap<String, RegisteredFunction> CUSTOM_REGISTRY = new ConcurrentHashMap<>();
 
@@ -256,17 +258,17 @@ public enum MathFunction {
         return func.evaluator().apply(new double[]{a0, a1, a2});
     }
 
-    static void emitCustom(MethodVisitor mv, int argCount) {
+    static void emitCustom(CodeBuilder mv, int argCount) {
         if (argCount <= 3) {
-            String desc = switch (argCount) {
-                case 1 -> "(Ljava/lang/String;D)D";
-                case 2 -> "(Ljava/lang/String;DD)D";
-                case 3 -> "(Ljava/lang/String;DDD)D";
+            MethodTypeDesc desc = switch (argCount) {
+                case 1 -> MethodTypeDesc.of(CD_double, CD_String, CD_double);
+                case 2 -> MethodTypeDesc.of(CD_double, CD_String, CD_double, CD_double);
+                case 3 -> MethodTypeDesc.of(CD_double, CD_String, CD_double, CD_double, CD_double);
                 default -> throw new AssertionError();
             };
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "invoke" + argCount, desc, false);
+            mv.invokestatic(CD_FUNCTION, "invoke" + argCount, desc);
         } else {
-            mv.visitMethodInsn(Opcodes.INVOKESTATIC, INTERNAL_NAME, "invoke", "(Ljava/lang/String;[D)D", false);
+            mv.invokestatic(CD_FUNCTION, "invoke", MethodTypeDesc.of(CD_double, CD_String, CD_double.arrayType()));
         }
     }
 
@@ -282,9 +284,9 @@ public enum MathFunction {
         return evaluator.apply(args);
     }
 
-    public void emit(MethodVisitor mv, int argCount) {
-        String desc = argCount == 1 ? "(D)D" : "(DD)D";
-        mv.visitMethodInsn(Opcodes.INVOKESTATIC, "java/lang/Math", jvmMethodName, desc, false);
+    public void emit(CodeBuilder mv, int argCount) {
+        MethodTypeDesc desc = argCount == 1 ? MethodTypeDesc.of(CD_double, CD_double) : MethodTypeDesc.of(CD_double, CD_double, CD_double);
+        mv.invokestatic(CD_Math, jvmMethodName, desc);
     }
 
     public record RegisteredFunction(

@@ -1,8 +1,9 @@
 package com.aether.item;
 
+import com.aether.text.AetherText;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
-import com.destroystokyo.paper.profile.PlayerProfile;
-import com.destroystokyo.paper.profile.ProfileProperty;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
@@ -12,30 +13,20 @@ import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.ItemFlag;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.inventory.meta.ArmorMeta;
-import org.bukkit.inventory.meta.ItemMeta;
-import org.bukkit.inventory.meta.LeatherArmorMeta;
-import org.bukkit.inventory.meta.MapMeta;
-import org.bukkit.inventory.meta.PotionMeta;
-import org.bukkit.inventory.meta.SkullMeta;
-import org.bukkit.inventory.meta.components.CustomModelDataComponent;
 import org.jetbrains.annotations.Nullable;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.UnaryOperator;
 
 /**
  * Startup-compiled item blueprint eliminating runtime {@link Material#matchMaterial},
- * {@link NamespacedKey#fromString}, hex color parsing, {@link ItemFlag#valueOf}, and static
+ * {@link NamespacedKey#fromString}, hex color parsing, item flag parsing, and static
  * MiniMessage deserialization during rendering.
  *
  * <p>Supports dynamic {@code material} templates (e.g. {@code "{status_material}"}), dynamic skull
@@ -54,9 +45,8 @@ public final class CompiledItemTemplate {
     private final boolean glow;
     private final boolean hideTooltip;
     private final @Nullable NamespacedKey itemModel;
-    private final @Nullable Integer customModelData;
     private final @Nullable Color color;
-    private final ItemFlag[] itemFlags;
+    private final List<String> itemFlags;
     private final Map<String, Integer> enchantments;
     private final @Nullable String trimMaterial;
     private final @Nullable String trimPattern;
@@ -72,10 +62,10 @@ public final class CompiledItemTemplate {
     private final List<CompiledLoreLine> loreLines;
     private final boolean fullyStatic;
 
-    private volatile @Nullable ItemStack bakedPrototype;
-    private final ConcurrentHashMap<Locale, LocalizedTemplate> localizedCache = new ConcurrentHashMap<>(4);
-
+    private volatile @Nullable Prototype bakedPrototype;
     private static final int MAX_LOCALIZED_CACHE = 32;
+    private final Cache<Locale, LocalizedTemplate> localizedCache =
+            Caffeine.newBuilder().maximumSize(MAX_LOCALIZED_CACHE).build();
 
     private CompiledItemTemplate(
             GuiItemSpec sourceSpec,
@@ -88,9 +78,8 @@ public final class CompiledItemTemplate {
             boolean glow,
             boolean hideTooltip,
             @Nullable NamespacedKey itemModel,
-            @Nullable Integer customModelData,
             @Nullable Color color,
-            ItemFlag[] itemFlags,
+            List<String> itemFlags,
             Map<String, Integer> enchantments,
             @Nullable String trimMaterial,
             @Nullable String trimPattern,
@@ -116,7 +105,6 @@ public final class CompiledItemTemplate {
         this.glow = glow;
         this.hideTooltip = hideTooltip;
         this.itemModel = itemModel;
-        this.customModelData = customModelData;
         this.color = color;
         this.itemFlags = itemFlags;
         this.enchantments = enchantments;
@@ -155,15 +143,7 @@ public final class CompiledItemTemplate {
                 ? GuiItems.parseHexColor(spec.color())
                 : null;
 
-        List<ItemFlag> flagList = new ArrayList<>(spec.itemFlags().size());
-        for (String flagName : spec.itemFlags()) {
-            if (flagName == null || flagName.isBlank()) continue;
-            try {
-                flagList.add(ItemFlag.valueOf(flagName.trim().toUpperCase(Locale.ROOT)));
-            } catch (IllegalArgumentException ignored) {
-            }
-        }
-        ItemFlag[] flags = flagList.toArray(ItemFlag[]::new);
+        List<String> flagList = GuiItems.normalizedFlags(spec.itemFlags());
 
         String head = (spec.head() != null && !spec.head().isBlank()) ? spec.head().trim() : null;
         boolean isDynHead = head != null && GuiItems.isDynamicHead(head);
@@ -212,8 +192,8 @@ public final class CompiledItemTemplate {
 
         return new CompiledItemTemplate(
                 spec, mat, staticCustomMat, explicitMat, dynMat ? rawMat.trim() : null, fallbackMaterial, amt,
-                spec.glow(), spec.hideTooltip(), modelKey, spec.customModelData(),
-                parsedColor, flags, spec.enchantments(), spec.trimMaterial(), spec.trimPattern(),
+                spec.glow(), spec.hideTooltip(), modelKey,
+                parsedColor, flagList, spec.enchantments(), spec.trimMaterial(), spec.trimPattern(),
                 head, isDynHead, sound, staticName, dynName, spec.name(),
                 frozenStaticLore, List.copyOf(compiledLines)
         );
@@ -252,7 +232,7 @@ public final class CompiledItemTemplate {
     }
 
     public void clearLocalizedCache() {
-        localizedCache.clear();
+        localizedCache.invalidateAll();
     }
 
     public ItemStack renderLocalized(
@@ -288,17 +268,11 @@ public final class CompiledItemTemplate {
                 && (multiLineLore == null || multiLineLore.isEmpty())) {
             return getOrBakePrototype();
         }
-        LocalizedTemplate localized = localizedCache.get(locale);
-        if (localized == null) {
-            if (localizedCache.size() >= MAX_LOCALIZED_CACHE) {
-                localizedCache.clear();
-            }
-            localized = localizedCache.computeIfAbsent(locale, ignored -> compileLocalized(langExpander));
-        }
+        LocalizedTemplate localized = localizedCache.get(locale, loc -> compileLocalized(loc, langExpander));
         return renderWithLocalized(localized, prototype, appendLore, skullOwner, viewer, multiLineLore, langExpander, resolvers);
     }
 
-    private LocalizedTemplate compileLocalized(UnaryOperator<String> langExpander) {
+    LocalizedTemplate compileLocalized(@Nullable Locale locale, UnaryOperator<String> langExpander) {
         String locMat = dynamicMaterialTemplate != null ? langExpander.apply(dynamicMaterialTemplate) : null;
         CompiledPlaceholderTemplate locMatCompiled = locMat != null ? CompiledPlaceholderTemplate.compile(locMat) : null;
 
@@ -308,8 +282,8 @@ public final class CompiledItemTemplate {
         if (dynamicNameTemplate != null) {
             String expanded = langExpander.apply(dynamicNameTemplate);
             String normalized = GuiItems.normalizePlaceholders(expanded);
-            if (!GuiItems.containsDynamicToken(normalized)) {
-                locStaticName = GuiItems.mm(normalized);
+            if (!GuiItems.containsDynamicToken(expanded) && !GuiItems.containsDynamicToken(normalized)) {
+                locStaticName = AetherText.renderNoItalic(locale, normalized);
             } else {
                 locDynName = normalized;
                 locNameCompiled = CompiledPlaceholderTemplate.compile(normalized);
@@ -334,8 +308,8 @@ public final class CompiledItemTemplate {
                     String[] parts = expanded.split("\n", -1);
                     for (String part : parts) {
                         String norm = GuiItems.normalizePlaceholders(part);
-                        if (!GuiItems.containsDynamicToken(norm)) {
-                            locLines.add(new CompiledLoreLine(GuiItems.mm(norm), null, null, null));
+                        if (!GuiItems.containsDynamicToken(part) && !GuiItems.containsDynamicToken(norm)) {
+                            locLines.add(new CompiledLoreLine(AetherText.renderNoItalic(locale, norm), null, null, null));
                         } else {
                             allStatic = false;
                             locLines.add(new CompiledLoreLine(null, norm, CompiledPlaceholderTemplate.compile(norm), null));
@@ -343,8 +317,8 @@ public final class CompiledItemTemplate {
                     }
                 } else {
                     String norm = GuiItems.normalizePlaceholders(expanded);
-                    if (!GuiItems.containsDynamicToken(norm)) {
-                        locLines.add(new CompiledLoreLine(GuiItems.mm(norm), null, null, null));
+                    if (!GuiItems.containsDynamicToken(expanded) && !GuiItems.containsDynamicToken(norm)) {
+                        locLines.add(new CompiledLoreLine(AetherText.renderNoItalic(locale, norm), null, null, null));
                     } else {
                         allStatic = false;
                         locLines.add(new CompiledLoreLine(null, norm, CompiledPlaceholderTemplate.compile(norm), null));
@@ -378,12 +352,18 @@ public final class CompiledItemTemplate {
         boolean hasMultiLine = multiLineLore != null && !multiLineLore.isEmpty();
         boolean usePrototype = prototype != null && !prototype.getType().isAir() && !hasExplicitMaterial;
         if (!usePrototype && loc.fullyStatic && !hasMultiLine) {
-            ItemStack baked = loc.bakedPrototype;
-            if (baked == null) {
-                baked = bakeLocalizedPrototype(loc);
-                loc.bakedPrototype = baked;
+            long epoch = prototypeEpoch();
+            Prototype cached = loc.bakedPrototype;
+            if (cached == null || cached.epoch() != epoch) {
+                synchronized (loc) {
+                    cached = loc.bakedPrototype;
+                    if (cached == null || cached.epoch() != epoch) {
+                        cached = new Prototype(epoch, bakeLocalizedPrototype(loc));
+                        loc.bakedPrototype = cached;
+                    }
+                }
             }
-            return baked;
+            return cached.item();
         }
         ItemStack copy;
         if (usePrototype) {
@@ -404,22 +384,21 @@ public final class CompiledItemTemplate {
         } else {
             copy = getOrBakePrototype().clone();
         }
-        ItemMeta meta = copy.getItemMeta();
-        if (meta == null) {
+        if (copy.getType().isAir()) {
             return copy;
         }
         if (loc.dynamicName != null && loc.compiledName != null) {
-            meta.displayName(GuiItems.mmWithCompiled(loc.compiledName, skullOwner, viewer, resolvers));
+            ItemComponents.setCustomName(copy, GuiItems.mmWithCompiled(loc.compiledName, skullOwner, viewer, resolvers));
         } else if (loc.staticName != null) {
-            meta.displayName(loc.staticName);
+            ItemComponents.setCustomName(copy, loc.staticName);
         }
         if (!loc.loreLines.isEmpty()) {
             if (!usePrototype && loc.staticLore != null && !hasMultiLine) {
-                meta.lore(loc.staticLore);
+                ItemComponents.setLore(copy, loc.staticLore);
             } else {
                 List<Component> renderedLore = new ArrayList<>(loc.loreLines.size() + 4);
-                if (usePrototype && appendLore && meta.hasLore() && meta.lore() != null) {
-                    renderedLore.addAll(meta.lore());
+                if (usePrototype && appendLore) {
+                    renderedLore.addAll(ItemComponents.lore(copy));
                 }
                 for (int i = 0, n = loc.loreLines.size(); i < n; i++) {
                     CompiledLoreLine line = loc.loreLines.get(i);
@@ -441,49 +420,41 @@ public final class CompiledItemTemplate {
                         renderedLore.add(GuiItems.mmWithCompiled(line.compiledPlaceholders, skullOwner, viewer, resolvers));
                     }
                 }
-                meta.lore(renderedLore);
+                ItemComponents.setLore(copy, renderedLore);
             }
         }
         if (usePrototype) {
             if (sourceSpec.glintOverride() != null) {
-                meta.setEnchantmentGlintOverride(sourceSpec.glintOverride());
+                ItemComponents.setGlintOverride(copy, sourceSpec.glintOverride());
             } else if (glow) {
-                meta.setEnchantmentGlintOverride(true);
+                ItemComponents.setGlintOverride(copy, true);
             }
-            if (hideTooltip) {
-                meta.setHideTooltip(true);
-            }
-            GuiItems.applyModernComponents(meta, sourceSpec);
-            if (itemFlags.length > 0) {
-                meta.addItemFlags(itemFlags);
-            }
+            GuiItems.applyModernComponents(copy, sourceSpec);
             if (!enchantments.isEmpty()) {
-                GuiItems.applyEnchantments(meta, enchantments);
+                GuiItems.applyEnchantments(copy, enchantments);
             }
+            ItemComponents.applyTooltip(copy, hideTooltip, itemFlags);
         }
-        if (dynamicHead && meta instanceof SkullMeta skull) {
-            GuiItems.applySkull(skull, rawHead, skullOwner, resolvers);
+        if (dynamicHead) {
+            GuiItems.applySkull(copy, rawHead, skullOwner, resolvers);
         }
-        copy.setItemMeta(meta);
         return copy;
     }
 
     private ItemStack bakeLocalizedPrototype(LocalizedTemplate loc) {
         ItemStack stack = getOrBakePrototype().clone();
-        ItemMeta meta = stack.getItemMeta();
-        if (meta != null) {
+        if (!stack.getType().isAir()) {
             if (loc.staticName != null) {
-                meta.displayName(loc.staticName);
+                ItemComponents.setCustomName(stack, loc.staticName);
             }
             if (loc.staticLore != null && !loc.staticLore.isEmpty()) {
-                meta.lore(loc.staticLore);
+                ItemComponents.setLore(stack, loc.staticLore);
             }
-            stack.setItemMeta(meta);
         }
         return stack;
     }
 
-    private static final class LocalizedTemplate {
+    static final class LocalizedTemplate {
         final @Nullable String dynamicMaterial;
         final @Nullable CompiledPlaceholderTemplate compiledMaterial;
         final @Nullable Component staticName;
@@ -492,7 +463,7 @@ public final class CompiledItemTemplate {
         final @Nullable List<Component> staticLore;
         final List<CompiledLoreLine> loreLines;
         final boolean fullyStatic;
-        volatile @Nullable ItemStack bakedPrototype;
+        volatile @Nullable Prototype bakedPrototype;
 
         LocalizedTemplate(
                 @Nullable String dynamicMaterial,
@@ -601,24 +572,23 @@ public final class CompiledItemTemplate {
                 copy = proto.clone();
             }
         }
-        ItemMeta meta = copy.getItemMeta();
-        if (meta == null) {
+        if (copy.getType().isAir()) {
             return copy;
         }
         if (dynamicNameTemplate != null) {
             String expanded = textPreprocessor != null ? textPreprocessor.apply(dynamicNameTemplate) : dynamicNameTemplate;
             if (expanded.equals(dynamicNameTemplate) && compiledNamePlaceholders != null) {
-                meta.displayName(GuiItems.mmWithCompiled(compiledNamePlaceholders, skullOwner, viewer, resolvers));
+                ItemComponents.setCustomName(copy, GuiItems.mmWithCompiled(compiledNamePlaceholders, skullOwner, viewer, resolvers));
             } else {
-                meta.displayName(GuiItems.mmWithPlaceholders(skullOwner, viewer, expanded, resolvers));
+                ItemComponents.setCustomName(copy, GuiItems.mmWithPlaceholders(skullOwner, viewer, expanded, resolvers));
             }
         } else if (usePrototype && staticName != null) {
-            meta.displayName(staticName);
+            ItemComponents.setCustomName(copy, staticName);
         }
         if (!loreLines.isEmpty() && (usePrototype || staticLore == null || hasMultiLine)) {
             List<Component> renderedLore = new ArrayList<>(loreLines.size() + 4);
-            if (usePrototype && appendLore && meta.hasLore() && meta.lore() != null) {
-                renderedLore.addAll(meta.lore());
+            if (usePrototype && appendLore) {
+                renderedLore.addAll(ItemComponents.lore(copy));
             }
             for (int i = 0, n = loreLines.size(); i < n; i++) {
                 CompiledLoreLine line = loreLines.get(i);
@@ -646,29 +616,23 @@ public final class CompiledItemTemplate {
                     appendExpandedLines(renderedLore, pre, compiled, skullOwner, viewer, resolvers);
                 }
             }
-            meta.lore(renderedLore);
+            ItemComponents.setLore(copy, renderedLore);
         }
         if (usePrototype) {
             if (sourceSpec.glintOverride() != null) {
-                meta.setEnchantmentGlintOverride(sourceSpec.glintOverride());
+                ItemComponents.setGlintOverride(copy, sourceSpec.glintOverride());
             } else if (glow) {
-                meta.setEnchantmentGlintOverride(true);
+                ItemComponents.setGlintOverride(copy, true);
             }
-            if (hideTooltip) {
-                meta.setHideTooltip(true);
-            }
-            GuiItems.applyModernComponents(meta, sourceSpec);
-            if (itemFlags.length > 0) {
-                meta.addItemFlags(itemFlags);
-            }
+            GuiItems.applyModernComponents(copy, sourceSpec);
             if (!enchantments.isEmpty()) {
-                GuiItems.applyEnchantments(meta, enchantments);
+                GuiItems.applyEnchantments(copy, enchantments);
             }
+            ItemComponents.applyTooltip(copy, hideTooltip, itemFlags);
         }
-        if (dynamicHead && meta instanceof SkullMeta skull) {
-            GuiItems.applySkull(skull, rawHead, skullOwner, resolvers);
+        if (dynamicHead) {
+            GuiItems.applySkull(copy, rawHead, skullOwner, resolvers);
         }
-        copy.setItemMeta(meta);
         return copy;
     }
 
@@ -694,92 +658,64 @@ public final class CompiledItemTemplate {
         }
     }
 
+    private record Prototype(long epoch, ItemStack item) {}
+
+    private long prototypeEpoch() {
+        return staticCustomMaterial == null ? 0L : CustomItemRegistry.epoch();
+    }
+
     private ItemStack getOrBakePrototype() {
-        ItemStack cached = this.bakedPrototype;
-        if (cached != null) {
-            return cached;
+        long epoch = prototypeEpoch();
+        Prototype cached = bakedPrototype;
+        if (cached != null && cached.epoch() == epoch) {
+            return cached.item();
         }
         synchronized (this) {
-            if (this.bakedPrototype != null) {
-                return this.bakedPrototype;
+            cached = bakedPrototype;
+            if (cached == null || cached.epoch() != epoch) {
+                ItemStack custom = staticCustomMaterial != null ? CustomItemRegistry.build(staticCustomMaterial) : null;
+                ItemStack stack = custom != null ? bakeOntoStack(custom.clone()) : bakeForMaterial(material);
+                cached = new Prototype(epoch, stack);
+                bakedPrototype = cached;
             }
-            ItemStack custom = staticCustomMaterial != null ? CustomItemRegistry.build(staticCustomMaterial) : null;
-            ItemStack stack = custom != null ? bakeOntoStack(custom.clone()) : bakeForMaterial(material);
-            this.bakedPrototype = stack;
-            return stack;
+            return cached.item();
         }
     }
 
     private ItemStack bakeForMaterial(Material mat) {
-        return bakeOntoStack(new ItemStack(mat, amount));
+        return bakeOntoStack(ItemComponents.createStack(mat, amount));
     }
 
     private ItemStack bakeOntoStack(ItemStack stack) {
         stack.setAmount(amount);
-        ItemMeta meta = stack.getItemMeta();
-        if (meta != null) {
-            if (staticName != null) {
-                meta.displayName(staticName);
-            }
-            if (staticLore != null && !staticLore.isEmpty()) {
-                meta.lore(staticLore);
-            }
-            if (sourceSpec.glintOverride() != null) {
-                meta.setEnchantmentGlintOverride(sourceSpec.glintOverride());
-            } else if (glow) {
-                meta.setEnchantmentGlintOverride(true);
-            }
-            if (hideTooltip) {
-                meta.setHideTooltip(true);
-            }
-            if (itemModel != null) {
-                meta.setItemModel(itemModel);
-            }
-            GuiItems.applyModernComponents(meta, sourceSpec);
-            if (color != null) {
-                if (meta instanceof LeatherArmorMeta leather) {
-                    leather.setColor(color);
-                } else if (meta instanceof PotionMeta potion) {
-                    potion.setColor(color);
-                } else if (meta instanceof MapMeta mapMeta) {
-                    mapMeta.setColor(color);
-                }
-            }
-            if (!dynamicHead && rawHead != null && meta instanceof SkullMeta skull) {
-                applyStaticSkull(skull, rawHead);
-            }
-            if (!enchantments.isEmpty()) {
-                GuiItems.applyEnchantments(meta, enchantments);
-            }
-            if (trimMaterial != null && trimPattern != null && meta instanceof ArmorMeta armorMeta) {
-                GuiItems.applyArmorTrim(armorMeta, trimMaterial, trimPattern);
-            }
-            if (itemFlags.length > 0) {
-                meta.addItemFlags(itemFlags);
-            }
-            stack.setItemMeta(meta);
+        if (stack.getType().isAir()) {
+            return stack;
         }
+        if (staticName != null) {
+            ItemComponents.setCustomName(stack, staticName);
+        }
+        if (staticLore != null && !staticLore.isEmpty()) {
+            ItemComponents.setLore(stack, staticLore);
+        }
+        if (sourceSpec.glintOverride() != null) {
+            ItemComponents.setGlintOverride(stack, sourceSpec.glintOverride());
+        } else if (glow) {
+            ItemComponents.setGlintOverride(stack, true);
+        }
+        if (itemModel != null) {
+            ItemComponents.setItemModel(stack, itemModel);
+        }
+        GuiItems.applyModernComponents(stack, sourceSpec);
+        if (color != null) {
+            GuiItems.applyColor(stack, color);
+        }
+        if (!dynamicHead && rawHead != null) {
+            GuiItems.applySkull(stack, rawHead, null);
+        }
+        GuiItems.applyEnchantments(stack, enchantments);
+        GuiItems.applyArmorTrim(stack, trimMaterial, trimPattern);
+        ItemComponents.applyTooltip(stack, hideTooltip, itemFlags);
         return stack;
-    }
-
-    private static void applyStaticSkull(SkullMeta skull, String spec) {
-        if (spec.startsWith("base64:") || spec.startsWith("head:")) {
-            String b64 = spec.substring(spec.indexOf(':') + 1).trim();
-            if (!b64.isEmpty()) {
-                PlayerProfile profile = Bukkit.createProfile(UUID.nameUUIDFromBytes(b64.getBytes(StandardCharsets.UTF_8)));
-                profile.setProperty(new ProfileProperty("textures", b64));
-                skull.setPlayerProfile(profile);
-            }
-        } else if (spec.startsWith("player:")) {
-            String name = spec.substring("player:".length()).trim();
-            if (!name.isEmpty()) {
-                skull.setPlayerProfile(Bukkit.createProfile(name));
-            }
-        } else if (spec.length() > 40 && !spec.contains(" ")) {
-            PlayerProfile profile = Bukkit.createProfile(UUID.nameUUIDFromBytes(spec.getBytes(StandardCharsets.UTF_8)));
-            profile.setProperty(new ProfileProperty("textures", spec));
-            skull.setPlayerProfile(profile);
-        }
     }
 
     private static @Nullable String extractSingleExpansionKey(String trimmed) {
@@ -792,7 +728,7 @@ public final class CompiledItemTemplate {
         return null;
     }
 
-    private record CompiledLoreLine(
+    record CompiledLoreLine(
             @Nullable Component staticLine,
             @Nullable String dynamicTemplate,
             @Nullable CompiledPlaceholderTemplate compiledPlaceholders,

@@ -11,5 +11,6 @@ package com.aether.gui.menu;
 public enum ActionResult {
     OK,
     FAIL,
+    RETURN,
     SKIPPED
 }
