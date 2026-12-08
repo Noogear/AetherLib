@@ -1,0 +1,7 @@
+title: '{title}'
+type: multi-action
+options: {after-action: close}
+body:
+  description: '{body}'
+buttons:
+  choice: {source: 'prompt:choices', label: '{row.label}', actions: ['call: prompt:choose {row.id}']}

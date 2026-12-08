@@ -34,12 +34,6 @@ class AetherTextTest {
         var tooLong = SafeMiniMessage.parseAndValidate(SafeProfile.SAFE_USER, "<green>1234567890", 1, 5, 128);
         assertFalse(tooLong.isOk());
         assertEquals(SafeMiniMessage.ValidationError.VISIBLE_TOO_LONG, tooLong.error());
-
-        // Permission bitmask O(1) identity caching
-        assertSame(
-                SafeMiniMessage.forPermissionBits(SafeMiniMessage.BIT_COLOR | SafeMiniMessage.BIT_GRADIENT),
-                SafeMiniMessage.forPermissionBits(SafeMiniMessage.BIT_COLOR | SafeMiniMessage.BIT_GRADIENT)
-        );
     }
 
     @Test
@@ -87,7 +81,6 @@ class AetherTextTest {
         assertFalse(MiniMessageLinter.lint("<click:run_command:'/is home'>Unclosed click").isEmpty());
         assertFalse(MiniMessageLinter.lint("<click:run_command:'/is home>Broken quote").isEmpty());
         assertFalse(MiniMessageLinter.lint("<red><bold>Crossed</red></bold>").isEmpty());
-        assertFalse(MiniMessageLinter.lintStrict("<gradient:#fff:#000>Unclosed").isEmpty());
     }
 
     @Test

@@ -192,8 +192,8 @@ public record DatabaseConfig(
         return type == null ? "SQLITE" : type.trim().toUpperCase(Locale.ROOT);
     }
 
-    public DatabaseType databaseType() {
-        return parseDatabaseType(type);
+    public SqlDialect dialect() {
+        return SqlDialect.parse(type);
     }
 
     public boolean isSqlite() {
@@ -213,11 +213,11 @@ public record DatabaseConfig(
     }
 
     public int effectivePort() {
-        return port > 0 ? port : defaultPort(databaseType());
+        return port > 0 ? port : dialect().defaultPort();
     }
 
     public int effectivePoolSize() {
-        return databaseType() == DatabaseType.SQLITE ? 1 : Math.max(1, maxPoolSize);
+        return dialect() == SqlDialect.SQLITE ? 1 : Math.max(1, maxPoolSize);
     }
 
     public UuidStorageMode uuidMode() {
@@ -263,7 +263,7 @@ public record DatabaseConfig(
 
     public static DatabaseConfig defaults(String pluginSlug, String type, String file, int maxPoolSize) {
         String slug = (pluginSlug == null || pluginSlug.isBlank()) ? "aether" : pluginSlug.toLowerCase(Locale.ROOT);
-        int defaultPort = defaultPort(parseDatabaseType(type));
+        int defaultPort = SqlDialect.parse(type).defaultPort();
         return new DatabaseConfig(
                 type, file, "127.0.0.1", defaultPort > 0 ? defaultPort : 3306,
                 slug, "root", "", slug + "_",
@@ -276,24 +276,6 @@ public record DatabaseConfig(
                 "SQLITE", file, "127.0.0.1", 3306, "sqlite", "root", "", tablePrefix,
                 false, true, 1, 1200L
         );
-    }
-
-    public static DatabaseType parseDatabaseType(@Nullable String rawType) {
-        String norm = rawType == null ? "SQLITE" : rawType.trim().toUpperCase(Locale.ROOT);
-        return switch (norm) {
-            case "MYSQL" -> DatabaseType.MYSQL;
-            case "MARIADB" -> DatabaseType.MARIADB;
-            case "POSTGRESQL", "POSTGRES" -> DatabaseType.POSTGRESQL;
-            default -> DatabaseType.SQLITE;
-        };
-    }
-
-    public static int defaultPort(DatabaseType type) {
-        return switch (type) {
-            case POSTGRESQL -> 5432;
-            case MYSQL, MARIADB -> 3306;
-            case SQLITE -> 0;
-        };
     }
 
     public static String sanitizePrefix(@Nullable String raw) {

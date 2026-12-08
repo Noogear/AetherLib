@@ -428,14 +428,7 @@ public final class CompiledItemTemplate {
                         ? loc.compiledMaterial.evaluatePlain(GuiItems.externalPlaceholderBackend(), skullOwner, viewer)
                         : loc.compiledMaterial.plainFromValues(values[0]);
             }
-            ItemStack customResolved = GuiItems.resolveCustomItem(matExpr, resolvers);
-            if (customResolved != null) {
-                copy = bakeOntoStack(customResolved.clone());
-            } else {
-                ItemStack proto = getOrBakePrototype();
-                Material resolvedMat = GuiItems.resolveMaterial(matExpr, fallbackMaterial, resolvers);
-                copy = resolvedMat == proto.getType() ? proto.clone() : bakeForMaterial(resolvedMat);
-            }
+            copy = resolveDynamicMaterialStack(matExpr, resolvers);
         } else {
             copy = getOrBakePrototype().clone();
         }
@@ -482,22 +475,29 @@ public final class CompiledItemTemplate {
                 ItemComponents.setLore(copy, renderedLore);
             }
         }
+        finishRenderedStack(copy, usePrototype, skullOwner, resolvers);
+        return copy;
+    }
+
+    private void finishRenderedStack(ItemStack copy, boolean usePrototype, @Nullable OfflinePlayer skullOwner, TagResolver... resolvers) {
         if (usePrototype) {
-            if (sourceSpec.glintOverride() != null) {
-                ItemComponents.setGlintOverride(copy, sourceSpec.glintOverride());
-            } else if (glow) {
-                ItemComponents.setGlintOverride(copy, true);
-            }
+            if (sourceSpec.glintOverride() != null) ItemComponents.setGlintOverride(copy, sourceSpec.glintOverride());
+            else if (glow) ItemComponents.setGlintOverride(copy, true);
             GuiItems.applyModernComponents(copy, sourceSpec);
-            if (!enchantments.isEmpty()) {
-                GuiItems.applyEnchantments(copy, enchantments);
-            }
+            if (!enchantments.isEmpty()) GuiItems.applyEnchantments(copy, enchantments);
             ItemComponents.applyTooltip(copy, hideTooltip, itemFlags);
         }
         if (dynamicHead) {
             GuiItems.applySkull(copy, rawHead, skullOwner, resolvers);
         }
-        return copy;
+    }
+
+    private ItemStack resolveDynamicMaterialStack(String matExpr, TagResolver... resolvers) {
+        ItemStack customResolved = GuiItems.resolveCustomItem(matExpr, resolvers);
+        if (customResolved != null) return bakeOntoStack(customResolved.clone());
+        ItemStack proto = getOrBakePrototype();
+        Material resolvedMat = GuiItems.resolveMaterial(matExpr, fallbackMaterial, resolvers);
+        return resolvedMat == proto.getType() ? proto.clone() : bakeForMaterial(resolvedMat);
     }
 
     private ItemStack bakeLocalizedPrototype(LocalizedTemplate loc) {
@@ -628,13 +628,7 @@ public final class CompiledItemTemplate {
                 } else {
                     matExpr = GuiItems.applyExternalPlaceholders(skullOwner, viewer, matExpr);
                 }
-                ItemStack customResolved = GuiItems.resolveCustomItem(matExpr, resolvers);
-                if (customResolved != null) {
-                    copy = bakeOntoStack(customResolved.clone());
-                } else {
-                    Material resolvedMat = GuiItems.resolveMaterial(matExpr, fallbackMaterial, resolvers);
-                    copy = resolvedMat == proto.getType() ? proto.clone() : bakeForMaterial(resolvedMat);
-                }
+                copy = resolveDynamicMaterialStack(matExpr, resolvers);
             } else {
                 copy = proto.clone();
             }
@@ -685,21 +679,7 @@ public final class CompiledItemTemplate {
             }
             ItemComponents.setLore(copy, renderedLore);
         }
-        if (usePrototype) {
-            if (sourceSpec.glintOverride() != null) {
-                ItemComponents.setGlintOverride(copy, sourceSpec.glintOverride());
-            } else if (glow) {
-                ItemComponents.setGlintOverride(copy, true);
-            }
-            GuiItems.applyModernComponents(copy, sourceSpec);
-            if (!enchantments.isEmpty()) {
-                GuiItems.applyEnchantments(copy, enchantments);
-            }
-            ItemComponents.applyTooltip(copy, hideTooltip, itemFlags);
-        }
-        if (dynamicHead) {
-            GuiItems.applySkull(copy, rawHead, skullOwner, resolvers);
-        }
+        finishRenderedStack(copy, usePrototype, skullOwner, resolvers);
         return copy;
     }
 

@@ -11,22 +11,11 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicReferenceArray;
 
 /**
- * High-performance, injection-proof MiniMessage parser with tiered {@link SafeProfile}s,
- * O(1) zero-allocation permission-bitmask caching (64 slots), and raw/visible dual-length guards.
+ * Injection-proof MiniMessage parser with tiered {@link SafeProfile}s and raw/visible dual-length guards.
  */
 public final class SafeMiniMessage {
-
-    public static final int BIT_COLOR = 1;
-    public static final int BIT_HEX = 1 << 1;
-    public static final int BIT_GRADIENT = 1 << 2;
-    public static final int BIT_DECORATION = 1 << 3;
-    public static final int BIT_RAINBOW = 1 << 4;
-    public static final int BIT_OBFUSCATED = 1 << 5;
-
-    private static final int BIT_MASK_ALL = 63;
 
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
 
@@ -95,8 +84,6 @@ public final class SafeMiniMessage {
             ))
             .build();
 
-    private static final AtomicReferenceArray<MiniMessage> BITMASK_CACHE = new AtomicReferenceArray<>(64);
-
     public enum ValidationError {
         RAW_TOO_LONG,
         VISIBLE_TOO_SHORT,
@@ -129,52 +116,6 @@ public final class SafeMiniMessage {
             case CHAT_INTERACTIVE -> MM_CHAT_INTERACTIVE;
             case TRUSTED_CONFIG -> AetherText.miniMessage();
         };
-    }
-
-    /**
-     * Returns a cached {@link MiniMessage} instance for any combination of the 6 permission bits
-     * ({@link #BIT_COLOR}, {@link #BIT_HEX}, {@link #BIT_GRADIENT}, {@link #BIT_DECORATION},
-     * {@link #BIT_RAINBOW}, {@link #BIT_OBFUSCATED}) in O(1) without runtime builder allocation.
-     */
-    public static MiniMessage forPermissionBits(int bitmask) {
-        int slot = bitmask & BIT_MASK_ALL;
-        MiniMessage cached = BITMASK_CACHE.get(slot);
-        if (cached != null) {
-            return cached;
-        }
-        MiniMessage built = buildForBits(slot);
-        if (!BITMASK_CACHE.compareAndSet(slot, null, built)) {
-            MiniMessage winner = BITMASK_CACHE.get(slot);
-            if (winner != null) {
-                return winner;
-            }
-        }
-        return built;
-    }
-
-    private static MiniMessage buildForBits(int bits) {
-        if (bits == 0) {
-            return MM_PLAIN;
-        }
-        TagResolver.Builder tb = TagResolver.builder();
-        if ((bits & (BIT_COLOR | BIT_HEX)) != 0) {
-            tb.resolver(StandardTags.color());
-        }
-        if ((bits & BIT_GRADIENT) != 0) {
-            tb.resolver(StandardTags.gradient());
-            tb.resolver(StandardTags.transition());
-        }
-        if ((bits & BIT_RAINBOW) != 0) {
-            tb.resolver(StandardTags.rainbow());
-        }
-        if ((bits & BIT_DECORATION) != 0) {
-            tb.resolver(SAFE_DECORATIONS);
-        }
-        if ((bits & BIT_OBFUSCATED) != 0) {
-            tb.resolver(StandardTags.decorations(TextDecoration.OBFUSCATED));
-        }
-        tb.resolver(StandardTags.reset());
-        return MiniMessage.builder().tags(tb.build()).build();
     }
 
     public static Component deserialize(SafeProfile profile, @Nullable String input) {
@@ -213,35 +154,6 @@ public final class SafeMiniMessage {
             return new ParseOutcome(null, ValidationError.RAW_TOO_LONG, raw.length(), maxRawLength);
         }
         SanitizedText sanitized = sanitize(profile, raw);
-        int visLen = sanitized.visibleLength();
-        if (minVisibleLength > 0 && visLen < minVisibleLength) {
-            return new ParseOutcome(null, ValidationError.VISIBLE_TOO_SHORT, visLen, minVisibleLength);
-        }
-        if (maxVisibleLength > 0 && visLen > maxVisibleLength) {
-            return new ParseOutcome(null, ValidationError.VISIBLE_TOO_LONG, visLen, maxVisibleLength);
-        }
-        return new ParseOutcome(sanitized, null, visLen, maxVisibleLength);
-    }
-
-    public static ParseOutcome parseAndValidateWithBits(
-            int permissionBits,
-            @Nullable String input,
-            int minVisibleLength,
-            int maxVisibleLength,
-            int maxRawLength
-    ) {
-        String raw = input != null ? input.trim() : "";
-        if (maxRawLength > 0 && raw.length() > maxRawLength) {
-            return new ParseOutcome(null, ValidationError.RAW_TOO_LONG, raw.length(), maxRawLength);
-        }
-        SanitizedText sanitized;
-        if ((permissionBits & BIT_MASK_ALL) == 0) {
-            sanitized = SanitizedText.plainOf(raw);
-        } else {
-            MiniMessage mm = forPermissionBits(permissionBits);
-            Component parsed = isPurePlainFast(raw) ? Component.text(raw) : mm.deserialize(raw);
-            sanitized = new SanitizedText(mm.serialize(parsed), PLAIN.serialize(parsed), parsed);
-        }
         int visLen = sanitized.visibleLength();
         if (minVisibleLength > 0 && visLen < minVisibleLength) {
             return new ParseOutcome(null, ValidationError.VISIBLE_TOO_SHORT, visLen, minVisibleLength);

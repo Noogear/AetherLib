@@ -55,9 +55,9 @@ class SpongeSchematicNbtTest {
                 Map.of("SpawnData", Map.of("entity", Map.of("id", "minecraft:pig")))
         );
 
-        SpongeSchematicCodec.writeSpongeV2(
+        SpongeSchematicCodec.writeSpongeV3(
                 file, 3, 1, 1, -1, 0, 0, palette, data,
-                List.of(chestBe, signBe, spawnerBe)
+                List.of(chestBe, signBe, spawnerBe), List.of(), null, null, null
         );
 
         SpongeSchematicCodec.ParsedSchematic parsed = SpongeSchematicCodec.read(file);
@@ -191,7 +191,7 @@ class SpongeSchematicNbtTest {
         byte[] biomeData = new byte[]{0, 1, 1, 0};
         Map<String, Object> metadata = Map.of("Name", "Cherry Starter", "Author", "AetherSky");
 
-        SpongeSchematicCodec.writeSpongeV2(
+        SpongeSchematicCodec.writeSpongeV3(
                 file, 2, 1, 2, -1, 0, -1,
                 palette, blockData,
                 List.of(signBe, chestBe),
@@ -200,7 +200,7 @@ class SpongeSchematicNbtTest {
         );
 
         SpongeSchematicCodec.ParsedSchematic parsed = SpongeSchematicCodec.read(file);
-        assertEquals(2, parsed.version());
+        assertEquals(3, parsed.version());
         assertEquals(2, parsed.nonAirVoxels().size());
         assertEquals(2, parsed.airVoxels().size());
         assertEquals(2, parsed.blockEntities().size());

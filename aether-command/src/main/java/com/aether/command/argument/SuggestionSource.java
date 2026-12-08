@@ -45,14 +45,21 @@ public interface SuggestionSource {
     }
 
     static SuggestionSource strings(Function<CommandContext, Iterable<String>> supplier) {
-        return (ctx, rem) -> {
-            java.util.ArrayList<Suggest.Item> out = new java.util.ArrayList<>();
-            for (String s : supplier.apply(ctx)) {
-                if (s != null) {
-                    out.add(Suggest.item(s));
+        return new SuggestionSource() {
+            @Override
+            public CompletableFuture<List<Suggest.Item>> suggest(CommandContext ctx, String remaining) {
+                java.util.ArrayList<Suggest.Item> out = new java.util.ArrayList<>();
+                for (String s : supplier.apply(ctx)) {
+                    if (s != null) out.add(Suggest.item(s));
                 }
+                return CompletableFuture.completedFuture(out);
             }
-            return CompletableFuture.completedFuture(out);
+
+            @Override
+            public CompletableFuture<Suggestions> complete(CommandContext ctx, SuggestionsBuilder builder) {
+                Iterable<String> raw = supplier.apply(ctx);
+                return raw != null ? Suggest.matchStrings(raw, builder) : builder.buildFuture();
+            }
         };
     }
 

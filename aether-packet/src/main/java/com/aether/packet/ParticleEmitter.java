@@ -1,5 +1,7 @@
 package com.aether.packet;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.aether.text.ParticleSpec;
 import com.aether.runtime.spatial.BlockPos;
 import com.github.retrooper.packetevents.protocol.particle.Particle;
@@ -32,8 +34,11 @@ public final class ParticleEmitter {
 
     public static final Vector3f DEFAULT_BLOCK_OFFSET = new Vector3f(0.15f, 0.15f, 0.15f);
 
+    private record CachedSpec(Particle<?> particle, Vector3f offset, float speed, int count, boolean longDistance) {}
+
     private final PacketDispatcher dispatcher;
-    private final ConcurrentHashMap<String, ParticleType<?>> typeCache = new ConcurrentHashMap<>();
+    private final Cache<String, ParticleType<?>> typeCache = Caffeine.newBuilder().maximumSize(256).build();
+    private final Cache<ParticleSpec, CachedSpec> specCache = Caffeine.newBuilder().maximumSize(256).build();
 
     public ParticleEmitter(PacketDispatcher dispatcher) {
         this.dispatcher = Objects.requireNonNull(dispatcher, "dispatcher");
@@ -86,7 +91,7 @@ public final class ParticleEmitter {
             return null;
         }
         String key = name.trim().toLowerCase(Locale.ROOT);
-        ParticleType<?> cached = typeCache.get(key);
+        ParticleType<?> cached = typeCache.getIfPresent(key);
         if (cached != null) {
             return cached;
         }
@@ -103,7 +108,7 @@ public final class ParticleEmitter {
             }
         }
         if (resolved != null) {
-            typeCache.putIfAbsent(key, resolved);
+            typeCache.put(key, resolved);
         }
         return resolved;
     }
@@ -137,20 +142,51 @@ public final class ParticleEmitter {
         return null;
     }
 
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private @Nullable CachedSpec resolveSpec(ParticleSpec spec) {
+        CachedSpec cached = specCache.getIfPresent(spec);
+        if (cached != null) return cached;
+        ParticleType<?> type = resolveParticleType(spec.type());
+        if (type == null) return null;
+        ParticleData data = buildData(spec);
+        Particle<?> particle = data != null ? new Particle(type, data) : new Particle(type);
+        CachedSpec built = new CachedSpec(
+                particle,
+                new Vector3f((float) spec.offsetX(), (float) spec.offsetY(), (float) spec.offsetZ()),
+                (float) spec.speed(),
+                Math.max(1, spec.count()),
+                spec.longDistance()
+        );
+        specCache.put(spec, built);
+        return built;
+    }
+
     public void emit(Collection<User> viewers, @Nullable ParticleSpec spec, double x, double y, double z) {
-        if (spec == null || spec.isDisabled() || viewers.isEmpty()) {
-            return;
-        }
-        Vector3f offset = new Vector3f((float) spec.offsetX(), (float) spec.offsetY(), (float) spec.offsetZ());
-        emitSingle(viewers, spec.type(), x, y, z, offset, (float) spec.speed(), spec.count(), spec.longDistance(), buildData(spec));
+        if (spec == null || spec.isDisabled() || viewers.isEmpty()) return;
+        CachedSpec resolved = resolveSpec(spec);
+        if (resolved == null) return;
+        dispatcher.broadcastSharedPacket(viewers, new WrapperPlayServerParticle(
+                resolved.particle, resolved.longDistance, new Vector3d(x, y, z),
+                resolved.offset, resolved.speed, resolved.count));
     }
 
     public void emitAtPoints(Collection<User> viewers, @Nullable ParticleSpec spec, List<Vector3d> points) {
-        if (spec == null || spec.isDisabled() || viewers.isEmpty() || points.isEmpty()) {
+        if (spec == null || spec.isDisabled() || viewers.isEmpty() || points.isEmpty()) return;
+        CachedSpec resolved = resolveSpec(spec);
+        if (resolved == null) return;
+        if (points.size() == 1) {
+            dispatcher.broadcastSharedPacket(viewers, new WrapperPlayServerParticle(
+                    resolved.particle, resolved.longDistance, points.getFirst(),
+                    resolved.offset, resolved.speed, resolved.count));
             return;
         }
-        Vector3f offset = new Vector3f((float) spec.offsetX(), (float) spec.offsetY(), (float) spec.offsetZ());
-        emitAtPoints(viewers, spec.type(), points, offset, (float) spec.speed(), spec.count(), spec.longDistance(), buildData(spec));
+        List<PacketWrapper<?>> batch = new ArrayList<>(points.size());
+        for (int i = 0, size = points.size(); i < size; i++) {
+            batch.add(new WrapperPlayServerParticle(
+                    resolved.particle, resolved.longDistance, points.get(i),
+                    resolved.offset, resolved.speed, resolved.count));
+        }
+        dispatcher.broadcastSharedBatch(viewers, batch);
     }
 
     @SuppressWarnings({"rawtypes", "unchecked"})

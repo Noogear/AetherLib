@@ -1,6 +1,5 @@
 package com.aether.packet;
 
-import com.aether.common.math.QuaternionMath;
 import com.github.retrooper.packetevents.protocol.entity.armadillo.ArmadilloState;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityData;
 import com.github.retrooper.packetevents.protocol.entity.data.EntityDataType;
@@ -13,24 +12,36 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import net.kyori.adventure.text.Component;
 import org.jetbrains.annotations.Nullable;
+import org.joml.Quaternionf;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 
 /**
- * Dirty-tracked entity DataWatcher container with overlay rollback support for temporary action traits.
+ * Dirty-tracked entity DataWatcher container with inline 32-slot array + {@code int} dirty mask
+ * (lazy overflow map for indices &ge; 32) and overlay rollback support.
  */
-public final class MetadataContainer implements MetadataWriter {
+public final class MetadataContainer {
+
+    private static final int INLINE_SLOTS = 32;
 
     private final MetadataSchemaRegistry schema;
-    private final Int2ObjectOpenHashMap<EntityData<?>> baseEntries = new Int2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<EntityData<?>> overlayEntries = new Int2ObjectOpenHashMap<>();
-    private final Int2ObjectOpenHashMap<EntityData<?>> pendingResetEntries = new Int2ObjectOpenHashMap<>();
-    private final BitSet dirtyIndices = new BitSet(32);
-    private boolean overlayMode = false;
+    private final EntityData<?>[] base = new EntityData<?>[INLINE_SLOTS];
+    private @Nullable EntityData<?>[] overlay;
+    private @Nullable EntityData<?>[] pendingReset;
+    private int baseMask;
+    private int overlayMask;
+    private int dirtyMask;
+    private @Nullable Int2ObjectOpenHashMap<EntityData<?>> baseOverflow;
+    private @Nullable Int2ObjectOpenHashMap<EntityData<?>> overlayOverflow;
+    private @Nullable Int2ObjectOpenHashMap<EntityData<?>> resetOverflow;
+    private @Nullable BitSet dirtyOverflow;
+    private boolean overlayMode;
 
     public MetadataContainer(MetadataSchemaRegistry schema) {
         this.schema = schema;
@@ -49,48 +60,83 @@ public final class MetadataContainer implements MetadataWriter {
     }
 
     public synchronized boolean hasOverlayAt(int index) {
-        return overlayEntries.containsKey(index);
+        if ((index & ~31) == 0) return (overlayMask & (1 << index)) != 0;
+        return overlayOverflow != null && overlayOverflow.containsKey(index);
     }
 
     /**
      * Clears all temporary action metadata overlays and marks affected indices dirty so viewers revert cleanly.
      */
     public synchronized void clearOverlays() {
-        if (overlayEntries.isEmpty()) {
-            overlayMode = false;
-            return;
-        }
-        for (Int2ObjectMap.Entry<EntityData<?>> entry : overlayEntries.int2ObjectEntrySet()) {
-            int idx = entry.getIntKey();
-            dirtyIndices.set(idx);
-            if (!baseEntries.containsKey(idx)) {
-                EntityData<?> reset = buildDefaultResetEntry(idx, entry.getValue().getType());
-                if (reset != null) {
-                    pendingResetEntries.put(idx, reset);
+        int mask = overlayMask;
+        if (mask != 0 && overlay != null) {
+            while (mask != 0) {
+                int idx = Integer.numberOfTrailingZeros(mask);
+                int bit = 1 << idx;
+                mask &= ~bit;
+                EntityData<?> ov = overlay[idx];
+                overlay[idx] = null;
+                dirtyMask |= bit;
+                if ((baseMask & bit) == 0 && ov != null) {
+                    EntityData<?> reset = buildDefaultResetEntry(idx, ov.getType());
+                    if (reset != null) {
+                        if (pendingReset == null) pendingReset = new EntityData<?>[INLINE_SLOTS];
+                        pendingReset[idx] = reset;
+                    }
                 }
             }
+            overlayMask = 0;
         }
-        overlayEntries.clear();
+        if (overlayOverflow != null && !overlayOverflow.isEmpty()) {
+            for (Int2ObjectMap.Entry<EntityData<?>> entry : overlayOverflow.int2ObjectEntrySet()) {
+                int idx = entry.getIntKey();
+                markDirtyOverflow(idx);
+                if (baseOverflow == null || !baseOverflow.containsKey(idx)) {
+                    EntityData<?> reset = buildDefaultResetEntry(idx, entry.getValue().getType());
+                    if (reset != null) {
+                        if (resetOverflow == null) resetOverflow = new Int2ObjectOpenHashMap<>(4);
+                        resetOverflow.put(idx, reset);
+                    }
+                }
+            }
+            overlayOverflow.clear();
+        }
         overlayMode = false;
     }
 
     public synchronized <T> void set(int index, EntityDataType<T> type, T value) {
-        EntityData<T> entry = new EntityData<>(index, type, value);
-        pendingResetEntries.remove(index);
+        if ((index & ~31) == 0) {
+            int bit = 1 << index;
+            if (pendingReset != null) pendingReset[index] = null;
+            if (overlayMode) {
+                EntityData<?> prev = effectiveInline(index);
+                if (matches(prev, type, value)) return;
+                if (overlay == null) overlay = new EntityData<?>[INLINE_SLOTS];
+                overlay[index] = new EntityData<>(index, type, value);
+                overlayMask |= bit;
+                dirtyMask |= bit;
+            } else {
+                EntityData<?> prev = base[index];
+                if (matches(prev, type, value)) return;
+                base[index] = new EntityData<>(index, type, value);
+                baseMask |= bit;
+                if ((overlayMask & bit) == 0) dirtyMask |= bit;
+            }
+            return;
+        }
+        if (resetOverflow != null) resetOverflow.remove(index);
         if (overlayMode) {
-            EntityData<?> previous = effective(index);
-            if (!valuesEqual(previous, entry)) {
-                overlayEntries.put(index, entry);
-                dirtyIndices.set(index);
-            }
+            EntityData<?> prev = effectiveOverflow(index);
+            if (matches(prev, type, value)) return;
+            if (overlayOverflow == null) overlayOverflow = new Int2ObjectOpenHashMap<>(4);
+            overlayOverflow.put(index, new EntityData<>(index, type, value));
+            markDirtyOverflow(index);
         } else {
-            EntityData<?> previous = baseEntries.get(index);
-            if (!valuesEqual(previous, entry)) {
-                baseEntries.put(index, entry);
-                if (!overlayEntries.containsKey(index)) {
-                    dirtyIndices.set(index);
-                }
-            }
+            EntityData<?> prev = baseOverflow != null ? baseOverflow.get(index) : null;
+            if (matches(prev, type, value)) return;
+            if (baseOverflow == null) baseOverflow = new Int2ObjectOpenHashMap<>(4);
+            baseOverflow.put(index, new EntityData<>(index, type, value));
+            if (overlayOverflow == null || !overlayOverflow.containsKey(index)) markDirtyOverflow(index);
         }
     }
 
@@ -104,27 +150,41 @@ public final class MetadataContainer implements MetadataWriter {
     }
 
     public synchronized boolean hasDirty() {
-        return !dirtyIndices.isEmpty();
+        return dirtyMask != 0 || (dirtyOverflow != null && !dirtyOverflow.isEmpty());
     }
 
     public synchronized List<EntityData<?>> drainDirty() {
-        if (dirtyIndices.isEmpty()) {
-            return List.of();
-        }
-        List<EntityData<?>> result = new ArrayList<>(dirtyIndices.cardinality());
-        for (int idx = dirtyIndices.nextSetBit(0); idx >= 0; idx = dirtyIndices.nextSetBit(idx + 1)) {
-            EntityData<?> data = effective(idx);
+        int mask = dirtyMask;
+        boolean hasOv = dirtyOverflow != null && !dirtyOverflow.isEmpty();
+        if (mask == 0 && !hasOv) return List.of();
+        int cap = Integer.bitCount(mask) + (hasOv ? dirtyOverflow.cardinality() : 0);
+        List<EntityData<?>> result = new ArrayList<>(cap);
+        while (mask != 0) {
+            int idx = Integer.numberOfTrailingZeros(mask);
+            mask &= ~(1 << idx);
+            EntityData<?> data = effectiveInline(idx);
             if (data != null) {
-                pendingResetEntries.remove(idx);
+                if (pendingReset != null) pendingReset[idx] = null;
                 result.add(data);
-            } else {
-                EntityData<?> reset = pendingResetEntries.remove(idx);
-                if (reset != null) {
-                    result.add(reset);
-                }
+            } else if (pendingReset != null && pendingReset[idx] != null) {
+                result.add(pendingReset[idx]);
+                pendingReset[idx] = null;
             }
         }
-        dirtyIndices.clear();
+        dirtyMask = 0;
+        if (hasOv) {
+            for (int idx = dirtyOverflow.nextSetBit(0); idx >= 0; idx = dirtyOverflow.nextSetBit(idx + 1)) {
+                EntityData<?> data = effectiveOverflow(idx);
+                if (data != null) {
+                    if (resetOverflow != null) resetOverflow.remove(idx);
+                    result.add(data);
+                } else if (resetOverflow != null) {
+                    EntityData<?> reset = resetOverflow.remove(idx);
+                    if (reset != null) result.add(reset);
+                }
+            }
+            dirtyOverflow.clear();
+        }
         return result;
     }
 
@@ -163,9 +223,22 @@ public final class MetadataContainer implements MetadataWriter {
     }
 
     public synchronized List<EntityData<?>> snapshotAll() {
-        Int2ObjectOpenHashMap<EntityData<?>> merged = new Int2ObjectOpenHashMap<>(baseEntries);
-        merged.putAll(overlayEntries);
-        return new ArrayList<>(merged.values());
+        int combined = baseMask | overlayMask;
+        int ovSize = (baseOverflow != null ? baseOverflow.size() : 0) + (overlayOverflow != null ? overlayOverflow.size() : 0);
+        if (combined == 0 && ovSize == 0) return List.of();
+        List<EntityData<?>> out = new ArrayList<>(Integer.bitCount(combined) + ovSize);
+        while (combined != 0) {
+            int idx = Integer.numberOfTrailingZeros(combined);
+            combined &= ~(1 << idx);
+            out.add(effectiveInline(idx));
+        }
+        if (ovSize > 0) {
+            Int2ObjectOpenHashMap<EntityData<?>> merged = new Int2ObjectOpenHashMap<>(ovSize);
+            if (baseOverflow != null) merged.putAll(baseOverflow);
+            if (overlayOverflow != null) merged.putAll(overlayOverflow);
+            out.addAll(merged.values());
+        }
+        return out;
     }
 
     public synchronized @Nullable Object getRawValue(int index) {
@@ -173,84 +246,81 @@ public final class MetadataContainer implements MetadataWriter {
         return data != null ? data.getValue() : null;
     }
 
+    private @Nullable EntityData<?> effectiveInline(int index) {
+        EntityData<?> ov = overlay != null ? overlay[index] : null;
+        return ov != null ? ov : base[index];
+    }
+
+    private @Nullable EntityData<?> effectiveOverflow(int index) {
+        EntityData<?> ov = overlayOverflow != null ? overlayOverflow.get(index) : null;
+        return ov != null ? ov : (baseOverflow != null ? baseOverflow.get(index) : null);
+    }
+
     private @Nullable EntityData<?> effective(int index) {
-        EntityData<?> overlay = overlayEntries.get(index);
-        return overlay != null ? overlay : baseEntries.get(index);
+        return (index & ~31) == 0 ? effectiveInline(index) : effectiveOverflow(index);
     }
 
-    private static boolean valuesEqual(@Nullable EntityData<?> a, EntityData<?> b) {
-        if (a == null) {
-            return false;
-        }
-        return a.getType().equals(b.getType()) && java.util.Objects.equals(a.getValue(), b.getValue());
+    private void markDirtyOverflow(int index) {
+        if (dirtyOverflow == null) dirtyOverflow = new BitSet();
+        dirtyOverflow.set(index);
     }
 
-    @Override
+    private static boolean matches(@Nullable EntityData<?> existing, EntityDataType<?> type, @Nullable Object value) {
+        return existing != null && existing.getType().equals(type) && Objects.equals(existing.getValue(), value);
+    }
+
     public void setInvisible(boolean invisible) {
         setBit(MetadataSchemaRegistry.ENTITY_FLAGS, MetadataSchemaRegistry.FLAG_INVISIBLE, invisible);
     }
 
-    @Override
     public void setSilent(boolean silent) {
         set(MetadataSchemaRegistry.ENTITY_SILENT, EntityDataTypes.BOOLEAN, silent);
     }
 
-    @Override
     public void setNoGravity(boolean noGravity) {
         set(MetadataSchemaRegistry.ENTITY_NO_GRAVITY, EntityDataTypes.BOOLEAN, noGravity);
     }
 
-    @Override
     public void setGlowing(boolean glowing) {
         setBit(MetadataSchemaRegistry.ENTITY_FLAGS, MetadataSchemaRegistry.FLAG_GLOWING, glowing);
     }
 
-    @Override
     public void setOnFire(boolean onFire) {
         setBit(MetadataSchemaRegistry.ENTITY_FLAGS, MetadataSchemaRegistry.FLAG_ON_FIRE, onFire);
     }
 
-    @Override
     public void setPose(EntityPose pose) {
         set(MetadataSchemaRegistry.ENTITY_POSE, EntityDataTypes.ENTITY_POSE, pose);
     }
 
-    @Override
     public void setCustomName(@Nullable Component name) {
         set(MetadataSchemaRegistry.ENTITY_CUSTOM_NAME, EntityDataTypes.OPTIONAL_ADV_COMPONENT, Optional.ofNullable(name));
     }
 
-    @Override
     public void setCustomNameVisible(boolean visible) {
         set(MetadataSchemaRegistry.ENTITY_CUSTOM_NAME_VISIBLE, EntityDataTypes.BOOLEAN, visible);
     }
 
-    @Override
     public void setBaby(boolean baby) {
         set(MetadataSchemaRegistry.AGEABLE_IS_BABY, EntityDataTypes.BOOLEAN, baby);
     }
 
-    @Override
     public void setElytraFlying(boolean flying) {
         setBit(MetadataSchemaRegistry.ENTITY_FLAGS, MetadataSchemaRegistry.FLAG_ELYTRA, flying);
     }
 
-    @Override
     public void setTamed(boolean tamed) {
         setBit(MetadataSchemaRegistry.TAMEABLE_FLAGS, MetadataSchemaRegistry.TAMEABLE_TAMED, tamed);
     }
 
-    @Override
     public void setSitting(boolean sitting) {
         setBit(MetadataSchemaRegistry.TAMEABLE_FLAGS, MetadataSchemaRegistry.TAMEABLE_SITTING, sitting);
     }
 
-    @Override
     public void setAggressive(boolean aggressive) {
         setBit(MetadataSchemaRegistry.MOB_FLAGS, MetadataSchemaRegistry.MOB_FLAG_AGGRESSIVE, aggressive);
     }
 
-    @Override
     public void setArmorStandFlags(boolean small, boolean arms, boolean noBasePlate, boolean marker) {
         byte mask = 0;
         if (small) mask |= MetadataSchemaRegistry.ARMOR_STAND_SMALL;
@@ -260,86 +330,70 @@ public final class MetadataContainer implements MetadataWriter {
         set(MetadataSchemaRegistry.ARMOR_STAND_FLAGS, EntityDataTypes.BYTE, mask);
     }
 
-    @Override
     public void setArmorStandHeadRotation(float x, float y, float z) {
         set(MetadataSchemaRegistry.ARMOR_STAND_HEAD_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    @Override
     public void setArmorStandBodyRotation(float x, float y, float z) {
         set(MetadataSchemaRegistry.ARMOR_STAND_BODY_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    @Override
     public void setArmorStandLeftArmRotation(float x, float y, float z) {
         set(MetadataSchemaRegistry.ARMOR_STAND_LEFT_ARM_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    @Override
     public void setArmorStandRightArmRotation(float x, float y, float z) {
         set(MetadataSchemaRegistry.ARMOR_STAND_RIGHT_ARM_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    @Override
     public void setArmorStandLeftLegRotation(float x, float y, float z) {
         set(MetadataSchemaRegistry.ARMOR_STAND_LEFT_LEG_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    @Override
     public void setArmorStandRightLegRotation(float x, float y, float z) {
         set(MetadataSchemaRegistry.ARMOR_STAND_RIGHT_LEG_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    @Override
     public void setPlayerSkinParts(byte mask) {
         set(schema.playerSkinPartsIndex(), EntityDataTypes.BYTE, mask);
     }
 
-    @Override
     public void setDisplayScale(float x, float y, float z) {
         set(MetadataSchemaRegistry.DISPLAY_SCALE, EntityDataTypes.VECTOR3F, new Vector3f(x, y, z));
     }
 
-    @Override
     public void setDisplayLeftRotation(float x, float y, float z, float w) {
         set(MetadataSchemaRegistry.DISPLAY_LEFT_ROTATION, EntityDataTypes.QUATERNION, new Quaternion4f(x, y, z, w));
     }
 
-    @Override
     public void setDisplayLeftRotationEulerDeg(float pitch, float yaw, float roll) {
-        float[] rotation = new float[4];
-        QuaternionMath.fromEulerDeg(pitch, yaw, roll, rotation);
-        setDisplayLeftRotation(rotation[0], rotation[1], rotation[2], rotation[3]);
+        Quaternionf q = new Quaternionf().rotationYXZ(
+                (float) Math.toRadians(yaw), (float) Math.toRadians(pitch), (float) Math.toRadians(roll));
+        setDisplayLeftRotation(q.x, q.y, q.z, q.w);
     }
 
-    @Override
     public void setDisplayRightRotation(float x, float y, float z, float w) {
         set(MetadataSchemaRegistry.DISPLAY_RIGHT_ROTATION, EntityDataTypes.QUATERNION, new Quaternion4f(x, y, z, w));
     }
 
-    @Override
     public void setDisplayInterpolation(int delayTicks, int transformDurationTicks, int posRotDurationTicks) {
         set(MetadataSchemaRegistry.DISPLAY_INTERPOLATION_DELAY, EntityDataTypes.INT, delayTicks);
         set(MetadataSchemaRegistry.DISPLAY_TRANSFORM_INTERP_DURATION, EntityDataTypes.INT, transformDurationTicks);
         set(MetadataSchemaRegistry.DISPLAY_POS_ROT_INTERP_DURATION, EntityDataTypes.INT, posRotDurationTicks);
     }
 
-    @Override
     public void setDisplayBlockState(int globalBlockStateId) {
         set(MetadataSchemaRegistry.BLOCK_DISPLAY_STATE, EntityDataTypes.BLOCK_STATE, globalBlockStateId);
     }
 
-    @Override
     public void setDisplayTranslation(float x, float y, float z) {
         set(MetadataSchemaRegistry.DISPLAY_TRANSLATION, EntityDataTypes.VECTOR3F, new Vector3f(x, y, z));
     }
 
-    @Override
     public void setTextDisplayText(Component text) {
         set(MetadataSchemaRegistry.TEXT_DISPLAY_TEXT, EntityDataTypes.ADV_COMPONENT, text);
     }
 
-    @Override
     public void setTextDisplayStyle(int lineWidth, int backgroundColor, byte opacity, boolean shadow, boolean seeThrough) {
         set(MetadataSchemaRegistry.TEXT_DISPLAY_LINE_WIDTH, EntityDataTypes.INT, lineWidth);
         set(MetadataSchemaRegistry.TEXT_DISPLAY_BACKGROUND_COLOR, EntityDataTypes.INT, backgroundColor);
@@ -350,26 +404,22 @@ public final class MetadataContainer implements MetadataWriter {
         set(MetadataSchemaRegistry.TEXT_DISPLAY_FLAGS, EntityDataTypes.BYTE, flags);
     }
 
-    @Override
     public void setInteractionSize(float width, float height, boolean responsive) {
         set(MetadataSchemaRegistry.INTERACTION_WIDTH, EntityDataTypes.FLOAT, width);
         set(MetadataSchemaRegistry.INTERACTION_HEIGHT, EntityDataTypes.FLOAT, height);
         set(MetadataSchemaRegistry.INTERACTION_RESPONSIVE, EntityDataTypes.BOOLEAN, responsive);
     }
 
-    @Override
     public void setSlimeSize(int size) {
         set(MetadataSchemaRegistry.SLIME_SIZE, EntityDataTypes.INT, size);
     }
 
-    @Override
     public void setArmadilloState(String stateName) {
         ArmadilloState state = ArmadilloState.valueOf(stateName.toUpperCase(Locale.ROOT));
         set(MetadataSchemaRegistry.ARMADILLO_STATE, EntityDataTypes.ARMADILLO_STATE, state);
     }
 
     @SuppressWarnings("unchecked")
-    @Override
     public void setCustomRaw(int index, EntityDataType<?> type, Object value) {
         set(index, (EntityDataType<Object>) type, value);
     }
@@ -378,28 +428,23 @@ public final class MetadataContainer implements MetadataWriter {
         setBit(MetadataSchemaRegistry.ENTITY_FLAGS, (byte) 0x02, crouching);
     }
 
-    @Override
     public void setDisplayBillboard(byte billboardOrdinal) {
         set(MetadataSchemaRegistry.DISPLAY_BILLBOARD, EntityDataTypes.BYTE, billboardOrdinal);
     }
 
-    @Override
     public void setDisplayBrightness(int packedBrightness) {
         set(MetadataSchemaRegistry.DISPLAY_BRIGHTNESS, EntityDataTypes.INT, packedBrightness);
     }
 
-    @Override
     public void setDisplayViewRange(float viewRange) {
         set(MetadataSchemaRegistry.DISPLAY_VIEW_RANGE, EntityDataTypes.FLOAT, viewRange);
     }
 
-    @Override
     public void setDisplayShadow(float shadowRadius, float shadowStrength) {
         set(MetadataSchemaRegistry.DISPLAY_SHADOW_RADIUS, EntityDataTypes.FLOAT, shadowRadius);
         set(MetadataSchemaRegistry.DISPLAY_SHADOW_STRENGTH, EntityDataTypes.FLOAT, shadowStrength);
     }
 
-    @Override
     public void setDisplayItem(com.github.retrooper.packetevents.protocol.item.ItemStack item, byte transformOrdinal) {
         set(MetadataSchemaRegistry.ITEM_DISPLAY_ITEM, EntityDataTypes.ITEMSTACK, item);
         set(MetadataSchemaRegistry.ITEM_DISPLAY_TRANSFORM, EntityDataTypes.BYTE, transformOrdinal);

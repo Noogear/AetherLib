@@ -10,7 +10,6 @@ import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.momirealms.sparrow.ui.inventory.VirtualInventory;
 import net.momirealms.sparrow.ui.pane.page.Page;
-import net.momirealms.sparrow.ui.pane.page.Scroll;
 import net.momirealms.sparrow.ui.pane.page.Tab;
 import net.momirealms.sparrow.ui.state.KeyedSignal;
 import net.momirealms.sparrow.ui.state.Signal;
@@ -85,7 +84,9 @@ public final class MenuSession {
     }
 
     boolean hasLiveRenderInputs() {
-        return liveVarProvider != null || !multiLineLore.isEmpty() || !boundPages.isEmpty() || !boundTabs.isEmpty()
+        return liveVarProvider != null || !multiLineLore.isEmpty()
+                || (boundPages != null && !boundPages.isEmpty())
+                || (boundTabs != null && !boundTabs.isEmpty())
                 || parent != null && parent.hasLiveRenderInputs();
     }
     private boolean dialogAnswered;
@@ -108,9 +109,8 @@ public final class MenuSession {
     private final boolean offhandFrozen;
     private final @Nullable Consumer<WindowOutsideClick> outsideClickHandler;
     private final @Nullable Consumer<WindowCloseReason> sessionEndHandler;
-    private final ConcurrentHashMap<String, Page<?>> boundPages;
-    private final ConcurrentHashMap<String, Tab<?>> boundTabs;
-    private final ConcurrentHashMap<String, Scroll<?>> boundScrolls;
+    private volatile @Nullable ConcurrentHashMap<String, Page<?>> boundPages;
+    private volatile @Nullable ConcurrentHashMap<String, Tab<?>> boundTabs;
 
     public MenuSession(
             @Nullable String contextTag,
@@ -119,7 +119,7 @@ public final class MenuSession {
     ) {
         this(null, contextTag, resolvers, attributes, Map.of(), Map.of(), null, null, null,
                 List.of(), List.of(), Map.of(), null, 0, null,
-                WindowSession.Kind.RETAINED_STACK, true, null, null, null, null, null);
+                WindowSession.Kind.RETAINED_STACK, true, null, null, null, null, false);
     }
 
     private MenuSession(
@@ -144,28 +144,24 @@ public final class MenuSession {
             @Nullable Consumer<WindowCloseReason> sessionEndHandler,
             @Nullable ConcurrentHashMap<String, Page<?>> boundPages,
             @Nullable ConcurrentHashMap<String, Tab<?>> boundTabs,
-            @Nullable ConcurrentHashMap<String, Scroll<?>> boundScrolls
+            boolean trustedImmutable
     ) {
         this.parent = parent;
         this.contextTag = contextTag;
-        this.staticResolvers = staticResolvers != null ? staticResolvers.clone() : new TagResolver[0];
-        this.attributes = attributes != null && !attributes.isEmpty()
-                ? Collections.unmodifiableMap(new LinkedHashMap<>(attributes))
-                : Map.of();
-        this.rawVars = rawVars != null && !rawVars.isEmpty()
-                ? Collections.unmodifiableMap(new LinkedHashMap<>(rawVars))
-                : Map.of();
-        this.multiLineLore = multiLineLore != null && !multiLineLore.isEmpty()
-                ? Collections.unmodifiableMap(new LinkedHashMap<>(multiLineLore))
-                : Map.of();
+        this.staticResolvers = trustedImmutable ? staticResolvers : (staticResolvers != null ? staticResolvers.clone() : new TagResolver[0]);
+        this.attributes = trustedImmutable ? attributes : (attributes != null && !attributes.isEmpty()
+                ? Collections.unmodifiableMap(new LinkedHashMap<>(attributes)) : Map.of());
+        this.rawVars = trustedImmutable ? rawVars : (rawVars != null && !rawVars.isEmpty()
+                ? Collections.unmodifiableMap(new LinkedHashMap<>(rawVars)) : Map.of());
+        this.multiLineLore = trustedImmutable ? multiLineLore : (multiLineLore != null && !multiLineLore.isEmpty()
+                ? Collections.unmodifiableMap(new LinkedHashMap<>(multiLineLore)) : Map.of());
         this.args = args;
         this.argumentTags = argumentTags;
         this.liveVarProvider = liveVarProvider;
-        this.signals = signals != null && !signals.isEmpty() ? List.copyOf(signals) : List.of();
-        this.viewerSignals = viewerSignals != null && !viewerSignals.isEmpty() ? List.copyOf(viewerSignals) : List.of();
-        this.virtualInventories = virtualInventories != null && !virtualInventories.isEmpty()
-                ? Collections.unmodifiableMap(new LinkedHashMap<>(virtualInventories))
-                : Map.of();
+        this.signals = trustedImmutable ? signals : (signals != null && !signals.isEmpty() ? List.copyOf(signals) : List.of());
+        this.viewerSignals = trustedImmutable ? viewerSignals : (viewerSignals != null && !viewerSignals.isEmpty() ? List.copyOf(viewerSignals) : List.of());
+        this.virtualInventories = trustedImmutable ? virtualInventories : (virtualInventories != null && !virtualInventories.isEmpty()
+                ? Collections.unmodifiableMap(new LinkedHashMap<>(virtualInventories)) : Map.of());
         this.windowCustomizer = windowCustomizer;
         this.initialPage = Math.max(0, initialPage);
         this.initialTab = (initialTab != null && !initialTab.isBlank()) ? initialTab.trim().toLowerCase(Locale.ROOT) : null;
@@ -173,16 +169,39 @@ public final class MenuSession {
         this.offhandFrozen = offhandFrozen;
         this.outsideClickHandler = outsideClickHandler;
         this.sessionEndHandler = sessionEndHandler;
-        this.boundPages = boundPages != null ? boundPages : new ConcurrentHashMap<>(2);
-        this.boundTabs = boundTabs != null ? boundTabs : new ConcurrentHashMap<>(2);
-        this.boundScrolls = boundScrolls != null ? boundScrolls : new ConcurrentHashMap<>(2);
+        this.boundPages = boundPages;
+        this.boundTabs = boundTabs;
     }
 
     MenuSession forWindow() {
+        ConcurrentHashMap<String, Page<?>> pagesCopy = boundPages != null && !boundPages.isEmpty() ? new ConcurrentHashMap<>(boundPages) : null;
+        ConcurrentHashMap<String, Tab<?>> tabsCopy = boundTabs != null && !boundTabs.isEmpty() ? new ConcurrentHashMap<>(boundTabs) : null;
         return new MenuSession(parent, contextTag, staticResolvers, attributes, rawVars, multiLineLore, args, argumentTags,
                 liveVarProvider, signals, viewerSignals, virtualInventories, windowCustomizer, initialPage,
                 initialTab, sessionKind, offhandFrozen, outsideClickHandler, sessionEndHandler,
-                new ConcurrentHashMap<>(boundPages), new ConcurrentHashMap<>(boundTabs), new ConcurrentHashMap<>(boundScrolls));
+                pagesCopy, tabsCopy, true);
+    }
+
+    private ConcurrentHashMap<String, Page<?>> pagesMap() {
+        ConcurrentHashMap<String, Page<?>> m = boundPages;
+        if (m == null) {
+            synchronized (this) {
+                m = boundPages;
+                if (m == null) boundPages = m = new ConcurrentHashMap<>(2);
+            }
+        }
+        return m;
+    }
+
+    private ConcurrentHashMap<String, Tab<?>> tabsMap() {
+        ConcurrentHashMap<String, Tab<?>> m = boundTabs;
+        if (m == null) {
+            synchronized (this) {
+                m = boundTabs;
+                if (m == null) boundTabs = m = new ConcurrentHashMap<>(2);
+            }
+        }
+        return m;
     }
 
     boolean answerDialog() {
@@ -242,6 +261,16 @@ public final class MenuSession {
         Map<String, Object> merged = new LinkedHashMap<>(parent.attributes());
         merged.putAll(attributes);
         return Collections.unmodifiableMap(merged);
+    }
+
+    Map<String, Object> exportVariables(@Nullable Player viewer) {
+        Map<String, Object> merged = parent == null ? new LinkedHashMap<>() : new LinkedHashMap<>(parent.exportVariables(viewer));
+        attributes.forEach((k, v) -> { if (v != null) merged.put(k, v); });
+        rawVars.forEach((k, v) -> { if (v != null) merged.put(k, v); });
+        if (liveVarProvider != null && viewer != null) {
+            liveVars(viewer).rawVars.forEach((k, v) -> { if (v != null) merged.put(k, v); });
+        }
+        return merged;
     }
 
     @SuppressWarnings("unchecked")
@@ -363,7 +392,7 @@ public final class MenuSession {
 
     public boolean hasPerOpenBindings() {
         if (!signals.isEmpty() || !viewerSignals.isEmpty() || !virtualInventories.isEmpty()
-                || !boundTabs.isEmpty() || !boundScrolls.isEmpty()) {
+                || (boundTabs != null && !boundTabs.isEmpty())) {
             return true;
         }
         return parent != null && parent.hasPerOpenBindings();
@@ -371,28 +400,19 @@ public final class MenuSession {
 
     public void bindTab(@Nullable String tabId, Tab<?> tab) {
         String key = (tabId == null || tabId.isBlank()) ? DEFAULT_PAGE_KEY : tabId.trim().toLowerCase(Locale.ROOT);
-        boundTabs.put(key, Objects.requireNonNull(tab, "tab"));
-        boundTabs.putIfAbsent(DEFAULT_PAGE_KEY, tab);
+        var map = tabsMap();
+        map.put(key, Objects.requireNonNull(tab, "tab"));
+        map.putIfAbsent(DEFAULT_PAGE_KEY, tab);
     }
 
     public @Nullable Tab<?> tab(@Nullable String tabId) {
-        String key = (tabId == null || tabId.isBlank()) ? DEFAULT_PAGE_KEY : tabId.trim().toLowerCase(Locale.ROOT);
-        Tab<?> t = boundTabs.get(key);
-        if (t != null) return t;
+        var map = boundTabs;
+        if (map != null) {
+            String key = (tabId == null || tabId.isBlank()) ? DEFAULT_PAGE_KEY : tabId.trim().toLowerCase(Locale.ROOT);
+            Tab<?> t = map.get(key);
+            if (t != null) return t;
+        }
         return parent != null ? parent.tab(tabId) : null;
-    }
-
-    public void bindScroll(@Nullable String scrollId, Scroll<?> scroll) {
-        String key = (scrollId == null || scrollId.isBlank()) ? DEFAULT_PAGE_KEY : scrollId.trim().toLowerCase(Locale.ROOT);
-        boundScrolls.put(key, Objects.requireNonNull(scroll, "scroll"));
-        boundScrolls.putIfAbsent(DEFAULT_PAGE_KEY, scroll);
-    }
-
-    public @Nullable Scroll<?> scroll(@Nullable String scrollId) {
-        String key = (scrollId == null || scrollId.isBlank()) ? DEFAULT_PAGE_KEY : scrollId.trim().toLowerCase(Locale.ROOT);
-        Scroll<?> s = boundScrolls.get(key);
-        if (s != null) return s;
-        return parent != null ? parent.scroll(scrollId) : null;
     }
 
     void bindPage(@Nullable String sourceId, Page<?> page) {
@@ -403,42 +423,42 @@ public final class MenuSession {
         String key = (sourceId == null || sourceId.isBlank())
                 ? DEFAULT_PAGE_KEY
                 : sourceId.trim().toLowerCase(Locale.ROOT);
-        boundPages.put(key, page);
-        boundPages.putIfAbsent(DEFAULT_PAGE_KEY, page);
+        var map = pagesMap();
+        map.put(key, page);
+        map.putIfAbsent(DEFAULT_PAGE_KEY, page);
         if (layoutId != null && !layoutId.isBlank()) {
-            String layoutKey = "__layout__:" + layoutId.trim().toLowerCase(Locale.ROOT);
-            boundPages.putIfAbsent(layoutKey, page);
+            map.putIfAbsent("__layout__:" + layoutId.trim().toLowerCase(Locale.ROOT), page);
         }
     }
 
     public @Nullable Page<?> page(@Nullable String sourceId) {
-        if (sourceId == null || sourceId.isBlank()) {
-            Tab<?> activeTab = tab(null);
-            if (activeTab != null && activeTab.selected().get() != null) {
-                String layoutKey = "__layout__:" + String.valueOf(activeTab.selected().get()).trim().toLowerCase(Locale.ROOT);
-                Page<?> layoutPage = boundPages.get(layoutKey);
-                if (layoutPage != null) {
-                    return layoutPage;
+        var map = boundPages;
+        if (map != null) {
+            if (sourceId == null || sourceId.isBlank()) {
+                Tab<?> activeTab = tab(null);
+                if (activeTab != null && activeTab.selected().get() != null) {
+                    String layoutKey = "__layout__:" + String.valueOf(activeTab.selected().get()).trim().toLowerCase(Locale.ROOT);
+                    Page<?> layoutPage = map.get(layoutKey);
+                    if (layoutPage != null) return layoutPage;
                 }
+                Page<?> def = map.get(DEFAULT_PAGE_KEY);
+                if (def != null) return def;
+            } else {
+                Page<?> p = map.get(sourceId.trim().toLowerCase(Locale.ROOT));
+                if (p != null) return p;
             }
-            Page<?> def = boundPages.get(DEFAULT_PAGE_KEY);
-            if (def != null) return def;
-            return parent != null ? parent.page(null) : null;
-        }
-        String key = sourceId.trim().toLowerCase(Locale.ROOT);
-        Page<?> p = boundPages.get(key);
-        if (p != null) {
-            return p;
         }
         return parent != null ? parent.page(sourceId) : null;
     }
 
     Map<String, Page<?>> boundPages() {
-        if (parent == null || parent.boundPages.isEmpty()) {
-            return boundPages;
-        }
-        Map<String, Page<?>> merged = new LinkedHashMap<>(parent.boundPages());
-        merged.putAll(boundPages);
+        var local = boundPages != null ? boundPages : Map.<String, Page<?>>of();
+        if (parent == null) return local;
+        Map<String, Page<?>> inherited = parent.boundPages();
+        if (inherited.isEmpty()) return local;
+        if (local.isEmpty()) return inherited;
+        Map<String, Page<?>> merged = new LinkedHashMap<>(inherited);
+        merged.putAll(local);
         return merged;
     }
 
@@ -706,7 +726,6 @@ public final class MenuSession {
         private @Nullable Consumer<WindowOutsideClick> outsideClickHandler;
         private @Nullable Consumer<WindowCloseReason> sessionEndHandler;
         private final Map<String, Tab<?>> tabs = new LinkedHashMap<>();
-        private final Map<String, Scroll<?>> scrolls = new LinkedHashMap<>();
 
         private Builder(@Nullable MenuSession parent) {
             this.parent = parent;
@@ -863,48 +882,21 @@ public final class MenuSession {
             return this;
         }
 
-        public Builder scroll(String id, Scroll<?> scroll) {
-            Objects.requireNonNull(scroll, "scroll");
-            String key = (id == null || id.isBlank()) ? DEFAULT_PAGE_KEY : id.trim().toLowerCase(Locale.ROOT);
-            this.scrolls.put(key, scroll);
-            return this;
-        }
-
         public MenuSession build() {
-            ConcurrentHashMap<String, Tab<?>> tabMap = new ConcurrentHashMap<>(Math.max(2, tabs.size()));
-            tabs.forEach((k, v) -> {
-                tabMap.put(k, v);
-                tabMap.putIfAbsent(DEFAULT_PAGE_KEY, v);
-            });
-            ConcurrentHashMap<String, Scroll<?>> scrollMap = new ConcurrentHashMap<>(Math.max(2, scrolls.size()));
-            scrolls.forEach((k, v) -> {
-                scrollMap.put(k, v);
-                scrollMap.putIfAbsent(DEFAULT_PAGE_KEY, v);
-            });
+            ConcurrentHashMap<String, Tab<?>> tabMap = null;
+            if (!tabs.isEmpty()) {
+                tabMap = new ConcurrentHashMap<>(Math.max(2, tabs.size()));
+                for (var e : tabs.entrySet()) {
+                    tabMap.put(e.getKey(), e.getValue());
+                    tabMap.putIfAbsent(DEFAULT_PAGE_KEY, e.getValue());
+                }
+            }
             return new MenuSession(
-                    parent,
-                    contextTag,
-                    resolvers.toArray(new TagResolver[0]),
-                    attributes,
-                    rawVars,
-                    loreVars,
-                    args,
-                    argumentTags,
-                    liveVarProvider,
-                    signals,
-                    viewerSignals,
-                    virtualInventories,
-                    windowCustomizer,
-                    initialPage,
-                    initialTab,
-                    sessionKind,
-                    offhandFrozen,
-                    outsideClickHandler,
-                    sessionEndHandler,
-                    null,
-                    tabMap,
-                    scrollMap
-            );
+                    parent, contextTag, resolvers.toArray(new TagResolver[0]),
+                    attributes, rawVars, loreVars, args, argumentTags, liveVarProvider,
+                    signals, viewerSignals, virtualInventories, windowCustomizer,
+                    initialPage, initialTab, sessionKind, offhandFrozen,
+                    outsideClickHandler, sessionEndHandler, null, tabMap, false);
         }
     }
 }

@@ -24,9 +24,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 public final class AetherDatabase implements AutoCloseable {
 
@@ -60,13 +58,16 @@ public final class AetherDatabase implements AutoCloseable {
         }
     }
 
+    private static final int CLOSING_BIT = Integer.MIN_VALUE;
+
     private final Path directory;
     private final DatabaseConfig config;
     private final SqlDialect dialect;
     private final String prefix;
     private final String poolName;
     private final SqlCodecRegistry codecs;
-    private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock(false);
+    private final AtomicInteger activeOps = new AtomicInteger(CLOSING_BIT);
+    private final Object closeMonitor = new Object();
     private final ReentrantLock writerLock = new ReentrantLock(false);
     private final ScopedValue<Scope> scope = ScopedValue.newInstance();
     private final List<SqlSession> readers = new ArrayList<>();
@@ -91,7 +92,7 @@ public final class AetherDatabase implements AutoCloseable {
         this.directory = Objects.requireNonNull(directory);
         this.config = Objects.requireNonNull(config);
         this.poolName = poolName == null || poolName.isBlank() ? "AetherDB" : poolName;
-        this.dialect = SqlDialect.from(config.databaseType());
+        this.dialect = config.dialect();
         this.mysqlRowAlias = this.dialect == SqlDialect.MYSQL;
         this.prefix = config.sanitizedTablePrefix();
         this.codecs = new SqlCodecRegistry(dialect, config.uuidMode(), codecs);
@@ -135,7 +136,6 @@ public final class AetherDatabase implements AutoCloseable {
     }
 
     public DatabaseConfig config() { return config; }
-    public DatabaseType type() { return config.databaseType(); }
     public SqlDialect dialect() { return dialect; }
     public UuidStorageMode uuidMode() { return config.uuidMode(); }
     public String tablePrefix() { return prefix; }
@@ -152,8 +152,6 @@ public final class AetherDatabase implements AutoCloseable {
         if (initialized) {
             return;
         }
-        Lock lock = lifecycle.writeLock();
-        lock.lock();
         try {
             if (dialect == SqlDialect.SQLITE) {
                 initializeSqlite();
@@ -182,12 +180,11 @@ public final class AetherDatabase implements AutoCloseable {
                 writeExecutor = virtualExecutor;
             }
             initialized = true;
+            activeOps.set(0);
         } catch (IOException ex) {
             throw new SQLException("Failed to create SQLite directory", ex);
         } catch (NoClassDefFoundError err) {
-            throw new SQLException("HikariCP is required for " + type() + " connections", err);
-        } finally {
-            lock.unlock();
+            throw new SQLException("HikariCP is required for " + dialect + " connections", err);
         }
     }
 
@@ -273,6 +270,22 @@ public final class AetherDatabase implements AutoCloseable {
         });
     }
 
+    private boolean enterOp() {
+        for (;;) {
+            int s = activeOps.get();
+            if (s < 0) return false;
+            if (activeOps.compareAndSet(s, s + 1)) return true;
+        }
+    }
+
+    private void exitOp() {
+        if (activeOps.decrementAndGet() == CLOSING_BIT) {
+            synchronized (closeMonitor) {
+                closeMonitor.notifyAll();
+            }
+        }
+    }
+
     private <T> T use(boolean write, SqlWriteWork<T> work) throws SQLException {
         if (scope.isBound()) {
             Scope enclosing = scope.get();
@@ -281,12 +294,10 @@ public final class AetherDatabase implements AutoCloseable {
             }
             return work.apply(enclosing.session());
         }
-        Lock lock = lifecycle.readLock();
-        lock.lock();
+        if (!enterOp()) {
+            throw new SQLException("AetherDatabase is closed or has not been initialized");
+        }
         try {
-            if (!initialized) {
-                throw new SQLException("AetherDatabase is closed or has not been initialized");
-            }
             if (pool != null) {
                 Semaphore permits = write ? writePermits : readPermits;
                 acquirePermit(permits, write ? "write connection" : "read connection");
@@ -322,7 +333,7 @@ public final class AetherDatabase implements AutoCloseable {
                 writerLock.unlock();
             }
         } finally {
-            lock.unlock();
+            exitOp();
         }
     }
 
@@ -499,33 +510,40 @@ public final class AetherDatabase implements AutoCloseable {
         if (writes != null) {
             writes.close();
         }
-        Lock lock = lifecycle.writeLock();
-        lock.lock();
-        try {
-            initialized = false;
-            for (SqlSession reader : readers) {
-                closeSqlite(reader);
-            }
-            readers.clear();
-            sqliteReaderPermits = null;
-            readPermits = null;
-            writePermits = null;
-            if (writer != null) {
-                try (var statement = writer.rawConnection().createStatement()) {
-                    statement.execute("PRAGMA wal_checkpoint(TRUNCATE)");
-                    statement.execute("PRAGMA optimize");
-                } catch (SQLException ex) {
-                    logShutdownFailure(ex);
+        initialized = false;
+        if ((activeOps.getAndUpdate(s -> s | CLOSING_BIT) & ~CLOSING_BIT) != 0) {
+            synchronized (closeMonitor) {
+                boolean interrupted = false;
+                while ((activeOps.get() & ~CLOSING_BIT) != 0) {
+                    try {
+                        closeMonitor.wait(50L);
+                    } catch (InterruptedException ex) {
+                        interrupted = true;
+                    }
                 }
-                closeSqlite(writer);
-                writer = null;
+                if (interrupted) Thread.currentThread().interrupt();
             }
-            if (pool != null) {
-                pool.close();
-                pool = null;
+        }
+        for (SqlSession reader : readers) {
+            closeSqlite(reader);
+        }
+        readers.clear();
+        sqliteReaderPermits = null;
+        readPermits = null;
+        writePermits = null;
+        if (writer != null) {
+            try (var statement = writer.rawConnection().createStatement()) {
+                statement.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+                statement.execute("PRAGMA optimize");
+            } catch (SQLException ex) {
+                logShutdownFailure(ex);
             }
-        } finally {
-            lock.unlock();
+            closeSqlite(writer);
+            writer = null;
+        }
+        if (pool != null) {
+            pool.close();
+            pool = null;
         }
     }
 

@@ -8,13 +8,14 @@ import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.paper.PaperDiagnostics;
 import com.aether.extension.OperationResult;
-import com.aether.prompt.DialogAdapter;
-import com.aether.prompt.AetherDialogs;
+import com.aether.dialog.DialogPresenter;
+import com.aether.dialog.QuickDialogs;
 import com.aether.text.TagArgs;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
+import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.time.Duration;
@@ -23,32 +24,12 @@ import java.util.Map;
 import java.util.Objects;
 
 /**
- * Optional zero-coupling bridges connecting {@code aether-command} v2 with {@code aether-config-paper},
- * {@code aether-prompt}, and {@code aether-extension}.
+ * Optional zero-coupling bridges connecting {@code aether-command} v2 with {@code aether-config},
+ * {@code aether-dialog}, and {@code aether-extension}.
  */
 public final class AetherCommandBridge {
 
-    private static final Map<String, String> SHORT_KEYS = Map.ofEntries(
-            Map.entry(CommandMessages.KEY_PLAYER_ONLY, "command.player-only"),
-            Map.entry(CommandMessages.KEY_NO_PERMISSION, "command.no-permission"),
-            Map.entry(CommandMessages.KEY_COOLDOWN, "command.cooldown"),
-            Map.entry(CommandMessages.KEY_CONFIRM_PROMPT, "command.confirm-prompt"),
-            Map.entry(CommandMessages.KEY_CONFIRM_DIALOG_TITLE, "command.confirm-dialog-title"),
-            Map.entry(CommandMessages.KEY_CONFIRM_DIALOG_BODY, "command.confirm-dialog-body"),
-            Map.entry(CommandMessages.KEY_CONFIRM_DIALOG_YES, "command.confirm-dialog-yes"),
-            Map.entry(CommandMessages.KEY_CONFIRM_DIALOG_NO, "command.confirm-dialog-no"),
-            Map.entry(CommandMessages.KEY_DISABLED, "command.disabled"),
-            Map.entry(CommandMessages.KEY_INVALID_ARG, "command.invalid-arg"),
-            Map.entry(CommandMessages.KEY_RICHTEXT_RAW_TOO_LONG, "command.richtext-raw-too-long"),
-            Map.entry(CommandMessages.KEY_RICHTEXT_TOO_SHORT, "command.richtext-too-short"),
-            Map.entry(CommandMessages.KEY_RICHTEXT_TOO_LONG, "command.richtext-too-long"),
-            Map.entry(CommandMessages.KEY_INTERNAL_ERROR, "command.internal-error"),
-            Map.entry(CommandMessages.KEY_HELP_HEADER, "command.help-header"),
-            Map.entry(CommandMessages.KEY_HELP_ENTRY, "command.help-entry"),
-            Map.entry(CommandMessages.KEY_HELP_EMPTY, "command.help-empty"),
-            Map.entry(CommandMessages.KEY_HELP_PREV, "command.help-prev"),
-            Map.entry(CommandMessages.KEY_HELP_NEXT, "command.help-next")
-    );
+    private static final String CMD_PREFIX = "aether.cmd.";
 
     private AetherCommandBridge() {
     }
@@ -116,26 +97,38 @@ public final class AetherCommandBridge {
                 if (bundle.hasKey(locale, key)) {
                     return key;
                 }
-                String shortKey = SHORT_KEYS.get(key);
-                if (shortKey == null && key.startsWith("aether.cmd.category.")) {
-                    shortKey = "command." + key.substring("aether.cmd.".length());
+                if (key.startsWith(CMD_PREFIX)) {
+                    String shortKey = "command." + key.substring(CMD_PREFIX.length());
+                    return bundle.hasKey(locale, shortKey) ? shortKey : null;
                 }
-                return shortKey != null && bundle.hasKey(locale, shortKey) ? shortKey : null;
+                return null;
             }
         };
     }
 
     /**
-     * Bridges {@code aether-prompt}'s Paper 26.3 native {@link DialogAdapter} into
+     * Bridges {@code aether-dialog}'s Paper 26.3 native {@link DialogPresenter} into
      * {@code @Confirm}.
      */
-    public static ConfirmUiProvider dialogConfirm(@Nullable DialogAdapter adapter) {
-        return (plugin, player, title, body, yesLabel, noLabel, timeoutSeconds, onConfirm) -> {
-            DialogAdapter.DialogOptions opts = DialogAdapter.DialogOptions.DEFAULT
-                    .withLifetime(Duration.ofSeconds(Math.max(5, timeoutSeconds)));
-            (adapter != null ? adapter : AetherDialogs.nativeDialogs()).showConfirm(
-                    plugin, player, title, body, yesLabel, noLabel, opts, onConfirm);
-            return true;
+    public static ConfirmUiProvider dialogConfirm(@Nullable DialogPresenter adapter) {
+        return new ConfirmUiProvider() {
+            @Override
+            public boolean showConfirm(Plugin plugin, Player player, Component title, Component body,
+                                       Component yesLabel, Component noLabel, int timeoutSeconds, Runnable onConfirm) {
+                return showConfirm(plugin, player, title, body, yesLabel, noLabel, timeoutSeconds, onConfirm, null);
+            }
+
+            @Override
+            public boolean showConfirm(Plugin plugin, Player player, Component title, Component body,
+                                       Component yesLabel, Component noLabel, int timeoutSeconds,
+                                       Runnable onConfirm, @Nullable Runnable onCancel) {
+                DialogPresenter.DialogOptions opts = DialogPresenter.DialogOptions.DEFAULT
+                        .withLifetime(Duration.ofSeconds(Math.max(1, timeoutSeconds)))
+                        .withOnCancel(onCancel);
+                (adapter != null ? adapter : QuickDialogs.paper()).showConfirm(
+                        plugin, player, title, body, yesLabel, noLabel, opts, onConfirm);
+                return true;
+            }
         };
     }
 

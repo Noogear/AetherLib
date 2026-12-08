@@ -1,0 +1,12 @@
+admin:
+  status-abi: "<gray>AetherLib ABI <white>{abi}</white></gray>"
+  status-plugins: "<gray>Plugins <white>{plugins}</white></gray>"
+  status-engines: "<gray>Engines <white>{engines}</white></gray>"
+  status-spatial: "<gray>pump=<white>{pump}</white> playerEntityTasks=<white>{tasks}</white> highFreqChannels=<white>{channels}</white> subscriptions=<white>{subs}</white></gray>"
+  status-packet-nodes: "<gray>CHUNK_ONLY=<white>{chunk_only}</white> NEAR_RADIUS=<white>{near_radius}</white></gray>"
+  status-packet-router: "<gray>PacketEvents ingress listeners <white>{listeners}</white>, virtual entities <white>{routes}</white> skipRate=<white>{skip_rate}</white></gray>"
+  world-backend: "<gray>World engine <white>{backend}</white></gray>"
+  world-capability: "<gray>{feature} <white>{status}</white></gray>"
+  placeholders-header: "<gray>Placeholder expansions <white>{count}</white></gray>"
+  placeholders-entry: "<gray>{id} exact=<white>{exact}</white> patterns=<white>{patterns}</white> papi=<white>{papi}</white> hit=<white>{hit}%</white> epochs=<white>{epochs}</white></gray>"
+  gc-caches-done: "<green>Cleared skin, protection, and placeholder caches</green>"

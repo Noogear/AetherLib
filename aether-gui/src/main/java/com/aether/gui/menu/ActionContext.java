@@ -219,10 +219,13 @@ public final class ActionContext {
         GuiItemSpec effective = expandedName != null && !expandedName.equals(procSpec.name())
                 ? GuiItemSpec.named(procSpec.material() != null ? procSpec.material() : "CLOCK", expandedName, procSpec.lore(), procSpec.glow())
                 : procSpec;
+        Component fallbackName = (registry.messages() != null && registry.messages().hasKey(locale, "aether.gui.processing"))
+                ? registry.messages().render(locale, "aether.gui.processing")
+                : Component.translatable("multiplayer.downloadingStats", NamedTextColor.YELLOW);
         return GuiItems.fromSpec(
                 effective,
                 Material.CLOCK,
-                Component.text("Processing...", NamedTextColor.YELLOW),
+                fallbackName,
                 List.of(),
                 false,
                 player

@@ -7,8 +7,9 @@ import com.aether.config.paper.PaperDiagnostics;
 import com.aether.gui.dialog.InteractionPromptService;
 import com.aether.gui.dialog.PromptThemeParser;
 import com.aether.gui.dialog.PromptThemeSpec;
-import com.aether.prompt.AetherDialogs;
-import com.aether.prompt.DialogAdapter;
+import com.aether.dialog.QuickDialogs;
+import com.aether.dialog.DialogPresenter;
+import com.aether.dialog.ScreenOpener;
 import com.aether.runtime.hub.AetherServiceHub;
 import net.momirealms.sparrow.ui.SparrowUI;
 import net.momirealms.sparrow.ui.window.Window;
@@ -44,7 +45,7 @@ public final class DeclarativeMenuHost {
     private final @Nullable Plugin plugin;
     private final MenuRegistry registry;
     private final @Nullable MenuDirectoryLoader loader;
-    private final @Nullable DialogAdapter dialogAdapter;
+    private final @Nullable DialogPresenter dialogAdapter;
     private final @Nullable InteractionPromptService prompts;
     private final @Nullable Path promptsFile;
     private final @Nullable ConfigManager promptsConfigManager;
@@ -65,7 +66,7 @@ public final class DeclarativeMenuHost {
             @Nullable Plugin plugin,
             MenuRegistry registry,
             @Nullable MenuDirectoryLoader loader,
-            @Nullable DialogAdapter dialogAdapter,
+            @Nullable DialogPresenter dialogAdapter,
             PromptThemeSpec initialTheme,
             @Nullable Path promptsFile,
             @Nullable ConfigManager promptsConfigManager,
@@ -84,8 +85,16 @@ public final class DeclarativeMenuHost {
         this.promptThemeOverride = promptThemeOverride;
         PromptThemeSpec safeTheme = applyOverride(initialTheme != null ? initialTheme : PromptThemeSpec.DEFAULT);
         this.registry.setPromptTheme(safeTheme);
-        this.registry.bindDialogAdapter(dialogAdapter);
-        this.prompts = plugin != null ? new InteractionPromptService(plugin, Objects.requireNonNull(dialogAdapter), this.registry) : null;
+        this.registry.bindDialogPresenter(dialogAdapter);
+        this.prompts = plugin != null ? new InteractionPromptService(plugin, this.registry) : null;
+        if (plugin != null && Bukkit.getServer() != null) {
+            var handle = ScreenOpener.Registry.forPlugin(plugin).register(plugin, "menu", (player, id, values, back) -> {
+                var session = MenuSession.builder().attr(MenuAction.BACK_HANDLER, back);
+                values.forEach(session::var);
+                return registry.open(id, player, session.build());
+            }, id -> registry.menu(id) != null);
+            AetherServiceHub.forPlugin(plugin).track(plugin, handle);
+        }
     }
 
     private PromptThemeSpec applyOverride(PromptThemeSpec base) {
@@ -106,11 +115,51 @@ public final class DeclarativeMenuHost {
         return registry;
     }
 
+    public com.aether.dialog.DeclarativeDialogHost mountConfirmDialog(Path directory, ResourceProvider resources,
+                                                                    MessageBundle messages) {
+        var owner = Objects.requireNonNull(plugin, "Confirmation dialogs require a plugin");
+        Path file = directory.resolve("confirm.yml");
+        if (!java.nio.file.Files.exists(file)) {
+            try (var source = resources.open("dialogs/confirm.yml")) {
+                if (source == null) throw new IllegalArgumentException("Missing bundled dialogs/confirm.yml");
+                java.nio.file.Files.createDirectories(directory);
+                java.nio.file.Files.copy(source, file);
+            } catch (java.io.IOException e) {
+                throw new java.io.UncheckedIOException(e);
+            }
+        }
+        var dialogs = com.aether.dialog.DialogModule.host(owner, directory, messages);
+        dialogs.registry().requireDialog("confirm");
+        dialogs.registry().registerActionHandle("menu:confirm", context -> {
+            if (!(context.value("confirm") instanceof Runnable action)) {
+                String key = (messages != null && messages.hasKey(context.locale(), "aether.gui.confirm_expired"))
+                        ? "aether.gui.confirm_expired" : "<lang:commands.failed>";
+                return com.aether.action.ActionResult.fail("NO_CONFIRMATION", key);
+            }
+            context.back();
+            action.run();
+            return com.aether.action.ActionResult.CONTINUE;
+        });
+        dialogs.registry().registerActionHandle("menu:sound", context -> {
+            String argument = context.variable("row.argument");
+            if (argument != null && !argument.isBlank()) {
+                MenuAction.compile("sound: " + argument, registry).executeForPlayer(context.player(), MenuSession.EMPTY, registry);
+            }
+            return com.aether.action.ActionResult.CONTINUE;
+        });
+        var diagnostics = dialogs.reload();
+        if (diagnostics.hasErrors()) {
+            dialogs.close();
+            throw new IllegalArgumentException(diagnostics.formatAll());
+        }
+        return dialogs;
+    }
+
     public @Nullable MenuDirectoryLoader loader() {
         return loader;
     }
 
-    public @Nullable DialogAdapter dialogAdapter() {
+    public @Nullable DialogPresenter dialogAdapter() {
         return dialogAdapter;
     }
 
@@ -416,7 +465,7 @@ public final class DeclarativeMenuHost {
             }
             registry.installAll(modules);
 
-            DialogAdapter adapter = plugin != null ? AetherDialogs.nativeDialogs() : null;
+            DialogPresenter adapter = plugin != null ? QuickDialogs.paper() : null;
 
             MenuDirectoryLoader loader = null;
             if (menusDir != null && configManager != null) {

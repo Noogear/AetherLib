@@ -1,11 +1,10 @@
 dependencies {
-    compileOnly(project(":aether-config-core"))
+    compileOnly(project(":aether-config"))
     compileOnly(libs.hikaricp) {
         exclude(group = "org.slf4j", module = "slf4j-api")
     }
 
-    testImplementation(project(":aether-config-core"))
-    testImplementation(project(":aether-config-yaml"))
+    testImplementation(project(":aether-config"))
     testAnnotationProcessor(project(":aether-database-apt"))
     testImplementation(libs.hikaricp) {
         exclude(group = "org.slf4j", module = "slf4j-api")

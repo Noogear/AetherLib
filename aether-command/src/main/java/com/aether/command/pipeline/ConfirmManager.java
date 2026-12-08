@@ -38,15 +38,6 @@ public final class ConfirmManager {
             this.expiresAt = expiresAt;
         }
 
-        public void onConfirm(@Nullable Runnable action) {
-            pending.computeIfPresent(key, (ignored, current) -> {
-                if (current == this) {
-                    this.action = action;
-                }
-                return current;
-            });
-        }
-
         public void expire() {
             remove(key, this);
         }
@@ -112,20 +103,5 @@ public final class ConfirmManager {
                 remove(key, confirmation);
             }
         });
-    }
-
-    public void clear(UUID senderId) {
-        if (senderId == null) {
-            return;
-        }
-        pending.forEach((key, confirmation) -> {
-            if (key.senderId().equals(senderId)) {
-                remove(key, confirmation);
-            }
-        });
-    }
-
-    public void clearAll() {
-        pending.forEach(this::remove);
     }
 }

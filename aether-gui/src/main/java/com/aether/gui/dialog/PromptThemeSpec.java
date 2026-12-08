@@ -6,7 +6,7 @@ import java.util.List;
 
 public record PromptThemeSpec(int defaultSlotStateTimeoutSeconds, GuiItemSpec processingItem) {
     public static final GuiItemSpec DEFAULT_PROCESSING_ITEM = GuiItemSpec.named(
-            "CLOCK", "<yellow>Processing...", List.of(), false);
+            "CLOCK", null, List.of(), false);
 
     public static final PromptThemeSpec DEFAULT = new PromptThemeSpec(5, DEFAULT_PROCESSING_ITEM);
 

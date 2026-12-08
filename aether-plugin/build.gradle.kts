@@ -2,7 +2,7 @@ val bundled by configurations.creating
 configurations.compileClasspath { extendsFrom(bundled) }
 
 dependencies {
-    rootProject.subprojects.filter { it != project && it.name != "aether-bom" && it.name != "aether-database-apt" }.forEach {
+    rootProject.subprojects.filter { it != project && it.name !in setOf("aether-bom", "aether-database-apt", "aether-dialog-canvas") }.forEach {
         bundled(project(it.path)) { isTransitive = false }
     }
     bundled(libs.sparrow.ui) { isTransitive = false }

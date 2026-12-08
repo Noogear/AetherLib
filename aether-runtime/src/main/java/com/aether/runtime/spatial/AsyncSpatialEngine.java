@@ -323,7 +323,10 @@ public final class AsyncSpatialEngine implements Listener, AutoCloseable {
         boolean required = !closed && !netty && players.get(slot.id) == slot
                 && (!subscribers.isEmpty() || slot.highFreq != null);
         if (required && slot.fallback == null) {
-            slot.fallback = StaggeredEntityPosePump.start(host, slot.player, period, at -> sample(slot, at), () -> retire(slot.player));
+            Location scratch = new Location(null, 0, 0, 0);
+            long delay = 1L + Math.floorMod(slot.player.getUniqueId().hashCode(), period);
+            slot.fallback = slot.player.getScheduler().runAtFixedRate(host,
+                    _ -> sample(slot, slot.player.getLocation(scratch)), () -> retire(slot.player), delay, period);
         } else if (!required && slot.fallback != null) {
             slot.fallback.cancel();
             slot.fallback = null;

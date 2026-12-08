@@ -42,6 +42,16 @@ public final class PacketItemFactory {
         this.skinService = skinService;
     }
 
+    public static com.github.retrooper.packetevents.protocol.player.TextureProperty toTextureProperty(SkinService.ResolvedSkin skin) {
+        return new com.github.retrooper.packetevents.protocol.player.TextureProperty("textures", skin.value(), skin.signature());
+    }
+
+    public static com.github.retrooper.packetevents.protocol.player.UserProfile buildUserProfile(
+            UUID entityUuid, @Nullable SkinService.ResolvedSkin skin) {
+        return new com.github.retrooper.packetevents.protocol.player.UserProfile(
+                entityUuid, "", skin != null ? List.of(toTextureProperty(skin)) : List.of());
+    }
+
     public void bindSkinService(@Nullable SkinService skinService) {
         this.skinService = skinService;
     }

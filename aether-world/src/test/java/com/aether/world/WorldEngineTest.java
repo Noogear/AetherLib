@@ -47,10 +47,10 @@ class WorldEngineTest {
     }
 
     @Test
-    void automaticModeFallsBackWhenServerClassesAreUnavailable() {
+    void automaticModeFallsBackWhenServerIsNotRunning() {
         var engine = new AetherWorldEngine(null, Runnable::run, config(WorldEngineConfig.Mode.AUTO));
         assertEquals("paper-api", engine.engineId());
-        assertTrue(engine.diagnostics().capabilities().get("CORE_CHUNK").contains("ClassNotFoundException"));
+        assertEquals("API fallback", engine.diagnostics().capabilities().get("CORE_CHUNK"));
         assertEquals("API fallback", engine.diagnostics().capabilities().get("FAST_WIPE"));
     }
 
@@ -122,8 +122,9 @@ class WorldEngineTest {
     @Test
     void schematicRotationAndClippingIsolateTheRetainedPalette(@TempDir Path directory) throws Exception {
         Path file = directory.resolve("structure.schem");
-        SpongeSchematicCodec.writeSpongeV2(file, 2, 1, 1, 0, 0, 0,
-                Map.of("minecraft:stone", 0, "minecraft:dirt", 1), new byte[]{0, 1});
+        SpongeSchematicCodec.writeSpongeV3(file, 2, 1, 1, 0, 0, 0,
+                Map.of("minecraft:stone", 0, "minecraft:dirt", 1), new byte[]{0, 1},
+                List.of(), List.of(), null, null, null);
         var engine = new AetherWorldEngine(null, Runnable::run, config(WorldEngineConfig.Mode.COMPATIBLE));
         World world = mock(World.class);
         when(world.getMaxHeight()).thenReturn(256);

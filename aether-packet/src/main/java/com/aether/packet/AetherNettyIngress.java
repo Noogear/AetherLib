@@ -37,6 +37,41 @@ public final class AetherNettyIngress extends PacketListenerAbstract implements 
     private EventManager manager;
     private PacketListenerCommon registered;
 
+    public static void installBootstrap(Plugin owner) {
+        var hub = AetherServiceHub.forPlugin(owner);
+        hub.engine(Bootstrap.class, host -> new Bootstrap(hub, host));
+    }
+
+    private static final class Bootstrap implements org.bukkit.event.Listener, AutoCloseable {
+        private final AetherServiceHub hub;
+        private final Plugin host;
+
+        Bootstrap(AetherServiceHub hub, Plugin host) {
+            this.hub = hub;
+            this.host = host;
+            host.getServer().getPluginManager().registerEvents(this, host);
+            if (host.getServer().getPluginManager().isPluginEnabled("packetevents")) sharedOrLocal(host).attach();
+        }
+
+        @org.bukkit.event.EventHandler
+        public void onEnable(org.bukkit.event.server.PluginEnableEvent event) {
+            if ("packetevents".equalsIgnoreCase(event.getPlugin().getName())) sharedOrLocal(host).attach();
+        }
+
+        @org.bukkit.event.EventHandler
+        public void onDisable(org.bukkit.event.server.PluginDisableEvent event) {
+            if ("packetevents".equalsIgnoreCase(event.getPlugin().getName())) {
+                var ingress = hub.findEngine(AetherNettyIngress.class);
+                if (ingress != null) ingress.detach();
+            }
+        }
+
+        @Override
+        public void close() {
+            org.bukkit.event.HandlerList.unregisterAll(this);
+        }
+    }
+
     public static AetherNettyIngress sharedOrLocal(Plugin owner) {
         var hub = AetherServiceHub.forPlugin(owner);
         PacketDispatcher.eventLoops(owner, 0);

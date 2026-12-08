@@ -3,6 +3,8 @@ package com.aether.text.placeholder;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.TextComponent;
+import net.kyori.adventure.text.format.Style;
 import net.kyori.adventure.text.minimessage.MiniMessage;
 import net.kyori.adventure.text.minimessage.tag.Tag;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
@@ -219,6 +221,12 @@ public final class CompiledPlaceholderTemplate {
     private final boolean hasAttributeTokens;
     private final Map<NativeKey, Integer> nativeTags;
     private final boolean requiresViewer;
+    private volatile @Nullable FastSplice cachedSplice;
+
+    private record FastSplice(@Nullable MiniMessage mm, @Nullable Component[] staticParts,
+                              int[] tokenIndices, Style[] tokenStyles) {
+        static final FastSplice UNSUPPORTED = new FastSplice(null, null, new int[0], new Style[0]);
+    }
 
     private CompiledPlaceholderTemplate(
             String raw,
@@ -271,7 +279,7 @@ public final class CompiledPlaceholderTemplate {
         if (marker == '<') {
             int colon = text.indexOf(':', open + 1);
             if (colon > open + 1 && colon - open <= 20
-                    && PlaceholderTagResolvers.isPapiTag(text.substring(open + 1, colon).toLowerCase(Locale.ROOT))) {
+                    && isPapiTag(text.substring(open + 1, colon).toLowerCase(Locale.ROOT))) {
                 return findClosingAngle(text, open);
             }
         }
@@ -546,6 +554,14 @@ public final class CompiledPlaceholderTemplate {
                 ? preEvaluatedValues
                 : evaluateTokenValues(backend, owner, viewer);
 
+        if (hasPercentTokens && !hasAttributeTokens && nativeTags.isEmpty()
+                && (extraResolvers == null || extraResolvers.length == 0)) {
+            FastSplice splice = resolveFastSplice(mm);
+            if (splice != null) {
+                return renderFastSplice(splice, values);
+            }
+        }
+
         String targetMarkup;
         if (!hasPercentTokens) {
             targetMarkup = raw;
@@ -802,10 +818,123 @@ public final class CompiledPlaceholderTemplate {
 
     private record NativeTagMatch(NativeKey key, CompiledToken token) { }
 
+    private @Nullable FastSplice resolveFastSplice(MiniMessage mm) {
+        FastSplice current = cachedSplice;
+        if (current == FastSplice.UNSUPPORTED) return null;
+        if (current != null && current.mm == mm) return current;
+        String lower = miniMessageBodyTemplate.toLowerCase(Locale.ROOT);
+        if (lower.contains("<gradient") || lower.contains("<rainbow")
+                || lower.contains("<transition") || lower.contains("<pride")) {
+            cachedSplice = FastSplice.UNSUPPORTED;
+            return null;
+        }
+        TagResolver.Builder tb = TagResolver.builder();
+        for (int i = 0; i < tokens.length; i++) {
+            tb.tag(syntheticTag(i), Tag.selfClosingInserting(Component.text("\uE000" + i + "\uE001")));
+        }
+        Component probe = mm.deserialize(miniMessageBodyTemplate, tb.build());
+        List<@Nullable Component> parts = new ArrayList<>(tokens.length * 2 + 1);
+        int[] tokIdx = new int[tokens.length];
+        Style[] tokStyle = new Style[tokens.length];
+        int[] seen = new int[1];
+        if (!flattenProbe(probe, Style.empty(), parts, tokIdx, tokStyle, seen) || seen[0] != tokens.length) {
+            cachedSplice = FastSplice.UNSUPPORTED;
+            return null;
+        }
+        FastSplice built = new FastSplice(mm, parts.toArray(Component[]::new), tokIdx, tokStyle);
+        cachedSplice = built;
+        return built;
+    }
+
+    private boolean flattenProbe(Component node, Style inherited, List<@Nullable Component> parts,
+                                 int[] tokIdx, Style[] tokStyle, int[] seen) {
+        Style effective = node.style().merge(inherited, Style.Merge.Strategy.IF_ABSENT_ON_TARGET);
+        if (node instanceof TextComponent tc) {
+            String content = tc.content();
+            if (content.length() >= 3 && content.charAt(0) == '\uE000' && content.charAt(content.length() - 1) == '\uE001') {
+                if (!tc.children().isEmpty() || seen[0] >= tokIdx.length) return false;
+                try {
+                    int idx = Integer.parseInt(content, 1, content.length() - 1, 10);
+                    if (idx < 0 || idx >= tokens.length) return false;
+                    tokIdx[seen[0]] = idx;
+                    tokStyle[seen[0]] = effective;
+                    seen[0]++;
+                    parts.add(null);
+                    return true;
+                } catch (NumberFormatException ignored) {
+                    return false;
+                }
+            }
+            if (content.indexOf('\uE000') >= 0 || content.indexOf('\uE001') >= 0) return false;
+            if (!content.isEmpty()) parts.add(Component.text(content, effective));
+        } else {
+            parts.add(node.children().isEmpty() ? node.style(effective) : node.children(List.of()).style(effective));
+        }
+        for (Component child : node.children()) {
+            if (!flattenProbe(child, effective, parts, tokIdx, tokStyle, seen)) return false;
+        }
+        return true;
+    }
+
+    private Component renderFastSplice(FastSplice splice, String[] values) {
+        Component[] parts = splice.staticParts;
+        int slot = 0;
+        if (parts.length == 1 && parts[0] == null) {
+            return styledToken(splice.tokenIndices[0], splice.tokenStyles[0], values);
+        }
+        var out = new ArrayList<Component>(parts.length);
+        for (Component part : parts) {
+            if (part != null) {
+                out.add(part);
+            } else {
+                out.add(styledToken(splice.tokenIndices[slot], splice.tokenStyles[slot], values));
+                slot++;
+            }
+        }
+        return Component.empty().children(out);
+    }
+
+    private Component styledToken(int idx, Style style, String[] values) {
+        String val = values[idx];
+        Component c = val != null ? LegacyTextConverter.toSafeComponent(val) : Component.text(tokens[idx].rawFallback);
+        if (style.isEmpty()) return c;
+        if (c instanceof TextComponent tc && tc.children().isEmpty() && tc.style().isEmpty()) {
+            return Component.text(tc.content(), style);
+        }
+        return Component.text("", style).append(c);
+    }
+
+    public static boolean isPapiTag(String name) {
+        return switch (name) {
+            case "papi", "papi_parsed", "owner_papi", "owner_papi_parsed", "viewer_papi",
+                 "viewer_papi_parsed", "rel_papi", "rel_papi_parsed" -> true;
+            default -> false;
+        };
+    }
+
+    static String joinArguments(ArgumentQueue args) {
+        String first = args.pop().value();
+        if (!args.hasNext()) return first.trim();
+        StringBuilder joined = new StringBuilder(first);
+        while (args.hasNext()) joined.append(':').append(args.pop().value());
+        return joined.toString().trim();
+    }
+
+    static @Nullable CompiledToken compileNativeToken(String name, String argument) {
+        String prefixed = switch (name) {
+            case "owner_papi", "owner_papi_parsed" -> "owner:" + argument;
+            case "viewer_papi", "viewer_papi_parsed" -> "viewer:" + argument;
+            case "rel_papi", "rel_papi_parsed" -> argument.regionMatches(true, 0, "rel_", 0, 4)
+                    ? argument : "rel_" + argument;
+            default -> argument;
+        };
+        return parseTokenBody(prefixed, '%' + argument + '%', false, true, 0);
+    }
+
     private record PreEvaluatedPapiResolver(Map<NativeKey, Integer> indexes, String[] values) implements TagResolver {
         @Override
         public boolean has(String name) {
-            return PlaceholderTagResolvers.isPapiTag(name);
+            return isPapiTag(name);
         }
 
         @Override
@@ -813,7 +942,7 @@ public final class CompiledPlaceholderTemplate {
             if (!arguments.hasNext()) {
                 return null;
             }
-            String argument = PlaceholderTagResolvers.joinArguments(arguments);
+            String argument = joinArguments(arguments);
             Integer index = indexes.get(new NativeKey(name, argument));
             if (index == null) {
                 return null;
@@ -832,7 +961,7 @@ public final class CompiledPlaceholderTemplate {
             return null;
         }
         String tagName = raw.substring(openIdx + 1, colon).trim().toLowerCase(Locale.ROOT);
-        if (!PlaceholderTagResolvers.isPapiTag(tagName)) {
+        if (!isPapiTag(tagName)) {
             return null;
         }
         String argument = raw.substring(colon + 1, closeIdx).trim();
@@ -840,13 +969,13 @@ public final class CompiledPlaceholderTemplate {
             String[] parsed = new String[1];
             MiniMessage.miniMessage().deserialize(raw.substring(openIdx, closeIdx + 1),
                     TagResolver.resolver(tagName, (args, context) -> {
-                        if (args.hasNext()) parsed[0] = PlaceholderTagResolvers.joinArguments(args);
+                        if (args.hasNext()) parsed[0] = joinArguments(args);
                         return Tag.selfClosingInserting(Component.empty());
                     }));
             if (parsed[0] == null) return null;
             argument = parsed[0];
         }
-        CompiledToken token = PlaceholderTagResolvers.compileToken(tagName, argument);
+        CompiledToken token = compileNativeToken(tagName, argument);
         return token == null ? null : new NativeTagMatch(new NativeKey(tagName, argument), token);
     }
 

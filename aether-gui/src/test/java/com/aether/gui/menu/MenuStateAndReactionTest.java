@@ -5,7 +5,7 @@ import com.aether.config.core.ConfigManager;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.yaml.YamlFormat;
 import com.aether.gui.window.SparrowWindows;
-import com.aether.prompt.DialogAdapter;
+import com.aether.dialog.DialogPresenter;
 import com.aether.text.placeholder.PlaceholderEvalScope;
 import io.papermc.paper.threadedregions.scheduler.EntityScheduler;
 import net.kyori.adventure.text.Component;
@@ -265,11 +265,11 @@ class MenuStateAndReactionTest {
         ContextKey<String> entry = ContextKey.of("entry", String.class);
         Player viewer = viewer();
         AtomicReference<Object[]> shown = new AtomicReference<>();
-        DialogAdapter adapter = proxy(DialogAdapter.class, (obj, method, args) -> {
+        DialogPresenter adapter = proxy(DialogPresenter.class, (obj, method, args) -> {
             if (method.getName().equals("showConfirm")) shown.set(args);
             return null;
         });
-        MenuRegistry registry = new MenuRegistry(proxy(Plugin.class, (obj, method, args) -> null)).bindDialogAdapter(adapter);
+        MenuRegistry registry = new MenuRegistry(proxy(Plugin.class, (obj, method, args) -> null)).bindDialogPresenter(adapter);
         List<String> trace = new ArrayList<>();
         registry.registerAction("shop:buy", ctx -> {
             trace.add(ctx.require(entry) + " " + ctx.arg(0));
@@ -299,11 +299,11 @@ class MenuStateAndReactionTest {
         assertEquals("Buy Flower", PlainTextComponentSerializer.plainText().serialize((Component) show[2]));
         assertEquals("For Target Name at 25", PlainTextComponentSerializer.plainText().serialize((Component) show[3]));
         ((Runnable) show[7]).run();
-        ((DialogAdapter.DialogOptions) show[6]).onCancel().run();
+        ((DialogPresenter.DialogOptions) show[6]).onCancel().run();
         assertEquals(List.of("flower 25%"), trace);
 
         open.executeWithResult(null, viewer, caller, registry);
-        ((DialogAdapter.DialogOptions) shown.get()[6]).onCancel().run();
+        ((DialogPresenter.DialogOptions) shown.get()[6]).onCancel().run();
         assertEquals(List.of("flower 25%", "cancel"), trace);
 
         // Dialog cancel with 'back' reopens parent window; confirm with 'back' + 'call: {0}' does not race parent.open()
@@ -332,7 +332,7 @@ class MenuStateAndReactionTest {
                 """));
         shown.set(null);
         backConfirm.openOrNavigate(dialogParent, viewer, caller.child().args(List.of("shop:buy 10%", "T", "B")).build());
-        ((DialogAdapter.DialogOptions) shown.get()[6]).onCancel().run();
+        ((DialogPresenter.DialogOptions) shown.get()[6]).onCancel().run();
         assertEquals(1, parentReopened.get());
 
         shown.set(null);

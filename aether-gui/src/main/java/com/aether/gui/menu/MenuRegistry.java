@@ -3,7 +3,7 @@ package com.aether.gui.menu;
 import com.aether.action.ReactionSpec;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.view.ConfigSection;
-import com.aether.prompt.DialogAdapter;
+import com.aether.dialog.DialogPresenter;
 import com.aether.gui.dialog.PromptThemeSpec;
 import com.aether.item.GuiItemSpec;
 import com.aether.text.MiniMessageLinter;
@@ -64,7 +64,7 @@ public final class MenuRegistry {
     private volatile MenuParser.MenuDefaults menuDefaults = MenuParser.MenuDefaults.DEFAULT;
     private volatile @Nullable BiPredicate<Player, String> soundPresetPlayer;
     private volatile PromptThemeSpec promptTheme = PromptThemeSpec.DEFAULT;
-    private volatile @Nullable DialogAdapter dialogAdapter;
+    private volatile @Nullable DialogPresenter dialogAdapter;
 
     public MenuRegistry() {
     }
@@ -142,12 +142,12 @@ public final class MenuRegistry {
         return promptTheme;
     }
 
-    MenuRegistry bindDialogAdapter(@Nullable DialogAdapter adapter) {
+    MenuRegistry bindDialogPresenter(@Nullable DialogPresenter adapter) {
         this.dialogAdapter = adapter;
         return this;
     }
 
-    @Nullable DialogAdapter dialogAdapter() {
+    @Nullable DialogPresenter dialogAdapter() {
         return dialogAdapter;
     }
 
@@ -431,16 +431,6 @@ public final class MenuRegistry {
         return withPlaceholders(() -> compiled.test(player, session != null ? session : MenuSession.EMPTY));
     }
 
-    public MenuRegistry registerSharedSubPane(char symbol, Pane sharedPane) {
-        sharedSubPanes.put(symbol, Objects.requireNonNull(sharedPane, "sharedPane"));
-        return this;
-    }
-
-    public MenuRegistry registerSharedSubPane(String menuId, char symbol, Pane sharedPane) {
-        scopedSubPanes.put(signalKey(menuId, symbol), Objects.requireNonNull(sharedPane, "sharedPane"));
-        return this;
-    }
-
     public MenuRegistry bindSignals(String menuId, char symbol, Signal<?>... signals) {
         symbolSignals.put(signalKey(menuId, symbol), signals != null ? signals : new Signal<?>[0]);
         return this;
@@ -467,6 +457,30 @@ public final class MenuRegistry {
     public @Nullable CompiledMenu menu(String id) {
         if (id == null) return null;
         return menus.get(id.trim().toLowerCase(Locale.ROOT));
+    }
+
+    public boolean openDialogConfirmation(@Nullable Window parent, Player player, MenuSession session) {
+        return openDialogConfirmation(parent, null, player, session);
+    }
+
+    public boolean openDialogConfirmation(@Nullable Window parent, @Nullable ItemClick click, Player player, MenuSession session) {
+        if (plugin == null || org.bukkit.Bukkit.getServer() == null) return false;
+        Runnable back = parent == null ? session.get(MenuAction.BACK_HANDLER) : () -> {
+            if (player.isOnline()) parent.open();
+        };
+        String action = session.resolveConditionValue("0", player);
+        List<String> actionTokens = action == null ? List.of() : MenuAction.splitTokens(action);
+        String actionId = actionTokens.isEmpty() ? "" : actionTokens.getFirst().toLowerCase(Locale.ROOT);
+        List<String> actionArgs = actionTokens.size() > 1 ? List.copyOf(actionTokens.subList(1, actionTokens.size())) : List.of();
+        var variables = new java.util.HashMap<String, Object>(session.exportVariables(player));
+        variables.put("0", action == null ? "" : action);
+        variables.put("1", com.aether.item.GuiItems.mmWithPlaceholders(player, player, "{1}", session.resolveResolvers(player)));
+        variables.put("2", com.aether.item.GuiItems.mmWithPlaceholders(player, player, "{2}", session.resolveResolvers(player)));
+        variables.put("3", session.resolveConditionValue("3", player));
+        variables.put("confirm", (Runnable) () -> {
+            if (!actionId.isEmpty()) invokeActionNormalized(actionId, actionArgs, click, player, session);
+        });
+        return com.aether.dialog.ScreenOpener.Registry.forPlugin(plugin).open(plugin, player, "dialog", "confirm", variables, back);
     }
 
     public @Nullable MenuSpec menuSpec(String id) {
@@ -657,7 +671,19 @@ public final class MenuRegistry {
                 case "open" -> {
                     List<String> tokens = MenuAction.splitTokens(payload);
                     String target = tokens.isEmpty() ? "" : tokens.getFirst().toLowerCase(Locale.ROOT);
-                    if (!hasAction("open:" + target) && !knownMenuIds.contains(target)) {
+                    if (target.startsWith("dialog:")) {
+                        if (plugin != null) {
+                            var openerRegistry = com.aether.dialog.ScreenOpener.Registry.forPlugin(plugin);
+                            if (openerRegistry.hasChannel(plugin, "dialog")
+                                    && !openerRegistry.exists(plugin, "dialog", target.substring(7))) {
+                                warnings.add(origin + " opens unknown dialog '" + target.substring(7) + "'");
+                            }
+                        }
+                        break;
+                    }
+                    boolean mountedConfirm = "confirm".equals(target) && (plugin == null
+                            || com.aether.dialog.ScreenOpener.Registry.forPlugin(plugin).exists(plugin, "dialog", "confirm"));
+                    if (!mountedConfirm && !hasAction("open:" + target) && !knownMenuIds.contains(target)) {
                         warnings.add(origin + " opens unknown menu '" + target + "'");
                     }
                     if ("confirm".equals(target)) {
@@ -669,7 +695,7 @@ public final class MenuRegistry {
                     if (MenuAction.compile(raw, this) == MenuAction.NOOP) warnings.add(origin + " has invalid state action");
                 }
                 case "close", "back", "refresh", "return", "break", "clear-state", "sound", "tell", "actionbar",
-                     "title", "page", "tab", "layout", "shape", "scroll", "cost", "delay", "command", "console" -> {}
+                     "title", "page", "tab", "layout", "shape", "delay", "command", "console" -> {}
                 default -> {
                     if (!hasActionPrefix(prefix)) validateActionTarget(origin, raw, warnings);
                 }

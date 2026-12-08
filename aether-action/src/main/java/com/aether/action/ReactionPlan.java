@@ -81,6 +81,24 @@ public final class ReactionPlan {
         return steps.length == 0 ? ActionResult.CONTINUE : executeFrom(0, ctx);
     }
 
+    public ReactionPlan prepare(EvalContext context, java.util.function.UnaryOperator<Action> prepare) {
+        List<Step> selected = new ArrayList<>(steps.length);
+        int pc = 0;
+        while (pc < steps.length) {
+            switch (steps[pc++]) {
+                case Step.Branch branch -> {
+                    if (!branch.condition().test(context)) pc = branch.otherwise();
+                }
+                case Step.Jump jump -> pc = jump.target();
+                case Step.Execute step -> {
+                    selected.add(new Step.Execute(prepare.apply(step.action())));
+                    if (step.action() == Action.STOP) return new ReactionPlan(selected.toArray(Step[]::new));
+                }
+            }
+        }
+        return new ReactionPlan(selected.toArray(Step[]::new));
+    }
+
     private ActionResult executeFrom(int startPc, EvalContext ctx) {
         int pc = startPc;
         while (pc < steps.length) {
@@ -96,10 +114,22 @@ public final class ReactionPlan {
                     if (res instanceof ActionResult.Stop || res instanceof ActionResult.Fail) {
                         return res;
                     }
+                    if (res instanceof ActionResult.Pending pending) {
+                        int resumePc = pc;
+                        pending.completion().whenComplete((completion, error) -> {
+                            var result = error != null ? ActionResult.fail("DEFERRED_ACTION_FAILED", null)
+                                    : completion instanceof ActionResult.Continue ? executeFrom(resumePc, ctx) : completion;
+                            if (!result.suspended()) ctx.onDeferredReactionComplete(result);
+                        });
+                        return res;
+                    }
                     if (res instanceof ActionResult.Delay delay) {
-                        if (pc < steps.length) {
+                        if (pc < steps.length || ctx.handleTrailingReactionDelay()) {
                             int resumePc = pc;
-                            Action.scheduleResume(ctx, delay.ticks(), () -> executeFrom(resumePc, ctx));
+                            ctx.scheduleReactionContinuation(delay.ticks(), () -> {
+                                var result = executeFrom(resumePc, ctx);
+                                if (!result.suspended()) ctx.onDeferredReactionComplete(result);
+                            });
                         }
                         return res;
                     }

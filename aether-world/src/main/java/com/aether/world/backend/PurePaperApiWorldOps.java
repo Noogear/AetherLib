@@ -2,12 +2,9 @@ package com.aether.world.backend;
 
 import com.aether.world.api.BiomeFillOptions;
 import org.bukkit.Chunk;
-import org.bukkit.Material;
-
-import java.util.EnumMap;
-import java.util.Map;
 import org.bukkit.World;
 
+/** Lean Paper-API fallback backend used when direct MC 26.3 access is disabled or unavailable on a fork. */
 public final class PurePaperApiWorldOps {
     private PurePaperApiWorldOps() {}
 
@@ -29,25 +26,5 @@ public final class PurePaperApiWorldOps {
                 }
             }
         }
-    }
-    public static Map<Material, Long> countBlocks(Chunk chunk) {
-        var snapshot = chunk.getChunkSnapshot(false, false, false);
-        World world = chunk.getWorld();
-        Map<Material, Long> counts = new EnumMap<>(Material.class);
-        int minY = world.getMinHeight();
-        for (int y0 = minY; y0 < world.getMaxHeight(); y0 += 16) {
-            if (snapshot.isSectionEmpty((y0 - minY) >> 4)) {
-                counts.merge(Material.AIR, 4096L, Long::sum);
-                continue;
-            }
-            for (int y = y0; y < y0 + 16; y++) {
-                for (int z = 0; z < 16; z++) {
-                    for (int x = 0; x < 16; x++) {
-                        counts.merge(snapshot.getBlockType(x, y, z), 1L, Long::sum);
-                    }
-                }
-            }
-        }
-        return counts;
     }
 }

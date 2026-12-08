@@ -14,11 +14,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.aether.world.api.ChunkWipeOptions;
 import com.aether.world.api.BiomeFillOptions;
 import com.aether.world.api.BiomeFillResult;
-import com.aether.world.api.BlockCountResult;
-import com.aether.world.api.BulkBlockPlan;
-import com.aether.world.backend.PaperReflectiveBridge;
-import com.aether.world.backend.PaperReflectiveWorldOps;
-import com.aether.world.backend.ClientChunkRefresher;
+import com.aether.world.backend.PaperDirectWorldOps;
 import com.aether.world.backend.PurePaperApiWorldOps;
 import com.aether.world.dispatch.RegionChunkDispatcher;
 import io.papermc.paper.registry.RegistryAccess;
@@ -134,8 +130,7 @@ public final class AetherWorldEngine  {
 
     final WorldEngineConfig config;
     final RegionChunkDispatcher dispatcher;
-    private final PaperReflectiveBridge bridge;
-    final PaperReflectiveWorldOps reflectiveOps;
+    final PaperDirectWorldOps directOps;
 
     public AetherWorldEngine(Plugin plugin, java.util.concurrent.Executor compute, WorldEngineConfig config) {
         this.plugin = plugin;
@@ -143,8 +138,7 @@ public final class AetherWorldEngine  {
         this.compute = compute;
         this.config = config;
         this.dispatcher = new RegionChunkDispatcher(scheduler);
-        this.bridge = new PaperReflectiveBridge(config.mode() != WorldEngineConfig.Mode.COMPATIBLE);
-        this.reflectiveOps = new PaperReflectiveWorldOps(bridge, scheduler);
+        this.directOps = new PaperDirectWorldOps(config.mode() != WorldEngineConfig.Mode.COMPATIBLE, scheduler);
         this.chunksPerTick = Math.max(1, config.writeChunksPerTick());
         this.pasteTimeBudgetMs = Math.max(0, config.writeTimeBudgetMs());
         int cap = Math.max(1, config.schematicCacheSize());
@@ -166,14 +160,14 @@ public final class AetherWorldEngine  {
         AtomicInteger accelerated = new AtomicInteger();
         return dispatcher.dispatch(world, chunks, chunksPerTick, pasteTimeBudgetMs, options.onlyLoaded(),
                 options.generateMissing(), chunk -> {
-                    if (reflectiveOps.fillBiomes(chunk, options)) {
+                    if (directOps.fillBiomes(chunk, options)) {
                         accelerated.incrementAndGet();
                     } else {
                         PurePaperApiWorldOps.fillBiomes(chunk, options);
                     }
                     affected.add(com.aether.runtime.spatial.BlockPos.packChunkKey(chunk.getX(), chunk.getZ()));
                     if (options.refreshClients()) {
-                        ClientChunkRefresher.refreshLoadedChunkOnOwningThread(world, chunk);
+                        directOps.resendBiomes(world, chunk);
                     }
                     return CompletableFuture.completedFuture(null);
                 }).thenApply(ignored -> new BiomeFillResult(backendFor(accelerated.get(), affected.size()), affected,
@@ -181,79 +175,11 @@ public final class AetherWorldEngine  {
     }
 
     public WorldEngineDiagnostics diagnostics() {
-        return bridge.diagnostics();
+        return directOps.diagnostics();
     }
 
     private static String backendFor(int accelerated, int total) {
-        return accelerated == 0 ? "paper-api" : accelerated == total ? "paper-reflective" : "mixed";
-    }
-
-    public CompletableFuture<BlockCountResult> countBlocks(World world, Collection<Long> chunkKeys,
-                                                            boolean onlyLoaded) {
-        long start = System.nanoTime();
-        var counts = new java.util.concurrent.ConcurrentHashMap<Material, Long>();
-        AtomicInteger count = new AtomicInteger();
-        AtomicInteger accelerated = new AtomicInteger();
-        return dispatcher.dispatch(world, new LinkedHashSet<>(chunkKeys), chunksPerTick, pasteTimeBudgetMs,
-                onlyLoaded, false, chunk -> {
-                    var local = reflectiveOps.countBlocks(chunk);
-                    if (local == null) {
-                        local = PurePaperApiWorldOps.countBlocks(chunk);
-                    } else {
-                        accelerated.incrementAndGet();
-                    }
-                    local.forEach((material, amount) -> counts.merge(material, amount, Long::sum));
-                    count.incrementAndGet();
-                    return CompletableFuture.completedFuture(null);
-                }).thenApply(ignored -> new BlockCountResult(backendFor(accelerated.get(), count.get()), counts,
-                        count.get(), (System.nanoTime() - start) / 1_000_000L));
-    }
-
-    public CompletableFuture<PasteResult> bulkSet(World world, BulkBlockPlan plan) {
-        long start = System.nanoTime();
-        Map<Long, ChunkBucket> buckets = new LinkedHashMap<>();
-        for (var block : plan.blocks()) {
-            validateY(world, block.y());
-            var bucket = buckets.computeIfAbsent(com.aether.runtime.spatial.BlockPos.packChunkKey(
-                    block.x() >> 4, block.z() >> 4), ignored -> new ChunkBucket());
-            var target = block.data().getMaterial().isSolid() || block.data().getMaterial().isAir()
-                    ? bucket.solidVoxels() : bucket.attachedVoxels();
-            target.add(new PlacedVoxel(block.x(), block.y(), block.z(), block.data()));
-        }
-        for (var state : plan.blockEntities()) {
-            validateY(world, state.y());
-            buckets.computeIfAbsent(com.aether.runtime.spatial.BlockPos.packChunkKey(state.x() >> 4, state.z() >> 4),
-                    ignored -> new ChunkBucket()).blockEntities().add(
-                            new PlacedBlockEntity(state.x(), state.y(), state.z(), state.id(), state.nbt()));
-        }
-        for (var entity : plan.entities()) {
-            if (!Double.isFinite(entity.x()) || !Double.isFinite(entity.y()) || !Double.isFinite(entity.z())) {
-                throw new IllegalArgumentException("Invalid entity coordinates");
-            }
-            validateY(world, (int) Math.floor(entity.y()));
-            buckets.computeIfAbsent(com.aether.runtime.spatial.BlockPos.packChunkKey(
-                    (int) Math.floor(entity.x()) >> 4, (int) Math.floor(entity.z()) >> 4),
-                    ignored -> new ChunkBucket()).entities().add(
-                            new PlacedEntity(entity.x(), entity.y(), entity.z(), entity.id(), entity.nbt()));
-        }
-        var affected = new LinkedHashSet<Long>();
-        CompletableFuture<Void> biomes = CompletableFuture.completedFuture(null);
-        for (BiomeFillOptions fill : plan.biomes()) {
-            biomes = biomes.thenCompose(ignored -> fillBiomes(world, fill).thenAccept(result ->
-                    affected.addAll(result.affectedChunks())));
-        }
-        return biomes.thenCompose(ignored -> executePastePlan(world, SchematicPasteOptions.DEFAULT,
-                new PastePlan(buckets, null, Map.of(), null), start)).thenApply(result -> {
-            affected.addAll(result.affectedChunks());
-            return new PasteResult(result.blocksPlaced(), result.entitiesSpawned(), result.elapsedMillis(),
-                    affected, null, result.blockCounts(), result.pastedBounds());
-        });
-    }
-
-    private static void validateY(World world, int y) {
-        if (y < world.getMinHeight() || y >= world.getMaxHeight()) {
-            throw new IllegalArgumentException("Block height is outside the world: " + y);
-        }
+        return accelerated == 0 ? "paper-api" : accelerated == total ? "paper-direct" : "mixed";
     }
 
     public String engineId() {
@@ -286,34 +212,50 @@ public final class AetherWorldEngine  {
             int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
             int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
 
+            int normRot = ((opts.rotationDegrees() % 360) + 360) % 360;
+            int worldMinY = world.getMinHeight();
+            int worldMaxY = world.getMaxHeight();
+            String lastStateStr = null;
+            BlockData lastBd = null;
+            boolean lastInvalid = false;
+
             for (SpongeSchematicCodec.Voxel voxel : parsed.nonAirVoxels()) {
-                int[] rot = rotate(voxel.dx(), voxel.dz(), opts.rotationDegrees());
-                int wx = originX + rot[0];
+                int rx = rotateX(voxel.dx(), voxel.dz(), normRot);
+                int rz = rotateZ(voxel.dx(), voxel.dz(), normRot);
+                int wx = originX + rx;
                 int wy = originY + voxel.dy();
-                int wz = originZ + rot[1];
-                if (wy < world.getMinHeight() || wy >= world.getMaxHeight()) {
+                int wz = originZ + rz;
+                if (wy < worldMinY || wy >= worldMaxY) {
                     continue;
                 }
                 if (bounds != null && !bounds.contains(wx, wy, wz)) {
                     continue;
                 }
-                if (bedrockAnchor == null && "minecraft:bedrock".equals(voxel.blockDataString())) {
-                    bedrockAnchor = new int[]{rot[0], voxel.dy(), rot[1]};
+                String stateStr = voxel.blockDataString();
+                if (bedrockAnchor == null && "minecraft:bedrock".equals(stateStr)) {
+                    bedrockAnchor = new int[]{rx, voxel.dy(), rz};
                 }
-                BlockData bd = blockDataCache.computeIfAbsent(voxel.blockDataString(), s -> {
-                    try {
-                        BlockData created = Bukkit.createBlockData(s);
-                        if (structRot != StructureRotation.NONE) {
-                            created = created.clone();
-                            created.rotate(structRot);
+                BlockData bd;
+                if (stateStr == lastStateStr) {
+                    if (lastInvalid) continue;
+                    bd = lastBd;
+                } else {
+                    bd = blockDataCache.computeIfAbsent(stateStr, s -> {
+                        try {
+                            BlockData created = Bukkit.createBlockData(s);
+                            if (structRot != StructureRotation.NONE) {
+                                created = created.clone();
+                                created.rotate(structRot);
+                            }
+                            return created;
+                        } catch (IllegalArgumentException ex) {
+                            return null;
                         }
-                        return created;
-                    } catch (IllegalArgumentException ex) {
-                        return null;
-                    }
-                });
-                if (bd == null) {
-                    continue;
+                    });
+                    lastStateStr = stateStr;
+                    lastBd = bd;
+                    lastInvalid = (bd == null);
+                    if (bd == null) continue;
                 }
                 minX = Math.min(minX, wx);
                 minY = Math.min(minY, wy);
@@ -333,11 +275,10 @@ public final class AetherWorldEngine  {
             if (!opts.ignoreAir() && !parsed.airVoxels().isEmpty()) {
                 BlockData airData = Material.AIR.createBlockData();
                 for (SpongeSchematicCodec.Voxel air : parsed.airVoxels()) {
-                    int[] rot = rotate(air.dx(), air.dz(), opts.rotationDegrees());
-                    int wx = originX + rot[0];
+                    int wx = originX + rotateX(air.dx(), air.dz(), normRot);
                     int wy = originY + air.dy();
-                    int wz = originZ + rot[1];
-                    if (wy < world.getMinHeight() || wy >= world.getMaxHeight()) {
+                    int wz = originZ + rotateZ(air.dx(), air.dz(), normRot);
+                    if (wy < worldMinY || wy >= worldMaxY) {
                         continue;
                     }
                     if (bounds != null && !bounds.contains(wx, wy, wz)) {
@@ -356,11 +297,10 @@ public final class AetherWorldEngine  {
             }
 
             for (SpongeSchematicCodec.ParsedBlockEntity be : parsed.blockEntities()) {
-                int[] rot = rotate(be.dx(), be.dz(), opts.rotationDegrees());
-                int wx = originX + rot[0];
+                int wx = originX + rotateX(be.dx(), be.dz(), normRot);
                 int wy = originY + be.dy();
-                int wz = originZ + rot[1];
-                if (wy < world.getMinHeight() || wy >= world.getMaxHeight()) {
+                int wz = originZ + rotateZ(be.dx(), be.dz(), normRot);
+                if (wy < worldMinY || wy >= worldMaxY) {
                     continue;
                 }
                 if (bounds != null && !bounds.contains(wx, wy, wz)) {
@@ -373,11 +313,10 @@ public final class AetherWorldEngine  {
 
             if (opts.copyEntities()) {
                 for (SpongeSchematicCodec.ParsedEntity ent : parsed.entities()) {
-                    double[] rot = rotateDouble(ent.dx(), ent.dz(), opts.rotationDegrees());
-                    double wx = originX + rot[0];
+                    double wx = originX + rotateDoubleX(ent.dx(), ent.dz(), normRot);
                     double wy = originY + ent.dy();
-                    double wz = originZ + rot[1];
-                    if (wy < world.getMinHeight() || wy >= world.getMaxHeight()) {
+                    double wz = originZ + rotateDoubleZ(ent.dx(), ent.dz(), normRot);
+                    if (wy < worldMinY || wy >= worldMaxY) {
                         continue;
                     }
                     int bx = (int) Math.floor(wx);
@@ -394,11 +333,10 @@ public final class AetherWorldEngine  {
             if (opts.copyBiomes() && !parsed.biomes().isEmpty()) {
                 Map<String, Biome> biomeCache = new HashMap<>();
                 for (SpongeSchematicCodec.ParsedBiome pb : parsed.biomes()) {
-                    int[] rot = rotate(pb.dx(), pb.dz(), opts.rotationDegrees());
-                    int wx = originX + rot[0];
-                    int wz = originZ + rot[1];
+                    int wx = originX + rotateX(pb.dx(), pb.dz(), normRot);
+                    int wz = originZ + rotateZ(pb.dx(), pb.dz(), normRot);
                     int wy = pb.dy() == Integer.MIN_VALUE ? Integer.MIN_VALUE : originY + pb.dy();
-                    if (wy != Integer.MIN_VALUE && (wy < world.getMinHeight() || wy >= world.getMaxHeight())) {
+                    if (wy != Integer.MIN_VALUE && (wy < worldMinY || wy >= worldMaxY)) {
                         continue;
                     }
                     if (bounds != null && (wy != Integer.MIN_VALUE ? !bounds.contains(wx, wy, wz) : !bounds.contains(wx, wz))) {
@@ -436,10 +374,14 @@ public final class AetherWorldEngine  {
             ChunkBucket bucket = byChunk.get(chunkKey(chunk.getX(), chunk.getZ()));
             applyChunkBiomes(world, bucket.biomes());
             var solids = bucket.solidVoxels();
-            if (reflectiveOps.canWriteBlocks() && !solids.isEmpty()) {
-                var accelerated = reflectiveOps.writeBlocks(chunk, solids.stream()
-                        .map(v -> new BulkBlockPlan.BlockWrite(v.worldX(), v.worldY(), v.worldZ(), v.blockData()))
-                        .toList());
+            if (directOps.canWriteBlocks() && !solids.isEmpty()) {
+                var accelerated = directOps.writeBlocks(chunk, new PaperDirectWorldOps.BlockWriteBatch() {
+                    @Override public int size() { return solids.size(); }
+                    @Override public int x(int i) { return solids.get(i).worldX(); }
+                    @Override public int y(int i) { return solids.get(i).worldY(); }
+                    @Override public int z(int i) { return solids.get(i).worldZ(); }
+                    @Override public BlockData data(int i) { return solids.get(i).blockData(); }
+                });
                 if (accelerated != null) {
                     return accelerated.thenRun(() -> totalPlaced.addAndGet(solids.size()));
                 }
@@ -849,23 +791,39 @@ public final class AetherWorldEngine  {
         };
     }
 
-    static int[] rotate(int dx, int dz, int degrees) {
-        int normalized = ((degrees % 360) + 360) % 360;
-        return switch (normalized) {
-            case 90 -> new int[]{-dz, dx};
-            case 180 -> new int[]{-dx, -dz};
-            case 270 -> new int[]{dz, -dx};
-            default -> new int[]{dx, dz};
+    static int rotateX(int dx, int dz, int normRot) {
+        return switch (normRot) {
+            case 90 -> -dz;
+            case 180 -> -dx;
+            case 270 -> dz;
+            default -> dx;
         };
     }
 
-    static double[] rotateDouble(double dx, double dz, int degrees) {
-        int normalized = ((degrees % 360) + 360) % 360;
-        return switch (normalized) {
-            case 90 -> new double[]{-dz, dx};
-            case 180 -> new double[]{-dx, -dz};
-            case 270 -> new double[]{dz, -dx};
-            default -> new double[]{dx, dz};
+    static int rotateZ(int dx, int dz, int normRot) {
+        return switch (normRot) {
+            case 90 -> dx;
+            case 180 -> -dz;
+            case 270 -> -dx;
+            default -> dz;
+        };
+    }
+
+    static double rotateDoubleX(double dx, double dz, int normRot) {
+        return switch (normRot) {
+            case 90 -> -dz;
+            case 180 -> -dx;
+            case 270 -> dz;
+            default -> dx;
+        };
+    }
+
+    static double rotateDoubleZ(double dx, double dz, int normRot) {
+        return switch (normRot) {
+            case 90 -> dx;
+            case 180 -> -dz;
+            case 270 -> -dx;
+            default -> dz;
         };
     }
 }

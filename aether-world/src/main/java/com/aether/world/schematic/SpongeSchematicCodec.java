@@ -106,11 +106,14 @@ public final class SpongeSchematicCodec {
     private static final int MAX_LONG_ARRAY_LENGTH = 8 * 1024 * 1024;
     private static final int MAX_LIST_LENGTH = 1_000_000;
 
+    private static final int IO_BUFFER_SIZE = 65_536;
+
     private SpongeSchematicCodec() {
     }
 
     public static ParsedSchematic read(Path file) throws IOException {
-        try (DataInputStream in = new DataInputStream(new BufferedInputStream(new GZIPInputStream(Files.newInputStream(file))))) {
+        try (DataInputStream in = new DataInputStream(new BufferedInputStream(
+                new GZIPInputStream(Files.newInputStream(file), IO_BUFFER_SIZE), IO_BUFFER_SIZE))) {
             int rootType = in.readUnsignedByte();
             if (rootType != TAG_COMPOUND) {
                 throw new IOException("Invalid Sponge schematic root NBT tag: " + rootType);
@@ -185,28 +188,55 @@ public final class SpongeSchematicCodec {
             }
 
             String[] palette = buildPaletteArray(paletteMap);
+            boolean[] airPalette = new boolean[palette.length];
+            for (int i = 0; i < palette.length; i++) {
+                airPalette[i] = palette[i] != null && isAirState(palette[i]);
+            }
 
             List<Voxel> nonAirVoxels = new ArrayList<>();
             List<Voxel> airVoxels = new ArrayList<>();
             int idx = 0;
             int pos = 0;
-            while (pos < blockData.length && idx < totalVoxels) {
-                int[] decoded = readVarInt(blockData, pos);
-                int value = decoded[0];
-                pos = decoded[1];
+            int x = 0, y = 0, z = 0;
+            int dataLen = blockData.length;
+            while (pos < dataLen && idx < totalVoxels) {
+                int b = blockData[pos++] & 0xFF;
+                int value;
+                if ((b & 0x80) == 0) {
+                    value = b;
+                } else {
+                    value = b & 0x7F;
+                    int shift = 7;
+                    while (true) {
+                        if (pos >= dataLen) {
+                            throw new EOFException("Truncated varint in schematic BlockData/BiomeData");
+                        }
+                        if (shift > 28) {
+                            throw new IOException("Varint exceeds 5 bytes in schematic data");
+                        }
+                        b = blockData[pos++] & 0xFF;
+                        value |= (b & 0x7F) << shift;
+                        if ((b & 0x80) == 0) break;
+                        shift += 7;
+                    }
+                }
 
-                int y = idx / layerArea;
-                int rem = idx % layerArea;
-                int z = rem / width;
-                int x = rem % width;
-
-                String blockState = value >= 0 && value < palette.length ? palette[value] : null;
-                if (blockState != null) {
-                    Voxel voxel = new Voxel(x + offsetX, y + offsetY, z + offsetZ, blockState);
-                    if (isAirState(blockState)) {
-                        airVoxels.add(voxel);
-                    } else {
-                        nonAirVoxels.add(voxel);
+                if (value >= 0 && value < palette.length) {
+                    String blockState = palette[value];
+                    if (blockState != null) {
+                        Voxel voxel = new Voxel(x + offsetX, y + offsetY, z + offsetZ, blockState);
+                        if (airPalette[value]) {
+                            airVoxels.add(voxel);
+                        } else {
+                            nonAirVoxels.add(voxel);
+                        }
+                    }
+                }
+                if (++x == width) {
+                    x = 0;
+                    if (++z == length) {
+                        z = 0;
+                        y++;
                     }
                 }
                 idx++;
@@ -251,26 +281,6 @@ public final class SpongeSchematicCodec {
         return palette;
     }
 
-    private static int[] readVarInt(byte[] data, int pos) throws IOException {
-        int value = 0;
-        int varintLen = 0;
-        while (true) {
-            if (pos >= data.length) {
-                throw new EOFException("Truncated varint in schematic BlockData/BiomeData");
-            }
-            int b = data[pos++] & 0xFF;
-            value |= (b & 0x7F) << (varintLen * 7);
-            varintLen++;
-            if ((b & 0x80) == 0) {
-                break;
-            }
-            if (varintLen > 5) {
-                throw new IOException("Varint exceeds 5 bytes in schematic data");
-            }
-        }
-        return new int[]{value, pos};
-    }
-
     private static List<ParsedBiome> parseBiomes(
             Map<String, Object> root,
             boolean isV3,
@@ -306,23 +316,38 @@ public final class SpongeSchematicCodec {
             throw new IOException("Schematic biome volume out of bounds: " + limitLong);
         }
         int limit = (int) limitLong;
-        int layerArea = (int) areaLong;
-        while (pos < biomeData.length && idx < limit) {
-            int[] decoded = readVarInt(biomeData, pos);
-            int value = decoded[0];
-            pos = decoded[1];
+        int x = 0, y = 0, z = 0;
+        int dataLen = biomeData.length;
+        while (pos < dataLen && idx < limit) {
+            int b = biomeData[pos++] & 0xFF;
+            int value;
+            if ((b & 0x80) == 0) {
+                value = b;
+            } else {
+                value = b & 0x7F;
+                int shift = 7;
+                while (true) {
+                    if (pos >= dataLen) {
+                        throw new EOFException("Truncated varint in schematic BlockData/BiomeData");
+                    }
+                    if (shift > 28) {
+                        throw new IOException("Varint exceeds 5 bytes in schematic data");
+                    }
+                    b = biomeData[pos++] & 0xFF;
+                    value |= (b & 0x7F) << shift;
+                    if ((b & 0x80) == 0) break;
+                    shift += 7;
+                }
+            }
             String biomeKey = value >= 0 && value < palette.length ? palette[value] : null;
             if (biomeKey != null && !biomeKey.isBlank()) {
-                if (threeDim) {
-                    int y = idx / layerArea;
-                    int rem = idx % layerArea;
-                    int z = rem / width;
-                    int x = rem % width;
-                    out.add(new ParsedBiome(x + offsetX, y + offsetY, z + offsetZ, biomeKey));
-                } else {
-                    int z = idx / width;
-                    int x = idx % width;
-                    out.add(new ParsedBiome(x + offsetX, Integer.MIN_VALUE, z + offsetZ, biomeKey));
+                out.add(new ParsedBiome(x + offsetX, threeDim ? y + offsetY : Integer.MIN_VALUE, z + offsetZ, biomeKey));
+            }
+            if (++x == width) {
+                x = 0;
+                if (++z == length) {
+                    z = 0;
+                    y++;
                 }
             }
             idx++;
@@ -441,147 +466,6 @@ public final class SpongeSchematicCodec {
     }
 
     /**
-     * Writes a valid Sponge Schematic v2 {@code .schem} file (used for starter island generation &amp; tests).
-     */
-    public static void writeSpongeV2(
-            Path target,
-            int width,
-            int height,
-            int length,
-            int offsetX,
-            int offsetY,
-            int offsetZ,
-            Map<String, Integer> palette,
-            byte[] blockData
-    ) throws IOException {
-        writeSpongeV2(target, width, height, length, offsetX, offsetY, offsetZ, palette, blockData,
-                List.of(), List.of(), null, null, null);
-    }
-
-    /**
-     * Writes a Sponge Schematic v2 {@code .schem} file including optional {@link ParsedBlockEntity} NBT tags.
-     */
-    public static void writeSpongeV2(
-            Path target,
-            int width,
-            int height,
-            int length,
-            int offsetX,
-            int offsetY,
-            int offsetZ,
-            Map<String, Integer> palette,
-            byte[] blockData,
-            List<ParsedBlockEntity> blockEntities
-    ) throws IOException {
-        writeSpongeV2(target, width, height, length, offsetX, offsetY, offsetZ, palette, blockData,
-                blockEntities, List.of(), null, null, null);
-    }
-
-    /**
-     * Writes a complete Sponge Schematic v2 {@code .schem} file including block entities, entities,
-     * 2D biome data, and metadata.
-     */
-    public static void writeSpongeV2(
-            Path target,
-            int width,
-            int height,
-            int length,
-            int offsetX,
-            int offsetY,
-            int offsetZ,
-            Map<String, Integer> palette,
-            byte[] blockData,
-            List<ParsedBlockEntity> blockEntities,
-            List<ParsedEntity> entities,
-            Map<String, Integer> biomePalette,
-            byte[] biomeData,
-            Map<String, Object> metadata
-    ) throws IOException {
-        if (target.getParent() != null) {
-            Files.createDirectories(target.getParent());
-        }
-        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(Files.newOutputStream(target))))) {
-            out.writeByte(TAG_COMPOUND);
-            writeString(out, "Schematic");
-
-            writeIntTag(out, "Version", 2);
-            writeIntTag(out, "DataVersion", 5023);
-            writeShortTag(out, "Width", (short) width);
-            writeShortTag(out, "Height", (short) height);
-            writeShortTag(out, "Length", (short) length);
-            writeIntArrayTag(out, "Offset", new int[]{offsetX, offsetY, offsetZ});
-            writeIntTag(out, "PaletteMax", palette.size());
-
-            out.writeByte(TAG_COMPOUND);
-            writeString(out, "Palette");
-            for (Map.Entry<String, Integer> e : palette.entrySet()) {
-                writeIntTag(out, e.getKey(), e.getValue());
-            }
-            out.writeByte(TAG_END);
-
-            out.writeByte(TAG_BYTE_ARRAY);
-            writeString(out, "BlockData");
-            out.writeInt(blockData.length);
-            out.write(blockData);
-
-            if (biomePalette != null && !biomePalette.isEmpty() && biomeData != null && biomeData.length > 0) {
-                writeIntTag(out, "BiomePaletteMax", biomePalette.size());
-                out.writeByte(TAG_COMPOUND);
-                writeString(out, "BiomePalette");
-                for (Map.Entry<String, Integer> e : biomePalette.entrySet()) {
-                    writeIntTag(out, e.getKey(), e.getValue());
-                }
-                out.writeByte(TAG_END);
-
-                out.writeByte(TAG_BYTE_ARRAY);
-                writeString(out, "BiomeData");
-                out.writeInt(biomeData.length);
-                out.write(biomeData);
-            }
-
-            if (metadata != null && !metadata.isEmpty()) {
-                out.writeByte(TAG_COMPOUND);
-                writeString(out, "Metadata");
-                writeCompoundPayload(out, metadata);
-            }
-
-            if (blockEntities != null && !blockEntities.isEmpty()) {
-                out.writeByte(TAG_LIST);
-                writeString(out, "BlockEntities");
-                out.writeByte(TAG_COMPOUND);
-                out.writeInt(blockEntities.size());
-                for (ParsedBlockEntity be : blockEntities) {
-                    Map<String, Object> compound = new LinkedHashMap<>();
-                    compound.put("Pos", new int[]{be.dx() - offsetX, be.dy() - offsetY, be.dz() - offsetZ});
-                    compound.put("Id", be.id());
-                    if (be.nbt() != null) {
-                        compound.putAll(be.nbt());
-                    }
-                    writeCompoundPayload(out, compound);
-                }
-            }
-
-            if (entities != null && !entities.isEmpty()) {
-                out.writeByte(TAG_LIST);
-                writeString(out, "Entities");
-                out.writeByte(TAG_COMPOUND);
-                out.writeInt(entities.size());
-                for (ParsedEntity ent : entities) {
-                    Map<String, Object> compound = new LinkedHashMap<>();
-                    compound.put("Pos", List.of(ent.dx() - offsetX, ent.dy() - offsetY, ent.dz() - offsetZ));
-                    compound.put("Id", ent.id());
-                    if (ent.nbt() != null) {
-                        compound.putAll(ent.nbt());
-                    }
-                    writeCompoundPayload(out, compound);
-                }
-            }
-
-            out.writeByte(TAG_END);
-        }
-    }
-
-    /**
      * Writes a Sponge Schematic v3 {@code .schem} file including blocks, block entities,
      * entities, 3D biome data, and metadata.
      */
@@ -604,7 +488,8 @@ public final class SpongeSchematicCodec {
         if (target.getParent() != null) {
             Files.createDirectories(target.getParent());
         }
-        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(new GZIPOutputStream(Files.newOutputStream(target))))) {
+        try (DataOutputStream out = new DataOutputStream(new BufferedOutputStream(
+                new GZIPOutputStream(Files.newOutputStream(target), IO_BUFFER_SIZE), IO_BUFFER_SIZE))) {
             out.writeByte(TAG_COMPOUND);
             writeString(out, "");
 

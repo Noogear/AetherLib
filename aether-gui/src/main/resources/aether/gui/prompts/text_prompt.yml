@@ -1,0 +1,9 @@
+title: '{title}'
+type: confirmation
+options: {after-action: close, can-close-with-escape: false}
+inputs:
+  value:
+    label: '{prompt}'
+    initial: '{initial}'
+'yes': {label: '{submit_label}', actions: ['call: prompt:submit']}
+'no': {label: '{cancel_label}', actions: ['call: prompt:cancel']}

@@ -434,13 +434,5 @@ class AetherItemTest {
         assertFalse(filter.skipCustomItems());
         assertEquals(filter, ItemMatcher.ItemFilter.of(
                 List.of("DIAMOND"), List.of("DIRT"), true, false, true, false));
-
-        PlainMaterialIndex<String> index = new PlainMaterialIndex<>();
-        index.putIfPlain(null, false, "ignored");
-        index.putIfPlain(Material.STONE, false, "stone");
-        assertEquals("stone", index.get(Material.STONE));
-        index.remove(null, "ignored");
-        index.remove(Material.STONE, "stone");
-        assertNull(index.get(Material.STONE));
     }
 }

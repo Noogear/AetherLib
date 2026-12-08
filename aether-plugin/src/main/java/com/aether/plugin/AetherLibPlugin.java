@@ -1,11 +1,14 @@
 package com.aether.plugin;
 
+import com.aether.config.core.ConfigManager;
+import com.aether.config.paper.MessageBundle;
+import com.aether.config.yaml.YamlFormat;
 import com.aether.hook.placeholder.AetherPlaceholders;
+import com.aether.text.TagArgs;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.hook.skin.SkinService;
 import com.aether.item.CustomContentReloadBridge;
 import com.aether.loop.ShardedEventLoopGroup;
-import com.aether.packet.PacketSpatialBootstrap;
 import com.aether.packet.ChunkSpatialVisibilityIndex;
 import com.aether.packet.VisibilityMode;
 import com.aether.packet.AetherNettyIngress;
@@ -27,13 +30,16 @@ public final class AetherLibPlugin extends JavaPlugin implements Listener {
     @Override
     public void onEnable() {
         saveDefaultConfig();
+        var configManager = ConfigManager.builder().format(YamlFormat.create()).build();
+        var messages = MessageBundle.loadDefault(configManager, getDataPath(), this::getResource,
+                getConfig().getString("locale", "zh_CN"), "lang/zh_CN.yml", "lang/en_US.yml");
         runtime = AetherServiceHub.install(this);
         AetherText.setPlugin(this);
         var placeholders = AetherPlaceholders.runtime(this);
         LoadedChunkRegistry.sharedOrLocal(this);
         CustomContentReloadBridge.attach(this);
         var skins = SkinService.sharedOrLocal(this);
-        PacketSpatialBootstrap.install(this);
+        AetherNettyIngress.installBootstrap(this);
         var spatial = AsyncSpatialEngine.sharedOrLocal(this);
         getServer().getPluginManager().registerEvents(this, this);
         getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> event.registrar().register(
@@ -42,30 +48,37 @@ public final class AetherLibPlugin extends JavaPlugin implements Listener {
                         .then(Commands.literal("status")
                                 .executes(context -> {
                                     var sender = context.getSource().getSender();
-                                    sender.sendMessage("AetherLib ABI " + runtime.abiVersion());
-                                    sender.sendMessage("插件 " + runtime.activePlugins());
-                                    sender.sendMessage("引擎 " + runtime.activeEngines());
-                                    sender.sendMessage("pump=" + spatial.pumpMode() + " playerEntityTasks=" + spatial.playerTaskCount()
-                                            + " highFreqChannels=" + spatial.highFreqCount() + " subscriptions=" + spatial.subscriptionCount());
+                                    messages.send(sender, "admin.status-abi", TagArgs.of("abi", runtime.abiVersion()));
+                                    messages.send(sender, "admin.status-plugins", TagArgs.of("plugins", runtime.activePlugins()));
+                                    messages.send(sender, "admin.status-engines", TagArgs.of("engines", runtime.activeEngines()));
+                                    messages.send(sender, "admin.status-spatial", TagArgs.of(
+                                            "pump", spatial.pumpMode(),
+                                            "tasks", spatial.playerTaskCount(),
+                                            "channels", spatial.highFreqCount(),
+                                            "subs", spatial.subscriptionCount()));
                                     if (getServer().getPluginManager().isPluginEnabled("packetevents")) {
-                                        sender.sendMessage("CHUNK_ONLY=" + ChunkSpatialVisibilityIndex.nodeCount(VisibilityMode.CHUNK_ONLY)
-                                                + " NEAR_RADIUS=" + ChunkSpatialVisibilityIndex.nodeCount(VisibilityMode.NEAR_RADIUS));
+                                        messages.send(sender, "admin.status-packet-nodes", TagArgs.of(
+                                                "chunk_only", ChunkSpatialVisibilityIndex.nodeCount(VisibilityMode.CHUNK_ONLY),
+                                                "near_radius", ChunkSpatialVisibilityIndex.nodeCount(VisibilityMode.NEAR_RADIUS)));
                                         var router = runtime.findEngine(AetherNettyIngress.class);
-                                        sender.sendMessage("PacketEvents 交互路由监听 " + (router == null ? 0 : router.listenerCount())
-                                                + "，虚拟实体 " + (router == null ? 0 : router.routeCount()) + " skipRate=" + (router == null ? 0 : router.skipRate()));
+                                        messages.send(sender, "admin.status-packet-router", TagArgs.of(
+                                                "listeners", router == null ? 0 : router.listenerCount(),
+                                                "routes", router == null ? 0 : router.routeCount(),
+                                                "skip_rate", router == null ? 0 : router.skipRate()));
                                     }
                                     return 1;
                                 }))
                         .then(Commands.literal("world").executes(context -> {
-                            var diagnostics = new com.aether.world.backend.PaperReflectiveBridge(true).diagnostics();
+                            var diagnostics = new com.aether.world.backend.PaperDirectWorldOps(true, null).diagnostics();
                             var sender = context.getSource().getSender();
-                            sender.sendMessage("世界引擎 " + diagnostics.backendId());
-                            diagnostics.capabilities().forEach((feature, status) -> sender.sendMessage(feature + " " + status));
+                            messages.send(sender, "admin.world-backend", TagArgs.of("backend", diagnostics.backendId()));
+                            diagnostics.capabilities().forEach((feature, status) ->
+                                    messages.send(sender, "admin.world-capability", TagArgs.of("feature", feature, "status", status)));
                             return 1;
                         }))
                         .then(Commands.literal("engines").executes(context -> {
                             var sender = context.getSource().getSender();
-                            sender.sendMessage("引擎 " + runtime.activeEngines());
+                            messages.send(sender, "admin.status-engines", TagArgs.of("engines", runtime.activeEngines()));
                             var loops = runtime.findEngine(ShardedEventLoopGroup.class);
                             if (loops != null) {
                                 loops.shardStats().forEach(shard -> sender.sendMessage(shard.toString()));
@@ -73,20 +86,25 @@ public final class AetherLibPlugin extends JavaPlugin implements Listener {
                             return 1;
                         }))
                         .then(Commands.literal("plugins").executes(context -> {
-                            context.getSource().getSender().sendMessage("插件 " + runtime.activePlugins());
+                            messages.send(context.getSource().getSender(), "admin.status-plugins",
+                                    TagArgs.of("plugins", runtime.activePlugins()));
                             return 1;
                         }))
                         .then(Commands.literal("placeholders").executes(context -> {
                             var sender = context.getSource().getSender();
                             var expansions = placeholders.hub().expansions();
-                            sender.sendMessage("占位符扩展 " + expansions.size());
+                            messages.send(sender, "admin.placeholders-header", TagArgs.of("count", expansions.size()));
                             for (var expansion : expansions) {
                                 var stats = expansion.stats();
                                 long requests = stats.hits() + stats.misses();
                                 long hitPercent = requests == 0 ? 0 : Math.round(100.0 * stats.hits() / requests);
-                                sender.sendMessage(stats.identifier() + " exact=" + stats.exact() + " patterns=" + stats.patterns()
-                                        + " papi=" + placeholders.isExported(stats.identifier())
-                                        + " hit=" + hitPercent + "% epochs=" + stats.epochBuckets());
+                                messages.send(sender, "admin.placeholders-entry", TagArgs.of(
+                                        "id", stats.identifier(),
+                                        "exact", stats.exact(),
+                                        "patterns", stats.patterns(),
+                                        "papi", placeholders.isExported(stats.identifier()),
+                                        "hit", hitPercent,
+                                        "epochs", stats.epochBuckets()));
                             }
                             return 1;
                         }))
@@ -95,7 +113,7 @@ public final class AetherLibPlugin extends JavaPlugin implements Listener {
                             CompiledPlaceholderTemplate.clearTemplateCache();
                             placeholders.hub().clearCaches();
                             com.aether.protection.ProtectionService.clearSharedCache(runtime);
-                            context.getSource().getSender().sendMessage("已清理皮肤、保护判定和占位符缓存");
+                            messages.send(context.getSource().getSender(), "admin.gc-caches-done");
                             return 1;
                         })).build()));
     }

@@ -31,7 +31,9 @@ public final class PromptThemeParser {
         GuiItemSpec processingItem = root.has("processing-item")
                 ? parseDisplayBlock(root.section("processing-item"))
                 : PromptThemeSpec.DEFAULT_PROCESSING_ITEM;
-        return new PromptThemeSpec(5, processingItem);
+        int timeout = root.getInt("default-slot-state-timeout-seconds",
+                root.getInt("slot-state-timeout", PromptThemeSpec.DEFAULT.defaultSlotStateTimeoutSeconds()));
+        return new PromptThemeSpec(timeout, processingItem);
     }
 
     public static PromptThemeSpec loadOrDefault(

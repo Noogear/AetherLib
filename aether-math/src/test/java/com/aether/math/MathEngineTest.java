@@ -13,8 +13,6 @@ class MathEngineTest {
     void tearDown() {
         MathEngine.setMaxCacheSize(0);
         MathEngine.clearCache();
-        MathFunction.unregister("probe_side_effect");
-        MathFunction.unregister("double_it");
     }
 
     @Test
@@ -31,23 +29,15 @@ class MathEngineTest {
     }
 
     @Test
-    void supportsExpPowLog2SignumSumBatchSafeReferencedVarsAndMethodHandleCustomFunc() {
+    void supportsExpPowLog2SignumAndReferencedVars() {
         var e = (MathEngine.Expr2) MathEngine.compile("exp(a) + pow(2, b) + log2(8) + signum(-5)", "a", "b");
         assertEquals(Math.exp(1.0) + 8.0 + 3.0 - 1.0, e.eval(1.0, 3.0), 1e-9);
 
-        var summed = (MathEngine.Expr1) MathEngine.compile("sum(i, 1, n, i * 2)", "n");
-        assertEquals(30.0, summed.eval(5.0), 1e-9);
-
-        var safeBatch = MathEngine.compileBatchSafe(new String[]{"a / b", "sqrt(a)"}, "a", "b");
-        assertEquals(0.0, safeBatch.get(0).evaluate(10.0, 0.0), 1e-9);
-        assertEquals(0.0, safeBatch.get(1).evaluate(-4.0, 1.0), 1e-9);
-
-        var spec = FormulaSpec.of("base * exp(-k * (stock - median) / median) + sum(i, 1, 3, i)");
+        var spec = FormulaSpec.of("base * exp(-k * (stock - median) / median)");
         assertEquals(java.util.Set.of("base", "k", "stock", "median"), spec.referencedVariables());
 
-        MathFunction.register("double_it", (double x) -> x * 2.0, false);
-        var custom = (MathEngine.Expr1) MathEngine.compile("double_it(x) + 1", "x");
-        assertEquals(11.0, custom.eval(5.0), 1e-9);
+        var powFast = (MathEngine.Expr1) MathEngine.compile("x^5 + x^-1 + x^0.5", "x");
+        assertEquals(1024.0 + 0.25 + 2.0, powFast.eval(4.0), 1e-9);
     }
 
     @Test
@@ -71,25 +61,6 @@ class MathEngineTest {
         var expr = MathEngine.compile("(a + a + b) * (c + d + a) - b", "a", "b", "c", "d");
         // (2+2+3) * (4+5+2) - 3 = 7 * 11 - 3 = 74
         assertEquals(74.0, expr.evaluate(2.0, 3.0, 4.0, 5.0), 1e-9);
-    }
-
-    @Test
-    void compileBatchUsesLambdaMetafactoryCorrectly() {
-        MathEngine.BatchResult batch = MathEngine.compileBatch(
-                new String[]{
-                        "{hp} / {max} * 100",
-                        "{hp} > 0 ? 1 : 0",
-                        "{max} - {hp}",
-                        "42"
-                },
-                "hp", "max"
-        );
-        assertEquals(4, batch.size());
-        assertEquals(60.0, batch.get(0).evaluate(60.0, 100.0), 1e-9);
-        assertEquals(1.0, batch.get(1).evaluate(60.0, 100.0), 1e-9);
-        assertEquals(0.0, batch.get(1).evaluate(0.0, 100.0), 1e-9);
-        assertEquals(40.0, batch.get(2).evaluate(60.0, 100.0), 1e-9);
-        assertEquals(42.0, batch.get(3).evaluate(60.0, 100.0), 1e-9);
     }
 
     @Test
@@ -117,31 +88,17 @@ class MathEngineTest {
     }
 
     @Test
-    void shortCircuitAndTernarySkipUntakenBranch() {
-        AtomicInteger calls = new AtomicInteger();
-        MathFunction.register("probe_side_effect", x -> {
-            calls.incrementAndGet();
-            return x;
-        }, false);
-
-        var andExpr = (MathEngine.Expr1) MathEngine.compile("x > 0 && probe_side_effect(1)", "x");
+    void shortCircuitAndBuiltins() {
+        var andExpr = (MathEngine.Expr1) MathEngine.compile("x > 0 && x < 10", "x");
         assertEquals(0.0, andExpr.eval(0.0));
-        assertEquals(0, calls.get());
         assertEquals(1.0, andExpr.eval(5.0));
-        assertEquals(1, calls.get());
 
-        var ternary = (MathEngine.Expr1) MathEngine.compile("x > 0 ? 10 : probe_side_effect(20)", "x");
+        var ternary = (MathEngine.Expr1) MathEngine.compile("x > 0 ? 10 : 20", "x");
         assertEquals(10.0, ternary.eval(1.0));
-        assertEquals(1, calls.get());
         assertEquals(20.0, ternary.eval(0.0));
-        assertEquals(2, calls.get());
-    }
 
-    @Test
-    void customFunctionsAndBuiltins() {
-        MathFunction.register("double_it", x -> x * 2.0);
-        var expr = (MathEngine.Expr1) MathEngine.compile("double_it(x) + map(x, 0, 10, 0, 100)", "x");
-        assertEquals(60.0, expr.eval(5.0), 1e-9);
+        var expr = (MathEngine.Expr1) MathEngine.compile("map(x, 0, 10, 0, 100)", "x");
+        assertEquals(50.0, expr.eval(5.0), 1e-9);
 
         var randExpr = (MathEngine.Expr1) MathEngine.compile("rand(x)", "x");
         double v = randExpr.eval(10.0);

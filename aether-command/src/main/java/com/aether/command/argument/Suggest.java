@@ -167,41 +167,38 @@ public final class Suggest {
                 ? AetherText.render(tooltipMiniMessage) : null);
     }
 
-    private record ScoredItem(Item item, int score) {}
-    private record ScoredString(String value, int score) {}
-
     public static CompletableFuture<Suggestions> match(Iterable<Item> items, SuggestionsBuilder builder) {
         String remaining = builder.getRemainingLowerCase();
         if (remaining.isEmpty()) {
             for (Item item : items) {
-                if (item != null) {
-                    addSuggestion(builder, item);
-                }
+                if (item != null) addSuggestion(builder, item);
             }
             return builder.buildFuture();
         }
-        List<ScoredItem> matched = new ArrayList<>();
+        @SuppressWarnings("unchecked")
+        List<Item>[] buckets = new List[4];
+        int total = 0;
         for (Item item : items) {
             if (item == null) continue;
             int sc = item.score(remaining);
             if (sc > 0) {
-                matched.add(new ScoredItem(item, sc));
+                int bi = 4 - (sc / 100);
+                List<Item> bucket = buckets[bi];
+                if (bucket == null) buckets[bi] = bucket = new ArrayList<>(8);
+                bucket.add(item);
+                total++;
             }
         }
-        if (matched.isEmpty()) {
-            return builder.buildFuture();
-        }
-        matched.sort((a, b) -> {
-            int cmp = Integer.compare(b.score(), a.score());
-            return cmp != 0 ? cmp : a.item().lowerValue().compareTo(b.item().lowerValue());
-        });
-        com.mojang.brigadier.context.StringRange range =
-                com.mojang.brigadier.context.StringRange.between(builder.getStart(), builder.getInput().length());
-        List<Suggestion> suggestions = new ArrayList<>(matched.size());
-        for (ScoredItem entry : matched) {
-            Item item = entry.item();
-            Message msg = item.message();
-            suggestions.add(msg != null ? new Suggestion(range, item.value(), msg) : new Suggestion(range, item.value()));
+        if (total == 0) return builder.buildFuture();
+        var range = com.mojang.brigadier.context.StringRange.between(builder.getStart(), builder.getInput().length());
+        List<Suggestion> suggestions = new ArrayList<>(total);
+        for (List<Item> bucket : buckets) {
+            if (bucket == null) continue;
+            if (bucket.size() > 1) bucket.sort((a, b) -> a.lowerValue().compareTo(b.lowerValue()));
+            for (Item item : bucket) {
+                Message msg = item.message();
+                suggestions.add(msg != null ? new Suggestion(range, item.value(), msg) : new Suggestion(range, item.value()));
+            }
         }
         return CompletableFuture.completedFuture(new Suggestions(range, suggestions));
     }
@@ -210,32 +207,33 @@ public final class Suggest {
         String remaining = builder.getRemainingLowerCase();
         if (remaining.isEmpty()) {
             for (String candidate : candidates) {
-                if (candidate != null) {
-                    builder.suggest(candidate);
-                }
+                if (candidate != null) builder.suggest(candidate);
             }
             return builder.buildFuture();
         }
-        List<ScoredString> matched = new ArrayList<>();
+        @SuppressWarnings("unchecked")
+        List<String>[] buckets = new List[4];
+        int total = 0;
         for (String candidate : candidates) {
             if (candidate == null) continue;
             int sc = score(remaining, candidate.toLowerCase(Locale.ROOT));
             if (sc > 0) {
-                matched.add(new ScoredString(candidate, sc));
+                int bi = 4 - (sc / 100);
+                List<String> bucket = buckets[bi];
+                if (bucket == null) buckets[bi] = bucket = new ArrayList<>(8);
+                bucket.add(candidate);
+                total++;
             }
         }
-        if (matched.isEmpty()) {
-            return builder.buildFuture();
-        }
-        matched.sort((a, b) -> {
-            int cmp = Integer.compare(b.score(), a.score());
-            return cmp != 0 ? cmp : a.value().compareToIgnoreCase(b.value());
-        });
-        com.mojang.brigadier.context.StringRange range =
-                com.mojang.brigadier.context.StringRange.between(builder.getStart(), builder.getInput().length());
-        List<Suggestion> suggestions = new ArrayList<>(matched.size());
-        for (ScoredString entry : matched) {
-            suggestions.add(new Suggestion(range, entry.value()));
+        if (total == 0) return builder.buildFuture();
+        var range = com.mojang.brigadier.context.StringRange.between(builder.getStart(), builder.getInput().length());
+        List<Suggestion> suggestions = new ArrayList<>(total);
+        for (List<String> bucket : buckets) {
+            if (bucket == null) continue;
+            if (bucket.size() > 1) bucket.sort(String::compareToIgnoreCase);
+            for (String value : bucket) {
+                suggestions.add(new Suggestion(range, value));
+            }
         }
         return CompletableFuture.completedFuture(new Suggestions(range, suggestions));
     }

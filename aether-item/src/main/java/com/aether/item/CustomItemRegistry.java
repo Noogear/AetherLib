@@ -34,11 +34,16 @@ public final class CustomItemRegistry {
     private CustomItemRegistry() {
     }
 
+    private static final BuilderItemProvider NEXO = new BuilderItemProvider(
+            "nexo", "Nexo", "com.nexomc.nexo.api.NexoItems", "itemFromId", "idFromItem");
+    private static final BuilderItemProvider ORAXEN = new BuilderItemProvider(
+            "oraxen", "Oraxen", "io.th0rgal.oraxen.api.OraxenItems", "getItemById", "getIdByItem");
+
     static {
         register(new CraftEngineProvider());
         register(new ItemsAdderProvider());
-        register(new NexoProvider());
-        register(new OraxenProvider());
+        register(NEXO);
+        register(ORAXEN);
     }
 
     public static long epoch() {
@@ -61,8 +66,8 @@ public final class CustomItemRegistry {
     public static void invalidateCache() {
         CraftEngineProvider.invalidate();
         ItemsAdderProvider.invalidate();
-        NexoProvider.invalidate();
-        OraxenProvider.invalidate();
+        NEXO.invalidate();
+        ORAXEN.invalidate();
         EPOCH.incrementAndGet();
     }
 
@@ -398,33 +403,38 @@ public final class CustomItemRegistry {
         return null;
     }
 
-    private static final class NexoProvider implements CustomItemProvider {
-        private record Handles(MethodHandle itemFromId, MethodHandle builderBuild, MethodHandle idFromItem, @Nullable org.bukkit.NamespacedKey identityKey) {
+    private static final class BuilderItemProvider implements CustomItemProvider {
+        private record Handles(MethodHandle fromId, MethodHandle build, MethodHandle idFromItem, @Nullable org.bukkit.NamespacedKey identityKey) {}
+
+        private final String namespace;
+        private final String pluginName;
+        private final String apiClass;
+        private final String fromIdMethod;
+        private final String idFromItemMethod;
+        private volatile @Nullable Handles handles;
+        private volatile boolean failed;
+
+        BuilderItemProvider(String namespace, String pluginName, String apiClass, String fromIdMethod, String idFromItemMethod) {
+            this.namespace = namespace;
+            this.pluginName = pluginName;
+            this.apiClass = apiClass;
+            this.fromIdMethod = fromIdMethod;
+            this.idFromItemMethod = idFromItemMethod;
         }
 
-        private static volatile @Nullable Handles handles;
-        private static volatile boolean failed;
+        void invalidate() { handles = null; failed = false; }
 
-        static void invalidate() {
-            handles = null;
-            failed = false;
-        }
-
-        private static @Nullable Handles resolve() {
+        private @Nullable Handles resolve() {
             Handles h = handles;
-            if (h != null) return h;
-            if (failed) return null;
+            if (h != null || failed) return h;
             try {
                 MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                Class<?> itemsCls = Class.forName("com.nexomc.nexo.api.NexoItems");
-                Method itemFromIdM = itemsCls.getMethod("itemFromId", String.class);
-                Method buildM = itemFromIdM.getReturnType().getMethod("build");
-                Method idFromItemM = itemsCls.getMethod("idFromItem", ItemStack.class);
-                Handles created = new Handles(
-                        lookup.unreflect(itemFromIdM),
-                        lookup.unreflect(buildM),
-                        lookup.unreflect(idFromItemM), identityKey(itemsCls)
-                );
+                Class<?> itemsCls = Class.forName(apiClass);
+                Method fromIdM = itemsCls.getMethod(fromIdMethod, String.class);
+                Method buildM = fromIdM.getReturnType().getMethod("build");
+                Method idM = itemsCls.getMethod(idFromItemMethod, ItemStack.class);
+                Handles created = new Handles(lookup.unreflect(fromIdM), lookup.unreflect(buildM),
+                        lookup.unreflect(idM), identityKey(itemsCls));
                 handles = created;
                 return created;
             } catch (Throwable ignored) {
@@ -433,106 +443,32 @@ public final class CustomItemRegistry {
             }
         }
 
-        @Override public String namespace() { return "nexo"; }
-        @Override public boolean isAvailable() { return isPluginEnabled("Nexo"); }
+        @Override public String namespace() { return namespace; }
+        @Override public boolean isAvailable() { return isPluginEnabled(pluginName); }
 
         @Override
         public @Nullable ItemStack buildItem(String itemId) {
             Handles h = resolve();
             if (h == null) return null;
             try {
-                Object builder = h.itemFromId.invoke(itemId);
+                Object builder = h.fromId.invoke(itemId);
                 if (builder == null) return null;
-                Object stack = h.builderBuild.invoke(builder);
-                return stack instanceof ItemStack is ? is : null;
-            } catch (Throwable ignored) {
-                return null;
-            }
+                return h.build.invoke(builder) instanceof ItemStack is ? is : null;
+            } catch (Throwable ignored) { return null; }
         }
 
         @Override
         public @Nullable String identifyItem(ItemStack stack) {
             Handles h = resolve();
             if (h == null || (h.identityKey() == null
-                    ? !ItemComponents.hasPdcNamespace(stack, "nexo")
+                    ? !ItemComponents.hasPdcNamespace(stack, namespace)
                     : !ItemComponents.hasPdcKey(stack, h.identityKey()))) {
                 return null;
             }
             try {
                 Object id = h.idFromItem.invoke(stack);
                 return id != null ? id.toString() : null;
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-    }
-
-    private static final class OraxenProvider implements CustomItemProvider {
-        private record Handles(MethodHandle getItemById, MethodHandle builderBuild, MethodHandle getIdByItem, @Nullable org.bukkit.NamespacedKey identityKey) {
-        }
-
-        private static volatile @Nullable Handles handles;
-        private static volatile boolean failed;
-
-        static void invalidate() {
-            handles = null;
-            failed = false;
-        }
-
-        private static @Nullable Handles resolve() {
-            Handles h = handles;
-            if (h != null) return h;
-            if (failed) return null;
-            try {
-                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                Class<?> itemsCls = Class.forName("io.th0rgal.oraxen.api.OraxenItems");
-                Method getByIdM = itemsCls.getMethod("getItemById", String.class);
-                Method buildM = getByIdM.getReturnType().getMethod("build");
-                Method getIdByItemM = itemsCls.getMethod("getIdByItem", ItemStack.class);
-                Handles created = new Handles(
-                        lookup.unreflect(getByIdM),
-                        lookup.unreflect(buildM),
-                        lookup.unreflect(getIdByItemM), identityKey(itemsCls)
-                );
-                handles = created;
-                return created;
-            } catch (Throwable ignored) {
-                failed = true;
-                return null;
-            }
-        }
-
-        @Override public String namespace() { return "oraxen"; }
-        @Override public boolean isAvailable() { return isPluginEnabled("Oraxen"); }
-
-        @Override
-        public @Nullable ItemStack buildItem(String itemId) {
-            Handles h = resolve();
-            if (h == null) return null;
-            try {
-                Object builder = h.getItemById.invoke(itemId);
-                if (builder == null) return null;
-                Object stack = h.builderBuild.invoke(builder);
-                return stack instanceof ItemStack is ? is : null;
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-
-        @Override
-        public @Nullable String identifyItem(ItemStack stack) {
-            Handles h = resolve();
-            if (h == null || (h.identityKey() == null
-                    ? !ItemComponents.hasPdcNamespace(stack, "oraxen")
-                    : !ItemComponents.hasPdcKey(stack, h.identityKey()))) {
-                return null;
-            }
-            try {
-                Object id = h.getIdByItem.invoke(stack);
-                return id != null ? id.toString() : null;
-            } catch (Throwable ignored) {
-                return null;
-            }
+            } catch (Throwable ignored) { return null; }
         }
     }
 }

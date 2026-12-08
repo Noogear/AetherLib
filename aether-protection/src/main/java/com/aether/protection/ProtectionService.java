@@ -76,7 +76,7 @@ public final class ProtectionService {
     private final LongSupplier clockMillis;
     private final boolean cacheJitterEnabled;
 
-    private final CopyOnWriteArrayList<ProtectionProvider> providers = new CopyOnWriteArrayList<>();
+    private final ServiceProviderCache<ProtectionProvider> providerCache;
     private final Set<String> excludedPluginNames = ConcurrentHashMap.newKeySet();
     private final ScopedValue<ProbeFrame> probeFrame = ScopedValue.newInstance();
 
@@ -98,7 +98,20 @@ public final class ProtectionService {
         }
     }
 
-    private final Object cacheScope = new Object();
+    private record CacheScope(
+            @Nullable String bypassPermission,
+            ProbeMode probeMode,
+            ProbePolicy probePolicy,
+            boolean reportCulprit,
+            Set<String> ignoredWorlds,
+            Set<String> ignoredPlugins,
+            List<String> ignoredPrefixes,
+            List<String> ignoredPatternTexts,
+            Set<String> excludedPlugins,
+            int localProviderOwnerHash
+    ) {}
+
+    private volatile CacheScope cacheScope;
     private final com.github.benmanes.caffeine.cache.Cache<CacheKey, CachedVerdict> verdictCache;
     private final boolean shared;
 
@@ -106,15 +119,12 @@ public final class ProtectionService {
     private final ConcurrentHashMap<HandlerList, FilteredListeners> listenerCache = new ConcurrentHashMap<>();
     private final AtomicLong filterEpoch = new AtomicLong(0L);
 
-    /** Short-lived snapshot of local + ServicesManager providers to avoid per-probe allocations. */
-    private volatile List<ProtectionProvider> providerSnapshot = List.of();
-    private volatile long providerSnapshotExpiresAt = 0L;
-
     private volatile ProtectionConfig config = ProtectionConfig.DEFAULT;
     private volatile Set<String> ignoredWorldSet = Set.of();
     private volatile List<String> ignoredClassPrefixes = List.of();
     private volatile Set<String> ignoredPluginNames = Set.of();
     private volatile List<Pattern> ignoredPatterns = List.of();
+    private volatile List<String> ignoredPatternTexts = List.of();
 
     public static ProtectionService sharedOrLocal(Plugin owner, Logger logger, @Nullable String bypassPermission) {
         var hub = AetherServiceHub.forPlugin(owner);
@@ -170,19 +180,36 @@ public final class ProtectionService {
         this.cacheJitterEnabled = cacheJitterEnabled;
         this.verdictCache = cache.verdicts;
         this.shared = shared;
+        this.providerCache = new ServiceProviderCache<>(ProtectionProvider.class, clockMillis, SERVICES_REFRESH_MS);
+        this.cacheScope = computeCacheScope();
+    }
+
+    private CacheScope computeCacheScope() {
+        ProtectionConfig active = this.config;
+        return new CacheScope(
+                bypassPermission,
+                active.probeMode(),
+                active.probePolicy(),
+                active.reportCulprit(),
+                ignoredWorldSet,
+                ignoredPluginNames,
+                ignoredClassPrefixes,
+                ignoredPatternTexts,
+                Set.copyOf(excludedPluginNames),
+                providerCache.hasLocalProviders() ? System.identityHashCode(this) : 0
+        );
     }
 
     public void addProvider(ProtectionProvider provider) {
-        if (provider != null && !providers.contains(provider)) {
-            providers.add(provider);
-            providerSnapshotExpiresAt = 0L;
+        if (providerCache.add(provider)) {
+            cacheScope = computeCacheScope();
             invalidateCache();
         }
     }
 
     public void removeProvider(ProtectionProvider provider) {
-        if (provider != null && providers.remove(provider)) {
-            providerSnapshotExpiresAt = 0L;
+        if (providerCache.remove(provider)) {
+            cacheScope = computeCacheScope();
             invalidateCache();
         }
     }
@@ -194,6 +221,7 @@ public final class ProtectionService {
         if (pluginName != null && !pluginName.isBlank()) {
             excludedPluginNames.add(pluginName.toLowerCase(Locale.ROOT));
             filterEpoch.incrementAndGet();
+            cacheScope = computeCacheScope();
             invalidateCache();
         }
     }
@@ -204,10 +232,15 @@ public final class ProtectionService {
         compileIgnoredWorlds(this.config.ignoredWorlds());
         compileIgnoreRules(this.config.ignoredListeners());
         for (String pluginName : this.config.excludedPlugins()) {
-            excludePlugin(pluginName);
+            if (pluginName != null && !pluginName.isBlank()) {
+                excludedPluginNames.add(pluginName.toLowerCase(Locale.ROOT));
+            }
         }
         filterEpoch.incrementAndGet();
-        providerSnapshotExpiresAt = 0L;
+        providerCache.invalidate();
+        CacheScope oldScope = this.cacheScope;
+        this.cacheScope = computeCacheScope();
+        invalidateScope(oldScope);
         invalidateCache();
         ProtectionConfig active = this.config;
         logger.info(String.format(
@@ -266,6 +299,7 @@ public final class ProtectionService {
         this.ignoredClassPrefixes = List.copyOf(prefixes);
         this.ignoredPluginNames = Set.copyOf(plugins);
         this.ignoredPatterns = List.copyOf(patterns);
+        this.ignoredPatternTexts = patterns.stream().map(Pattern::pattern).toList();
     }
 
     // ------------------------------------------------------------------ public online checks
@@ -294,29 +328,8 @@ public final class ProtectionService {
     }
 
     public Verdict canCreateShopDetailed(@Nullable Player player, @Nullable Block block) {
-        if (player == null || block == null) {
-            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
-        }
-        World world = block.getWorld();
-        Verdict precheck = precheck(player, block, world);
-        if (precheck != null) {
-            return precheck;
-        }
-        CacheKey cacheKey = new CacheKey(cacheScope, ProtectionAction.CREATE_SHOP, player.getUniqueId(),
-                world.getName(), block.getX(), block.getY(), block.getZ(), false, null);
-        Verdict cached = cachedVerdict(cacheKey);
-        if (cached != null) {
-            return cached;
-        }
-        Location loc = block.getLocation();
-        Verdict providerOutcome = evaluateProviders(ProtectionAction.CREATE_SHOP, player, loc);
-        if (providerOutcome != null) {
-            rememberVerdict(cacheKey, providerOutcome);
-            return providerOutcome;
-        }
-        Verdict fallback = breakProbe(player, block, ProtectionAction.CREATE_SHOP, loc);
-        rememberVerdict(cacheKey, fallback);
-        return fallback;
+        return evaluateBlock(ProtectionAction.CREATE_SHOP, player, block, null,
+                (p, b, f, loc) -> breakProbe(p, b, ProtectionAction.CREATE_SHOP, loc));
     }
 
     public boolean canTradeShop(@Nullable Player player, @Nullable Block block) {
@@ -324,25 +337,8 @@ public final class ProtectionService {
     }
 
     public Verdict canTradeShopDetailed(@Nullable Player player, @Nullable Block block) {
-        if (player == null || block == null) {
-            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
-        }
-        World world = block.getWorld();
-        Verdict precheck = precheck(player, block, world);
-        if (precheck != null) {
-            return precheck;
-        }
-        CacheKey cacheKey = new CacheKey(cacheScope, ProtectionAction.TRADE_SHOP, player.getUniqueId(),
-                world.getName(), block.getX(), block.getY(), block.getZ(), false, null);
-        Verdict cached = cachedVerdict(cacheKey);
-        if (cached != null) {
-            return cached;
-        }
-        Location loc = block.getLocation();
-        Verdict providerOutcome = evaluateProviders(ProtectionAction.TRADE_SHOP, player, loc);
-        Verdict verdict = providerOutcome != null ? providerOutcome : Verdict.allow(VerdictSource.PROVIDER);
-        rememberVerdict(cacheKey, verdict);
-        return verdict;
+        return evaluateBlock(ProtectionAction.TRADE_SHOP, player, block, null,
+                (p, b, f, loc) -> Verdict.allow(VerdictSource.PROVIDER));
     }
 
     public boolean canPlace(@Nullable Player player, @Nullable Block placedBlock, @Nullable Location location) {
@@ -350,38 +346,13 @@ public final class ProtectionService {
     }
 
     public Verdict canPlaceDetailed(@Nullable Player player, @Nullable Block placedBlock, @Nullable Location location) {
-        if (player == null || location == null) {
-            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
-        }
-        Verdict precheck = precheck(player, location);
-        if (precheck != null) {
-            return precheck;
-        }
-        CacheKey cacheKey = cacheKey(ProtectionAction.PLACE, player.getUniqueId(), location, false);
-        Verdict cached = cachedVerdict(cacheKey);
-        if (cached != null) {
-            return cached;
-        }
-        Verdict providerOutcome = evaluateProviders(ProtectionAction.PLACE, player, location);
-        if (providerOutcome != null) {
-            rememberVerdict(cacheKey, providerOutcome);
-            return providerOutcome;
-        }
-
-        Block target = placedBlock != null ? placedBlock : location.getBlock();
-        Block against = resolveAgainstBlock(target);
-        ProtectionProbeEvent.Place probe = new ProtectionProbeEvent.Place(
-            target,
-            safeBlockState(target),
-            against,
-            emptyItemOrNull(),
-            player,
-            true,
-            EquipmentSlot.HAND
-        );
-        Verdict verdict = executeProbe(probe, ProtectionAction.PLACE, player, location);
-        rememberVerdict(cacheKey, verdict);
-        return verdict;
+        return evaluateLocation(ProtectionAction.PLACE, player, location, (p, loc) -> {
+            Block target = placedBlock != null ? placedBlock : loc.getBlock();
+            ProtectionProbeEvent.Place probe = new ProtectionProbeEvent.Place(
+                    target, safeBlockState(target), resolveAgainstBlock(target),
+                    emptyItemOrNull(), p, true, EquipmentSlot.HAND);
+            return executeProbe(probe, ProtectionAction.PLACE, p, loc);
+        });
     }
 
     public boolean canBreak(@Nullable Player player, @Nullable Block block) {
@@ -389,30 +360,8 @@ public final class ProtectionService {
     }
 
     public Verdict canBreakDetailed(@Nullable Player player, @Nullable Block block) {
-        if (player == null || block == null) {
-            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
-        }
-        World world = block.getWorld();
-        Verdict precheck = precheck(player, block, world);
-        if (precheck != null) {
-            return precheck;
-        }
-        CacheKey cacheKey = new CacheKey(cacheScope, ProtectionAction.BREAK, player.getUniqueId(),
-                world.getName(), block.getX(), block.getY(), block.getZ(), false, null);
-        Verdict cached = cachedVerdict(cacheKey);
-        if (cached != null) {
-            return cached;
-        }
-        Location loc = block.getLocation();
-        Verdict providerOutcome = evaluateProviders(ProtectionAction.BREAK, player, loc);
-        if (providerOutcome != null) {
-            rememberVerdict(cacheKey, providerOutcome);
-            return providerOutcome;
-        }
-
-        Verdict verdict = breakProbe(player, block, ProtectionAction.BREAK, loc);
-        rememberVerdict(cacheKey, verdict);
-        return verdict;
+        return evaluateBlock(ProtectionAction.BREAK, player, block, null,
+                (p, b, f, loc) -> breakProbe(p, b, ProtectionAction.BREAK, loc));
     }
 
     public boolean canOpenContainer(@Nullable Player player, @Nullable Block block, @Nullable BlockFace face) {
@@ -420,30 +369,8 @@ public final class ProtectionService {
     }
 
     public Verdict canOpenContainerDetailed(@Nullable Player player, @Nullable Block block, @Nullable BlockFace face) {
-        if (player == null || block == null) {
-            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
-        }
-        World world = block.getWorld();
-        Verdict precheck = precheck(player, block, world);
-        if (precheck != null) {
-            return precheck;
-        }
-        CacheKey cacheKey = new CacheKey(cacheScope, ProtectionAction.OPEN_CONTAINER, player.getUniqueId(),
-                world.getName(), block.getX(), block.getY(), block.getZ(), false, face == null ? BlockFace.UP : face);
-        Verdict cached = cachedVerdict(cacheKey);
-        if (cached != null) {
-            return cached;
-        }
-        Location loc = block.getLocation();
-        Verdict providerOutcome = evaluateProviders(ProtectionAction.OPEN_CONTAINER, player, loc);
-        if (providerOutcome != null) {
-            rememberVerdict(cacheKey, providerOutcome);
-            return providerOutcome;
-        }
-
-        Verdict verdict = probeContainer(player, block, face != null ? face : BlockFace.UP, loc);
-        rememberVerdict(cacheKey, verdict);
-        return verdict;
+        BlockFace effectiveFace = face != null ? face : BlockFace.UP;
+        return evaluateBlock(ProtectionAction.OPEN_CONTAINER, player, block, effectiveFace, this::probeContainer);
     }
 
     public boolean canInteractAt(@Nullable Player player, @Nullable Location location) {
@@ -451,27 +378,52 @@ public final class ProtectionService {
     }
 
     public Verdict canInteractAtDetailed(@Nullable Player player, @Nullable Location location) {
+        return evaluateLocation(ProtectionAction.INTERACT, player, location,
+                (p, loc) -> interactProbe(p, loc.getBlock(), BlockFace.UP, ProtectionAction.INTERACT, loc));
+    }
+
+    @FunctionalInterface
+    private interface BlockFallback {
+        Verdict evaluate(Player player, Block block, @Nullable BlockFace face, Location loc);
+    }
+
+    @FunctionalInterface
+    private interface LocationFallback {
+        Verdict evaluate(Player player, Location loc);
+    }
+
+    private Verdict evaluateBlock(ProtectionAction action, @Nullable Player player, @Nullable Block block,
+                                  @Nullable BlockFace face, BlockFallback fallback) {
+        if (player == null || block == null) {
+            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
+        }
+        World world = block.getWorld();
+        Verdict precheck = precheck(player, block, world);
+        if (precheck != null) return precheck;
+        CacheKey key = new CacheKey(cacheScope, action, player.getUniqueId(),
+                world.getName(), block.getX(), block.getY(), block.getZ(), false, face);
+        Verdict cached = cachedVerdict(key);
+        if (cached != null) return cached;
+        Location loc = block.getLocation();
+        Verdict providerOutcome = evaluateProviders(action, player, null, loc);
+        Verdict verdict = providerOutcome != null ? providerOutcome : fallback.evaluate(player, block, face, loc);
+        rememberVerdict(key, verdict);
+        return verdict;
+    }
+
+    private Verdict evaluateLocation(ProtectionAction action, @Nullable Player player, @Nullable Location location,
+                                     LocationFallback fallback) {
         if (player == null || location == null) {
             return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
         }
         Verdict precheck = precheck(player, location);
-        if (precheck != null) {
-            return precheck;
-        }
-        CacheKey cacheKey = cacheKey(ProtectionAction.INTERACT, player.getUniqueId(), location, false);
-        Verdict cached = cachedVerdict(cacheKey);
-        if (cached != null) {
-            return cached;
-        }
-        Verdict providerOutcome = evaluateProviders(ProtectionAction.INTERACT, player, location);
-        if (providerOutcome != null) {
-            rememberVerdict(cacheKey, providerOutcome);
-            return providerOutcome;
-        }
-
-        Block block = location.getBlock();
-        Verdict verdict = interactProbe(player, block, BlockFace.UP, ProtectionAction.INTERACT, location);
-        rememberVerdict(cacheKey, verdict);
+        if (precheck != null) return precheck;
+        CacheKey key = cacheKey(action, player.getUniqueId(), location, false);
+        Verdict cached = cachedVerdict(key);
+        if (cached != null) return cached;
+        Verdict providerOutcome = evaluateProviders(action, player, null, location);
+        Verdict verdict = providerOutcome != null ? providerOutcome : fallback.evaluate(player, location);
+        rememberVerdict(key, verdict);
         return verdict;
     }
 
@@ -501,7 +453,7 @@ public final class ProtectionService {
         if (cached != null) {
             return cached;
         }
-        Verdict outcome = evaluateProvidersOffline(action, playerId, location);
+        Verdict outcome = evaluateProviders(action, null, playerId, location);
         Verdict finalVerdict = outcome != null ? outcome : Verdict.allow(VerdictSource.PROVIDER);
         rememberVerdict(cacheKey, finalVerdict);
         return finalVerdict;
@@ -648,103 +600,31 @@ public final class ProtectionService {
         return bypassPermission != null && player.hasPermission(bypassPermission);
     }
 
-    private @Nullable Verdict evaluateProviders(ProtectionAction action, Player player, Location loc) {
-        List<ProtectionProvider> active = activeProviders();
-        if (active.isEmpty()) {
-            return null;
-        }
+    private @Nullable Verdict evaluateProviders(ProtectionAction action, @Nullable Player player,
+                                                @Nullable UUID offlineId, Location loc) {
+        List<ProtectionProvider> active = providerCache.active();
+        if (active.isEmpty()) return null;
         boolean explicitAllow = false;
+        boolean offline = player == null;
         for (int i = 0, size = active.size(); i < size; i++) {
             ProtectionProvider provider = active.get(i);
             ProviderDecision decision;
             try {
-                decision = provider.check(action, player, loc);
+                decision = offline ? provider.checkOffline(action, offlineId, loc)
+                        : provider.check(action, player, loc);
             } catch (Throwable ex) {
-                logger.warn("ProtectionProvider error in " + provider.name() + " for " + action, ex);
+                logger.warn("ProtectionProvider" + (offline ? " offline" : "") + " error in " + provider.name() + " for " + action, ex);
                 continue;
             }
             if (decision == ProviderDecision.DENY) {
-                Verdict denied = Verdict.deny(
-                    VerdictSource.PROVIDER,
-                    provider.name(),
-                    provider.getClass().getName(),
-                    "provider-denied"
-                );
+                Verdict denied = Verdict.deny(VerdictSource.PROVIDER, provider.name(),
+                        provider.getClass().getName(), offline ? "provider-offline-denied" : "provider-denied");
                 logDenial(action, loc, denied);
                 return denied;
             }
-            if (decision == ProviderDecision.ALLOW) {
-                explicitAllow = true;
-            }
+            if (decision == ProviderDecision.ALLOW) explicitAllow = true;
         }
         return explicitAllow ? Verdict.allow(VerdictSource.PROVIDER) : null;
-    }
-
-    private @Nullable Verdict evaluateProvidersOffline(ProtectionAction action, UUID playerId, Location loc) {
-        List<ProtectionProvider> active = activeProviders();
-        if (active.isEmpty()) {
-            return null;
-        }
-        boolean explicitAllow = false;
-        for (int i = 0, size = active.size(); i < size; i++) {
-            ProtectionProvider provider = active.get(i);
-            ProviderDecision decision;
-            try {
-                decision = provider.checkOffline(action, playerId, loc);
-            } catch (Throwable ex) {
-                logger.warn("ProtectionProvider offline error in " + provider.name() + " for " + action, ex);
-                continue;
-            }
-            if (decision == ProviderDecision.DENY) {
-                Verdict denied = Verdict.deny(
-                    VerdictSource.PROVIDER,
-                    provider.name(),
-                    provider.getClass().getName(),
-                    "provider-offline-denied"
-                );
-                logDenial(action, loc, denied);
-                return denied;
-            }
-            if (decision == ProviderDecision.ALLOW) {
-                explicitAllow = true;
-            }
-        }
-        return explicitAllow ? Verdict.allow(VerdictSource.PROVIDER) : null;
-    }
-
-    private List<ProtectionProvider> activeProviders() {
-        long now = clockMillis.getAsLong();
-        if (now < providerSnapshotExpiresAt) {
-            return providerSnapshot;
-        }
-        List<ProtectionProvider> combined = new ArrayList<>(providers);
-        Set<Object> seenRaw = Collections.newSetFromMap(new IdentityHashMap<>());
-        seenRaw.addAll(providers);
-        try {
-            Server server = Bukkit.getServer();
-            if (server != null) {
-                ServicesManager sm = server.getServicesManager();
-                if (sm != null) {
-                    collectProvidersFromServicesManager(sm, combined, seenRaw);
-                }
-            }
-        } catch (Throwable ignored) {
-        }
-        List<ProtectionProvider> frozen = combined.isEmpty() ? List.of() : List.copyOf(combined);
-        this.providerSnapshot = frozen;
-        this.providerSnapshotExpiresAt = now + SERVICES_REFRESH_MS;
-        return frozen;
-    }
-
-    static void collectProvidersFromServicesManager(
-        ServicesManager services, List<ProtectionProvider> target, Set<Object> seen
-    ) {
-        for (var registration : services.getRegistrations(ProtectionProvider.class)) {
-            var provider = registration.getProvider();
-            if (seen.add(provider)) {
-                target.add(provider);
-            }
-        }
     }
 
     private boolean enabledFor(@Nullable Location loc) {
@@ -989,7 +869,11 @@ public final class ProtectionService {
     }
 
     public void invalidateCache() {
-        verdictCache.asMap().keySet().removeIf(key -> key.scope() == cacheScope);
+        invalidateScope(cacheScope);
+    }
+
+    private void invalidateScope(CacheScope scope) {
+        verdictCache.asMap().keySet().removeIf(key -> scope.equals(key.scope()));
     }
 
     public void invalidatePlayer(@Nullable UUID playerId) {
@@ -1014,7 +898,8 @@ public final class ProtectionService {
 
     int cacheSize() {
         verdictCache.cleanUp();
-        return (int) verdictCache.asMap().keySet().stream().filter(key -> key.scope() == cacheScope).count();
+        CacheScope scope = cacheScope;
+        return (int) verdictCache.asMap().keySet().stream().filter(key -> scope.equals(key.scope())).count();
     }
 
     public boolean isExcludedProbeListener(@Nullable Plugin ownerPlugin, Plugin listenerPlugin) {

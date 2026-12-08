@@ -199,7 +199,11 @@ public final class AetherText {
         if (input == null || input.isEmpty()) {
             return "";
         }
-        if (input.indexOf('{') < 0) {
+        return normalizePlaceholders(input, resolver, false);
+    }
+
+    public static String normalizePlaceholders(@Nullable String input, @Nullable TagResolver resolver, boolean replaceDots) {
+        if (input == null || input.indexOf('{') < 0) {
             return input;
         }
         int len = input.length();
@@ -209,11 +213,12 @@ public final class AetherText {
             if (resolver != null && input.startsWith("<lang:{", i)) {
                 int start = i + 7;
                 int end = start;
-                while (end < len && isPlaceholderChar(input.charAt(end))) {
+                while (end < len && isPlaceholderChar(input.charAt(end), replaceDots)) {
                     end++;
                 }
                 if (end > start && end + 1 < len && input.charAt(end) == '}' && input.charAt(end + 1) == '>') {
                     String lowerKey = input.substring(start, end).toLowerCase(Locale.ROOT);
+                    if (replaceDots) lowerKey = lowerKey.replace('.', '_');
                     if (resolver.has(lowerKey)) {
                         sb.append('<').append(lowerKey).append('>');
                         i = end + 2;
@@ -230,11 +235,12 @@ public final class AetherText {
             if (input.charAt(i) == '{') {
                 int start = i + 1;
                 int end = start;
-                while (end < len && isPlaceholderChar(input.charAt(end))) {
+                while (end < len && isPlaceholderChar(input.charAt(end), replaceDots)) {
                     end++;
                 }
                 if (end > start && end < len && input.charAt(end) == '}') {
                     String lowerKey = input.substring(start, end).toLowerCase(Locale.ROOT);
+                    if (replaceDots) lowerKey = lowerKey.replace('.', '_');
                     if (resolver == null || resolver.has(lowerKey)) {
                         sb.append('<').append(lowerKey).append('>');
                         i = end + 1;
@@ -262,11 +268,12 @@ public final class AetherText {
         return true;
     }
 
-    private static boolean isPlaceholderChar(char c) {
+    private static boolean isPlaceholderChar(char c, boolean allowDots) {
         return (c >= 'a' && c <= 'z')
                 || (c >= 'A' && c <= 'Z')
                 || (c >= '0' && c <= '9')
                 || c == '_'
-                || c == '-';
+                || c == '-'
+                || (allowDots && c == '.');
     }
 }

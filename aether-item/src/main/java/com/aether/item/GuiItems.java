@@ -137,44 +137,7 @@ public final class GuiItems {
     }
 
     public static String normalizePlaceholders(String input) {
-        if (input == null || input.indexOf('{') < 0) {
-            return input;
-        }
-        int len = input.length();
-        StringBuilder sb = new StringBuilder(len);
-        int i = 0;
-        while (i < len) {
-            int tokenEnd = CompiledPlaceholderTemplate.externalTokenEnd(input, i);
-            if (tokenEnd > i) {
-                sb.append(input, i, tokenEnd + 1);
-                i = tokenEnd + 1;
-                continue;
-            }
-            if (input.charAt(i) == '{') {
-                int start = i + 1;
-                int end = start;
-                while (end < len && isPlaceholderChar(input.charAt(end))) {
-                    end++;
-                }
-                if (end > start && end < len && input.charAt(end) == '}') {
-                    sb.append('<').append(normalizeTagKey(input.substring(start, end))).append('>');
-                    i = end + 1;
-                    continue;
-                }
-            }
-            sb.append(input.charAt(i));
-            i++;
-        }
-        return sb.toString();
-    }
-
-    private static boolean isPlaceholderChar(char c) {
-        return (c >= 'a' && c <= 'z')
-                || (c >= 'A' && c <= 'Z')
-                || (c >= '0' && c <= '9')
-                || c == '_'
-                || c == '-'
-                || c == '.';
+        return AetherText.normalizePlaceholders(input, null, true);
     }
 
     public static Component mm(@Nullable String miniMessage, TagResolver... resolvers) {
@@ -337,7 +300,7 @@ public final class GuiItems {
                 char delim = text.charAt(end);
                 if (delim == '>' || delim == ':') {
                     String tagName = text.substring(start, end).toLowerCase(Locale.ROOT);
-                    if (!knownTags.has(tagName) && !com.aether.text.placeholder.PlaceholderTagResolvers.isPapiTag(tagName)) {
+                    if (!knownTags.has(tagName) && !com.aether.text.placeholder.CompiledPlaceholderTemplate.isPapiTag(tagName)) {
                         return true;
                     }
                 }
@@ -714,102 +677,7 @@ public final class GuiItems {
     }
 
     public static @Nullable Sound parseSound(String trimmed, Sound.Source defaultSource) {
-        try {
-            if (trimmed == null || trimmed.isBlank()) {
-                return null;
-            }
-            String lowerCheck = trimmed.trim().toLowerCase(Locale.ROOT);
-            if ("none".equals(lowerCheck) || "off".equals(lowerCheck) || "silent".equals(lowerCheck) || "disabled".equals(lowerCheck)) {
-                return null;
-            }
-            String keyStr;
-            float volume = 0.8f;
-            float pitch = 1.0f;
-            Sound.Source source = defaultSource != null ? defaultSource : Sound.Source.MASTER;
-            if (trimmed.indexOf(';') >= 0) {
-                String[] parts = trimmed.split(";");
-                keyStr = parts[0].trim();
-                boolean sourceFirst = false;
-                if (parts.length >= 2) {
-                    if (isFloat(parts[1].trim())) volume = Float.parseFloat(parts[1].trim());
-                    else {
-                        Sound.Source parsedSrc = parseSoundSource(parts[1]);
-                        if (parsedSrc != null) {
-                            source = parsedSrc;
-                            sourceFirst = true;
-                        }
-                    }
-                }
-                if (parts.length >= 3) {
-                    if (isFloat(parts[2].trim())) {
-                        float val = Float.parseFloat(parts[2].trim());
-                        if (sourceFirst) volume = val;
-                        else pitch = val;
-                    } else {
-                        Sound.Source parsedSrc = parseSoundSource(parts[2]);
-                        if (parsedSrc != null) source = parsedSrc;
-                    }
-                }
-                if (parts.length >= 4) {
-                    if (sourceFirst && isFloat(parts[3].trim())) {
-                        pitch = Float.parseFloat(parts[3].trim());
-                    } else {
-                        Sound.Source parsedSrc = parseSoundSource(parts[3]);
-                        if (parsedSrc != null) source = parsedSrc;
-                    }
-                }
-            } else {
-                String[] parts = trimmed.split(":");
-                int end = parts.length;
-                if (end >= 2) {
-                    Sound.Source parsedSrc = parseSoundSource(parts[end - 1]);
-                    if (parsedSrc != null) {
-                        source = parsedSrc;
-                        end--;
-                    }
-                }
-                if (end >= 3 && isFloat(parts[end - 1]) && isFloat(parts[end - 2])) {
-                    pitch = Float.parseFloat(parts[end - 1].trim());
-                    volume = Float.parseFloat(parts[end - 2].trim());
-                    keyStr = joinUntil(parts, end - 2);
-                } else if (end >= 2 && isFloat(parts[end - 1])) {
-                    volume = Float.parseFloat(parts[end - 1].trim());
-                    keyStr = joinUntil(parts, end - 1);
-                } else {
-                    keyStr = joinUntil(parts, end);
-                }
-            }
-            if (keyStr.isEmpty()) {
-                return null;
-            }
-            String normalized = keyStr.trim().toLowerCase(Locale.ROOT);
-            Key key = normalized.contains(":") ? Key.key(normalized) : Key.key("minecraft", normalized);
-            return Sound.sound(key, source, volume, pitch);
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static @Nullable Sound.Source parseSoundSource(@Nullable String token) {
-        if (token == null || token.isBlank()) {
-            return null;
-        }
-        String norm = token.trim().toUpperCase(Locale.ROOT).replace('-', '_');
-        switch (norm) {
-            case "UI" -> { return Sound.Source.MASTER; }
-            case "PLAYERS" -> { return Sound.Source.PLAYER; }
-            case "RECORDS" -> { return Sound.Source.RECORD; }
-            case "BLOCKS" -> { return Sound.Source.BLOCK; }
-            case "HOSTILES" -> { return Sound.Source.HOSTILE; }
-            case "NEUTRALS" -> { return Sound.Source.NEUTRAL; }
-            case "VOICES" -> { return Sound.Source.VOICE; }
-            default -> {}
-        }
-        try {
-            return Sound.Source.valueOf(norm);
-        } catch (IllegalArgumentException ex) {
-            return null;
-        }
+        return com.aether.text.SoundSpec.parse(trimmed, 0.8f, defaultSource).toAdventureSound();
     }
 
     public static Material resolveMaterial(@Nullable String name, Material fallback, TagResolver... resolvers) {
@@ -921,23 +789,5 @@ public final class GuiItems {
         } catch (NumberFormatException ex) {
             return null;
         }
-    }
-
-    private static boolean isFloat(String token) {
-        try {
-            Float.parseFloat(token);
-            return true;
-        } catch (NumberFormatException ex) {
-            return false;
-        }
-    }
-
-    private static String joinUntil(String[] parts, int endExclusive) {
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < endExclusive; i++) {
-            if (i > 0) sb.append(':');
-            sb.append(parts[i]);
-        }
-        return sb.toString();
     }
 }

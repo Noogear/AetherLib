@@ -1,5 +1,7 @@
 package com.aether.text;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
@@ -18,6 +20,8 @@ public record SoundSpec(
         float volume,
         float pitch
 ) {
+    private static final Cache<SoundSpec, Sound> SOUND_CACHE = Caffeine.newBuilder().maximumSize(256).build();
+
     public static final SoundSpec NONE = new SoundSpec(null, Sound.Source.MASTER, 0.0f, 1.0f);
 
     public SoundSpec {
@@ -43,9 +47,15 @@ public record SoundSpec(
         if (isSilent()) {
             return null;
         }
+        Sound cached = SOUND_CACHE.getIfPresent(this);
+        if (cached != null) {
+            return cached;
+        }
         try {
-            Key k = key.contains(":") ? Key.key(key) : Key.key("minecraft", key);
-            return Sound.sound(k, source, volume, pitch);
+            Key k = key.indexOf(':') >= 0 ? Key.key(key) : Key.key("minecraft", key);
+            Sound built = Sound.sound(k, source, volume, pitch);
+            SOUND_CACHE.put(this, built);
+            return built;
         } catch (Throwable ignored) {
             return null;
         }
@@ -87,6 +97,14 @@ public record SoundSpec(
      * </ul>
      */
     public static SoundSpec parse(@Nullable String raw) {
+        return parse(raw, 1.0f, Sound.Source.MASTER);
+    }
+
+    public static SoundSpec parse(@Nullable String raw, float defaultVolume) {
+        return parse(raw, defaultVolume, Sound.Source.MASTER);
+    }
+
+    public static SoundSpec parse(@Nullable String raw, float defaultVolume, @Nullable Sound.Source defaultSource) {
         if (raw == null || raw.isBlank()) {
             return NONE;
         }
@@ -95,9 +113,9 @@ public record SoundSpec(
             return NONE;
         }
         String keyStr;
-        float volume = 1.0f;
+        float volume = defaultVolume;
         float pitch = 1.0f;
-        Sound.Source source = Sound.Source.MASTER;
+        Sound.Source source = defaultSource != null ? defaultSource : Sound.Source.MASTER;
 
         if (trimmed.indexOf(';') >= 0) {
             String[] parts = trimmed.split(";");
@@ -185,8 +203,13 @@ public record SoundSpec(
     }
 
     private static @Nullable Float tryFloat(String token) {
+        String s = token.trim();
+        if (s.isEmpty()) return null;
+        char c0 = s.charAt(0);
+        if ((c0 < '0' || c0 > '9') && c0 != '.' && c0 != '-' && c0 != '+') return null;
         try {
-            return Float.parseFloat(token.trim());
+            float v = Float.parseFloat(s);
+            return Float.isFinite(v) ? v : null;
         } catch (NumberFormatException ex) {
             return null;
         }

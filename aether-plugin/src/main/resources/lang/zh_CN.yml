@@ -1,0 +1,12 @@
+admin:
+  status-abi: "<gray>AetherLib ABI <white>{abi}</white></gray>"
+  status-plugins: "<gray>插件 <white>{plugins}</white></gray>"
+  status-engines: "<gray>引擎 <white>{engines}</white></gray>"
+  status-spatial: "<gray>pump=<white>{pump}</white> playerEntityTasks=<white>{tasks}</white> highFreqChannels=<white>{channels}</white> subscriptions=<white>{subs}</white></gray>"
+  status-packet-nodes: "<gray>CHUNK_ONLY=<white>{chunk_only}</white> NEAR_RADIUS=<white>{near_radius}</white></gray>"
+  status-packet-router: "<gray>PacketEvents 交互路由监听 <white>{listeners}</white>，虚拟实体 <white>{routes}</white> skipRate=<white>{skip_rate}</white></gray>"
+  world-backend: "<gray>世界引擎 <white>{backend}</white></gray>"
+  world-capability: "<gray>{feature} <white>{status}</white></gray>"
+  placeholders-header: "<gray>占位符扩展 <white>{count}</white></gray>"
+  placeholders-entry: "<gray>{id} exact=<white>{exact}</white> patterns=<white>{patterns}</white> papi=<white>{papi}</white> hit=<white>{hit}%</white> epochs=<white>{epochs}</white></gray>"
+  gc-caches-done: "<green>已清理皮肤、保护判定和占位符缓存</green>"

@@ -42,12 +42,6 @@ public final class AetherTableProcessor extends AbstractProcessor {
             "java.util.UUID", "java.time.Instant", "java.time.LocalDate", "java.math.BigInteger", "java.math.BigDecimal"
     );
 
-    private static final Set<String> NUMERIC_BOXED = Set.of(
-            "Integer", "Long", "Double", "Float",
-            "java.lang.Integer", "java.lang.Long", "java.lang.Double", "java.lang.Float",
-            "java.math.BigInteger", "java.math.BigDecimal"
-    );
-
     @Override
     public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
         for (TypeElement annotation : annotations) {
@@ -213,25 +207,6 @@ public final class AetherTableProcessor extends AbstractProcessor {
             if (valueType.equals("Boolean") || valueType.equals("java.lang.Boolean")) {
                 source.append("    public static final BoolCol<").append(rowType).append("> ")
                         .append(field.constant()).append(" = new BoolCol<>(").append(literal(field.name())).append(", ")
-                        .append(commonTail);
-                return;
-            }
-            if (valueType.equals("java.util.UUID")) {
-                source.append("    public static final UuidCol<").append(rowType).append("> ")
-                        .append(field.constant()).append(" = new UuidCol<>(").append(literal(field.name())).append(", ")
-                        .append(commonTail);
-                return;
-            }
-            if (valueType.equals("java.time.Instant")) {
-                source.append("    public static final InstantCol<").append(rowType).append("> ")
-                        .append(field.constant()).append(" = new InstantCol<>(").append(literal(field.name())).append(", ")
-                        .append(commonTail);
-                return;
-            }
-            if (NUMERIC_BOXED.contains(valueType)) {
-                source.append("    public static final NumericCol<").append(rowType).append(", ").append(valueType)
-                        .append("> ").append(field.constant()).append(" = new NumericCol<>(")
-                        .append(literal(field.name())).append(", ").append(field.classType()).append(".class, ")
                         .append(commonTail);
                 return;
             }

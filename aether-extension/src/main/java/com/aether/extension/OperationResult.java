@@ -64,6 +64,7 @@ public record OperationResult<T>(
         return fail(code, null, toParamMap(keyValuePairs), null);
     }
 
+    @SuppressWarnings("unchecked")
     public static <T> OperationResult<T> fail(
             ErrorCode code,
             @Nullable String deniedBySource,
@@ -71,10 +72,7 @@ public record OperationResult<T>(
             @Nullable Component customReason
     ) {
         Objects.requireNonNull(code, "code");
-        Map<String, Object> typed = params == null || params.isEmpty()
-                ? Map.of()
-                : copyParams(params);
-        return new OperationResult<>(false, null, code, deniedBySource, typed, customReason);
+        return new OperationResult<>(false, null, code, deniedBySource, (Map<String, Object>) params, customReason);
     }
 
     public static <T> OperationResult<T> cancelled(
@@ -112,16 +110,6 @@ public record OperationResult<T>(
             return new OperationResult<>(false, null, errorCode, deniedBySource, params, customReason);
         }
         return new OperationResult<>(true, mapper.apply(value), null, null, Map.of(), null);
-    }
-
-    private static Map<String, Object> copyParams(Map<String, ?> raw) {
-        Map<String, Object> out = new LinkedHashMap<>(raw.size());
-        for (Map.Entry<String, ?> e : raw.entrySet()) {
-            if (e.getKey() != null && e.getValue() != null) {
-                out.put(e.getKey(), e.getValue());
-            }
-        }
-        return out;
     }
 
     private static Map<String, Object> toParamMap(Object... kv) {

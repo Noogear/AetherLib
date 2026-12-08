@@ -3,6 +3,9 @@ import org.gradle.api.publish.maven.MavenPublication
 import org.gradle.api.tasks.compile.JavaCompile
 import org.gradle.api.tasks.testing.Test
 
+plugins {
+    id("io.papermc.paperweight.userdev") version "2.0.0-beta.21" apply false
+}
 
 allprojects {
     group = rootProject.property("group").toString()

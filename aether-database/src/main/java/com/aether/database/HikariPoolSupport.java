@@ -30,7 +30,7 @@ final class HikariPoolSupport {
     static PoolHandle open(DatabaseConfig config, String poolName) {
         HikariConfig hc = new HikariConfig();
         hc.setPoolName(poolName);
-        String protocol = switch (config.databaseType()) {
+        String protocol = switch (config.dialect()) {
             case MYSQL -> "mysql";
             case MARIADB -> "mariadb";
             case POSTGRESQL -> "postgresql";
@@ -52,7 +52,7 @@ final class HikariPoolSupport {
         if (config.leakDetectionThresholdMs() > 0L) {
             hc.setLeakDetectionThreshold(config.leakDetectionThresholdMs());
         }
-        switch (config.databaseType()) {
+        switch (config.dialect()) {
             case MYSQL -> {
                 hc.addDataSourceProperty("sslMode", config.sslMode().isBlank()
                         ? config.useSsl() ? "REQUIRED" : "DISABLED" : config.sslMode());

@@ -66,6 +66,14 @@ public interface EvalContext {
         return null;
     }
 
+    default void scheduleReactionContinuation(long ticks, Runnable resume) {
+        Action.scheduleResume(this, ticks, resume);
+    }
+
+    default boolean handleTrailingReactionDelay() { return false; }
+
+    default void onDeferredReactionComplete(ActionResult result) {}
+
     /**
      * Single-pass expansion of {@code {player}}, {@code {uuid}}, context {@code {var}} tokens,
      * and external PlaceholderAPI tokens (zero O(|V| * |S|) intermediate string allocations).

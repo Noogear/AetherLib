@@ -16,7 +16,6 @@ import com.aether.command.pipeline.DynamicBranchProxy;
 import com.aether.command.pipeline.MethodHandleInvoker;
 import com.aether.command.spi.CommandAbortException;
 import com.aether.command.spi.CommandMessages;
-import com.aether.command.spi.CommandPolicy;
 import com.aether.command.spi.ConfirmUiProvider;
 import com.aether.command.bridge.AetherCommandBridge;
 import com.aether.command.spi.DefaultCommandMessages;
@@ -125,7 +124,6 @@ public final class AetherCommands {
 
     private volatile CommandMessages messages;
     private volatile PermissionChecker permissions;
-    private volatile CommandPolicy policy;
     private volatile @Nullable ConfirmUiProvider confirmUiProvider;
     private volatile boolean lifecycleAttached;
 
@@ -133,7 +131,6 @@ public final class AetherCommands {
             @Nullable Plugin plugin,
             CommandMessages messages,
             PermissionChecker permissions,
-            CommandPolicy policy,
             @Nullable ConfirmUiProvider confirmUiProvider,
             CooldownManager cooldowns
     ) {
@@ -141,7 +138,6 @@ public final class AetherCommands {
         this.messages = messages;
         this.argumentRegistry = new ArgumentRegistry(() -> this.messages);
         this.permissions = permissions;
-        this.policy = policy;
         this.confirmUiProvider = confirmUiProvider;
         this.cooldowns = cooldowns;
     }
@@ -167,15 +163,6 @@ public final class AetherCommands {
         Objects.requireNonNull(resolver, "resolver");
         contextResolvers.put(type, resolver);
         return own(ownerId, () -> contextResolvers.remove(type, resolver), null);
-    }
-
-    public synchronized <T> RegistrationHandle registerType(String ownerId, Class<T> type, ArgumentTypeAdapter<T> adapter) {
-        Predicate<SlotAttachment> affected = attachment -> usesType(attachment.spec(), type);
-        RegistrationHandle handle = own(ownerId, argumentRegistry.register(type, adapter), affected);
-        if (!activeProxies.isEmpty()) {
-            refreshBranches(affected);
-        }
-        return handle;
     }
 
     public synchronized RegistrationHandle registerSuggester(String ownerId, String key, SuggestionSource source) {
@@ -209,15 +196,6 @@ public final class AetherCommands {
                 }
             }
         };
-    }
-
-    private static boolean usesType(CommandSpec spec, Class<?> type) {
-        for (CommandSpec.Segment segment : spec.segments()) {
-            if (segment instanceof CommandSpec.ArgSegment arg && arg.type() == type) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static boolean usesSuggester(CommandSpec spec, String normKey) {
@@ -257,11 +235,6 @@ public final class AetherCommands {
 
     public AetherCommands permissions(PermissionChecker permissions) {
         this.permissions = Objects.requireNonNull(permissions, "permissions");
-        return this;
-    }
-
-    public AetherCommands policy(CommandPolicy policy) {
-        this.policy = Objects.requireNonNull(policy, "policy");
         return this;
     }
 
@@ -667,9 +640,7 @@ public final class AetherCommands {
                 : index.categories().getOrDefault(categoryFilter.strip().toLowerCase(Locale.ROOT), List.of());
         List<CommandMeta> visible = new ArrayList<>(entries.size());
         for (IndexedHelp entry : entries) {
-            if (!policy.isSubcommandDisabled(normSlot, entry.branchKey())) {
-                visible.add(entry.meta());
-            }
+            visible.add(entry.meta());
         }
         return HelpRenderer.paginate(visible, viewer, permissions, page, pageSize, null);
     }
@@ -709,7 +680,7 @@ public final class AetherCommands {
         String helpPath = slot != null && slot.helpPath() != null ? slot.helpPath() : "help";
         List<net.kyori.adventure.text.event.ClickEvent> navigation = List.of();
         if (hp.totalPages() > 1 && plugin != null && sender instanceof Player player) {
-            var dialog = com.aether.prompt.AetherDialogs.nativeDialogs();
+            var dialog = com.aether.dialog.QuickDialogs.paper();
             navigation = dialog.choiceClicks(plugin, player, 2, java.time.Duration.ofMinutes(5),
                     button -> renderHelp(slotId, rootLabel, sender, hp.page() + (button == 0 ? -1 : 1),
                             pageSize, categoryFilter));
@@ -735,7 +706,7 @@ public final class AetherCommands {
                         catalog.render(locale, custom ? messageKey : CommandMessages.KEY_CONFIRM_DIALOG_BODY, args),
                         catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_YES, args),
                         catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_NO, args),
-                        timeout, token::run);
+                        timeout, token::run, token::expire);
                 if (shown) {
                     if (Bukkit.getServer() != null) {
                         Bukkit.getGlobalRegionScheduler().runDelayed(plugin, _ -> token.expire(), timeout * 20L);
@@ -906,8 +877,7 @@ public final class AetherCommands {
         var permissionResults = new java.util.HashMap<String, Boolean>();
         helpIndex(slotId).categories().forEach((category, entries) -> {
             for (IndexedHelp entry : entries) {
-                if (!policy.isSubcommandDisabled(slotId, entry.branchKey())
-                        && DynamicBranchProxy.allows(entry.meta().permissions(), permission ->
+                if (DynamicBranchProxy.allows(entry.meta().permissions(), permission ->
                         permissionResults.computeIfAbsent(permission, node -> permissions.hasPermission(viewer, node)))) {
                     visible.add(category);
                     break;
@@ -967,8 +937,7 @@ public final class AetherCommands {
 
             @Override
             public boolean isAvailable(CommandSourceStack source) {
-                return !policy.isSubcommandDisabled(slot.slotId(), subPath)
-                        && (!spec.isPlayerOnly() || source.getSender() instanceof Player);
+                return !spec.isPlayerOnly() || source.getSender() instanceof Player;
             }
 
             @Override
@@ -996,10 +965,6 @@ public final class AetherCommands {
                 CommandSourceStack src = brigCtx.getSource();
                 CommandSender sender = src.getSender();
 
-                if (policy.isSubcommandDisabled(slot.slotId(), subPath)) {
-                    messages.send(sender, CommandMessages.KEY_DISABLED, TagArgs.of("sub", subPath));
-                    return 0;
-                }
                 if (spec.isPlayerOnly() && !(sender instanceof Player)) {
                     messages.send(sender, CommandMessages.KEY_PLAYER_ONLY, TagArgs.of("root", slot.primaryLabel()));
                     return 0;
@@ -1011,7 +976,7 @@ public final class AetherCommands {
 
                 CommandContext cmdCtx = context(brigCtx, presentArgCount, false);
 
-                long effCd = policy.overrideCooldownMillis(commandKey, spec.cooldownMillis());
+                long effCd = spec.cooldownMillis();
                 if (effCd > 0L) {
                     boolean bypassed = spec.cooldownBypass() != null && permissions.hasPermission(sender, spec.cooldownBypass());
                     if (!bypassed) {
@@ -1102,21 +1067,17 @@ public final class AetherCommands {
         }
         try {
             Object rawResult = handler.handle(cmdCtx);
-            int code = handleReturnValue(cmdCtx, meta, rawResult);
-            policy.onAudit(cmdCtx, meta, code > 0, null);
-            return code;
+            return handleReturnValue(cmdCtx, meta, rawResult);
         } catch (CommandAbortException abort) {
             if (abort.component() != null) {
                 cmdCtx.send(abort.component());
             } else if (abort.messageKey() != null) {
                 messages.send(cmdCtx.sender(), abort.messageKey(), abort.args());
             }
-            policy.onAudit(cmdCtx, meta, false, abort);
             return 0;
         } catch (Throwable ex) {
             String msg = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
             messages.send(cmdCtx.sender(), CommandMessages.KEY_INTERNAL_ERROR, TagArgs.of("error", msg));
-            policy.onAudit(cmdCtx, meta, false, ex);
             if (plugin != null) {
                 plugin.getLogger().log(java.util.logging.Level.SEVERE,
                         "Unhandled exception executing command /" + cmdCtx.fullInput(), ex);
@@ -1155,7 +1116,6 @@ public final class AetherCommands {
                         String msg = cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
                         messages.send(ctx.sender(), CommandMessages.KEY_INTERNAL_ERROR, TagArgs.of("error", msg));
                     }
-                    policy.onAudit(ctx, meta, false, cause);
                 } else if (res != null) {
                     handleReturnValue(ctx, meta, res);
                 }
@@ -1248,7 +1208,6 @@ public final class AetherCommands {
         private final @Nullable Plugin plugin;
         private CommandMessages messages = DefaultCommandMessages.INSTANCE;
         private PermissionChecker permissions = PermissionChecker.BUKKIT;
-        private CommandPolicy policy = CommandPolicy.ALLOW_ALL;
         private @Nullable ConfirmUiProvider confirmUiProvider;
         private CooldownManager cooldowns = new CooldownManager();
 
@@ -1266,11 +1225,6 @@ public final class AetherCommands {
             return this;
         }
 
-        public Builder policy(CommandPolicy policy) {
-            this.policy = Objects.requireNonNull(policy, "policy");
-            return this;
-        }
-
         public Builder confirmUi(@Nullable ConfirmUiProvider provider) {
             this.confirmUiProvider = provider;
             return this;
@@ -1282,7 +1236,7 @@ public final class AetherCommands {
         }
 
         public AetherCommands build() {
-            return new AetherCommands(plugin, messages, permissions, policy, confirmUiProvider, cooldowns);
+            return new AetherCommands(plugin, messages, permissions, confirmUiProvider, cooldowns);
         }
     }
 }

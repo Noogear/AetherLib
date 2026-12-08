@@ -26,4 +26,18 @@ public interface ConfirmUiProvider {
             int timeoutSeconds,
             Runnable onConfirm
     );
+
+    default boolean showConfirm(
+            Plugin plugin,
+            Player player,
+            Component title,
+            Component body,
+            Component yesLabel,
+            Component noLabel,
+            int timeoutSeconds,
+            Runnable onConfirm,
+            @org.jetbrains.annotations.Nullable Runnable onCancel
+    ) {
+        return showConfirm(plugin, player, title, body, yesLabel, noLabel, timeoutSeconds, onConfirm);
+    }
 }

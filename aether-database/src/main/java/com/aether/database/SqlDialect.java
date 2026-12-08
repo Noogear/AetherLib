@@ -14,12 +14,21 @@ public enum SqlDialect {
     MARIADB,
     POSTGRESQL;
 
-    public static SqlDialect from(DatabaseType type) {
-        return switch (type) {
-            case SQLITE -> SQLITE;
-            case MYSQL -> MYSQL;
-            case MARIADB -> MARIADB;
-            case POSTGRESQL -> POSTGRESQL;
+    public static SqlDialect parse(@Nullable String rawType) {
+        String norm = rawType == null ? "SQLITE" : rawType.trim().toUpperCase(java.util.Locale.ROOT);
+        return switch (norm) {
+            case "MYSQL" -> MYSQL;
+            case "MARIADB" -> MARIADB;
+            case "POSTGRESQL", "POSTGRES" -> POSTGRESQL;
+            default -> SQLITE;
+        };
+    }
+
+    public int defaultPort() {
+        return switch (this) {
+            case POSTGRESQL -> 5432;
+            case MYSQL, MARIADB -> 3306;
+            case SQLITE -> 0;
         };
     }
 
@@ -116,10 +125,6 @@ public enum SqlDialect {
 
     public boolean supportsReturningOnInsert() {
         return this != MYSQL;
-    }
-
-    public String forUpdateClause() {
-        return this == SQLITE ? "" : " FOR UPDATE";
     }
 
     /**

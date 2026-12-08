@@ -55,7 +55,7 @@ public final class PacketInteractionRouter<T> implements AutoCloseable {
         var router = new PacketInteractionRouter<>(owner, debounceMs, handler);
         if (owner != null) {
             router.hub = AetherServiceHub.forPlugin(owner);
-            PacketSpatialBootstrap.install(owner);
+            AetherNettyIngress.installBootstrap(owner);
             router.shared = AetherNettyIngress.sharedOrLocal(owner);
             router.shared.add(router);
             router.hub.track(owner, router);

@@ -13,7 +13,6 @@ import com.aether.command.bridge.AetherCommandBridge;
 import com.aether.command.dsl.CommandSpec;
 import com.aether.command.spi.CommandAbortException;
 import com.aether.command.spi.CommandMessages;
-import com.aether.command.spi.CommandPolicy;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.yaml.YamlFormat;
@@ -326,15 +325,6 @@ class AetherCommandV2Test {
         assertTrue(root.getChild("warp").canUse(player));
         assertEquals(1, dispatcher.execute("is warp market", player));
         assertEquals(List.of("classic:warp:market"), warpsV2.calls);
-
-        // Policy live subcommand disable
-        cmds.policy(new CommandPolicy() {
-            @Override
-            public boolean isSubcommandDisabled(String rootSlotOrName, String subPath) {
-                return "warp/{name}".equals(subPath);
-            }
-        });
-        assertFalse(root.getChild("warp").canUse(player));
         handle.close(); // idempotent
     }
 
@@ -404,8 +394,6 @@ class AetherCommandV2Test {
     void sharedSuggestionsUseAnActiveBranchAndOwnerCleanupInvalidatesHelpAndDependencies() throws Exception {
         var commands = AetherCommands.create(null);
         commands.defineRootSlot("demo", "demo", List.of(), null, null, true, 8, "core", Map.of());
-        commands.registerType("first", PetItem.class, ArgumentTypeAdapter.wordBuilder(PetItem.class)
-                .parse(name -> new PetItem(name, name)).build());
         commands.registerSuggester("first", "first", SuggestionSource.staticStrings("first"));
         commands.registerContext("first", GameModeCtx.class, ctx -> new GameModeCtx("first"));
         commands.attachSpec("demo", CommandSpec.route("shared <name> one").owner("first")
@@ -420,9 +408,8 @@ class AetherCommandV2Test {
         assertEquals(2, commands.helpPage("demo", source.getSender(), 1, 8, null).totalEntries());
         assertEquals(List.of("first"), completions(dispatcher, source, "demo shared "));
         assertEquals(1, dispatcher.execute("demo shared test two", source));
-        assertEquals(4, commands.unregisterOwner("first"));
+        assertEquals(3, commands.unregisterOwner("first"));
         assertNull(commands.types().suggester("first"));
-        assertThrows(IllegalArgumentException.class, () -> commands.types().resolve(PetItem.class, null, null));
         assertThrows(CommandSyntaxException.class, () -> dispatcher.execute("demo shared test one", source));
         assertEquals(2, dispatcher.execute("demo shared test two", source));
         assertEquals(List.of("second"), completions(dispatcher, source, "demo shared "));

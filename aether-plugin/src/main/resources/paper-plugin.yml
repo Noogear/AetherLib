@@ -1,6 +1,7 @@
 name: AetherLib
 version: '${version}'
 main: com.aether.plugin.AetherLibPlugin
+bootstrapper: com.aether.plugin.AetherLibBootstrap
 loader: com.aether.plugin.AetherLibLoader
 api-version: '26.3'
 folia-supported: true

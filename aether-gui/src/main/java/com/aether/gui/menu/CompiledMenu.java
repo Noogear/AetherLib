@@ -1,7 +1,7 @@
 package com.aether.gui.menu;
 
 import com.aether.action.ReactionSpec;
-import com.aether.prompt.DialogAdapter;
+import com.aether.dialog.DialogPresenter;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.aether.gui.window.SparrowWindows;
@@ -349,7 +349,7 @@ public final class CompiledMenu {
 
     private void openDialog(@Nullable Window parent, Player player, @Nullable Component titleOverride, MenuSession session) {
         MenuSpec.DialogSpec dialog = spec.dialog();
-        DialogAdapter adapter = registry.dialogAdapter();
+        DialogPresenter adapter = registry.dialogAdapter();
         if (dialog == null || adapter == null || registry.plugin() == null) {
             throw new IllegalStateException("Native dialog is unavailable for menu " + spec.id());
         }
@@ -362,8 +362,8 @@ public final class CompiledMenu {
         TagResolver[] resolvers = session.resolveRender(player).resolvers();
         Component title = titleOverride != null ? titleOverride : resolveTitle(player, session, 0);
         Component body = GuiItems.mmWithPlaceholders(player, player, registry.langPre(locale).apply(dialog.body()), resolvers);
-        Component yesLabel = dialogLabel(yes, player, locale, resolvers, "Confirm");
-        Component noLabel = dialogLabel(no, player, locale, resolvers, "Cancel");
+        Component yesLabel = dialogLabel(yes, player, locale, resolvers, Component.translatable("gui.yes"));
+        Component noLabel = dialogLabel(no, player, locale, resolvers, Component.translatable("gui.cancel"));
         if (dialog.destructiveIf() != null && destructiveDialog.test(player, session)) {
             yesLabel = yesLabel.colorIfAbsent(NamedTextColor.RED);
         }
@@ -375,16 +375,16 @@ public final class CompiledMenu {
         AtomicBoolean answered = new AtomicBoolean();
         Runnable cancel = () -> finishDialog(answered, no, player, cancelSession);
         adapter.showConfirm(registry.plugin(), player, title, body, yesLabel, noLabel,
-                DialogAdapter.DialogOptions.DEFAULT.withCanCloseWithEscape(false).withOnCancel(cancel),
+                DialogPresenter.DialogOptions.DEFAULT.withCanCloseWithEscape(false).withOnCancel(cancel),
                 () -> finishDialog(answered, yes, player, session));
         CompiledReactionPlan.execute(openActions, null, player, session, registry);
     }
 
     private Component dialogLabel(CompiledVariant variant, Player player, @Nullable Locale locale,
-                                  TagResolver[] resolvers, String fallback) {
+                                  TagResolver[] resolvers, Component fallback) {
         String raw = variant.display != null ? variant.display.name() : null;
         return raw != null ? GuiItems.mmWithPlaceholders(player, player, registry.langPre(locale).apply(raw), resolvers)
-                : Component.text(fallback);
+                : fallback;
     }
 
     private void finishDialog(AtomicBoolean answered, CompiledVariant button,
@@ -392,25 +392,6 @@ public final class CompiledMenu {
         if (!answered.compareAndSet(false, true)) return;
         CompiledReactionPlan.execute(closeActions, null, player, session, registry);
         button.dispatch(null, player, session, registry);
-    }
-
-    public void openCustomPane(Player player, Pane customPane, MenuSession session) {
-        openCustomPane(null, player, customPane, null, session, null);
-    }
-
-    public void openCustomPane(
-            @Nullable Window parent,
-            Player player,
-            Pane customPane,
-            @Nullable Component titleOverride,
-            MenuSession session,
-            @Nullable Consumer<NormalWindow.Builder> customizer
-    ) {
-        MenuSession safeSession = (session != null ? session : MenuSession.EMPTY).forWindow();
-        safeSession.withRenderScope(player, () -> registry.withPlaceholders(() -> {
-            openPane(parent, player, customPane, titleOverride, safeSession, combineCustomizers(safeSession.windowCustomizer(), customizer));
-            return null;
-        }));
     }
 
     private Pane buildPane(Player player, MenuSession session) {
@@ -1018,8 +999,9 @@ public final class CompiledMenu {
             return compilePinnedExtensionIcon(iconSpec, fallbackVariant, sessionSignals, sessionViewerSignals, pageSignals);
         }
 
+        boolean needsPageSignals = !pageSignals.isEmpty() && referencesPageOrTab(iconSpec);
         boolean hasExternalSignals = boundSignals.length > 0 || boundViewerSignals.length > 0
-                || !sessionSignals.isEmpty() || !sessionViewerSignals.isEmpty() || !pageSignals.isEmpty();
+                || !sessionSignals.isEmpty() || !sessionViewerSignals.isEmpty() || needsPageSignals;
 
         ItemBuilder builder = Item.builder();
 
@@ -1073,8 +1055,10 @@ public final class CompiledMenu {
         for (KeyedSignal<UUID, ?> ks : sessionViewerSignals) {
             builder.dependsOn(ks, ctx -> ctx.player().getUniqueId());
         }
-        for (Signal<?> sig : pageSignals) {
-            builder.dependsOn(sig);
+        if (needsPageSignals) {
+            for (Signal<?> sig : pageSignals) {
+                builder.dependsOn(sig);
+            }
         }
 
         long throttle = iconSpec.throttleMs() >= 0L ? iconSpec.throttleMs() : spec.minClickDelayMs();
@@ -1102,6 +1086,33 @@ public final class CompiledMenu {
         }
 
         return builder.build();
+    }
+
+    private static boolean referencesPageOrTab(MenuIconSpec iconSpec) {
+        if (containsPageOrTabToken(iconSpec.visibleIf()) || containsPageOrTabToken(iconSpec.condition())) return true;
+        if (displayUsesPageOrTab(iconSpec.display())) return true;
+        for (MenuIconSpec sub : iconSpec.subIcons()) {
+            if (referencesPageOrTab(sub)) return true;
+        }
+        return false;
+    }
+
+    private static boolean displayUsesPageOrTab(@Nullable com.aether.item.GuiItemSpec d) {
+        if (d == null) return false;
+        if (containsPageOrTabToken(d.name()) || containsPageOrTabToken(d.material()) || containsPageOrTabToken(d.head())) {
+            return true;
+        }
+        for (String line : d.lore()) {
+            if (containsPageOrTabToken(line)) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsPageOrTabToken(@Nullable String s) {
+        if (s == null || s.isEmpty()) return false;
+        String lower = s.toLowerCase(Locale.ROOT);
+        return lower.contains("page") || lower.contains("total") || lower.contains("current")
+                || lower.contains("tab") || lower.contains("layout") || lower.contains("<lang:");
     }
 
     private boolean isDialogButton(char symbol) {

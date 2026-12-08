@@ -154,49 +154,8 @@ class AetherPacketTest {
 
     @Test
     void eulerRotationUsesNormalizedYxzHamiltonProduct() {
-        float[] rotation = com.aether.common.math.QuaternionMath.fromEulerDeg(90, 90, 90);
-        assertArrayEquals(new float[] {0.70710677f, 0, 0, 0.70710677f}, rotation, 0.0001f);
-    }
-
-    @Test
-    void metadataWriterDefaultDisplayMethodsRemainBackwardCompatible() {
-        float[] captured = new float[4];
-        MetadataWriter minimal = new MetadataWriter() {
-            @Override public void setInvisible(boolean invisible) {}
-            @Override public void setSilent(boolean silent) {}
-            @Override public void setNoGravity(boolean noGravity) {}
-            @Override public void setGlowing(boolean glowing) {}
-            @Override public void setOnFire(boolean onFire) {}
-            @Override public void setPose(com.github.retrooper.packetevents.protocol.entity.pose.EntityPose pose) {}
-            @Override public void setCustomName(net.kyori.adventure.text.Component name) {}
-            @Override public void setCustomNameVisible(boolean visible) {}
-            @Override public void setBaby(boolean baby) {}
-            @Override public void setTamed(boolean tamed) {}
-            @Override public void setSitting(boolean sitting) {}
-            @Override public void setAggressive(boolean aggressive) {}
-            @Override public void setArmorStandFlags(boolean small, boolean arms, boolean noBasePlate, boolean marker) {}
-            @Override public void setArmorStandHeadRotation(float x, float y, float z) {}
-            @Override public void setArmorStandBodyRotation(float x, float y, float z) {}
-            @Override public void setArmorStandLeftArmRotation(float x, float y, float z) {}
-            @Override public void setArmorStandRightArmRotation(float x, float y, float z) {}
-            @Override public void setArmorStandLeftLegRotation(float x, float y, float z) {}
-            @Override public void setArmorStandRightLegRotation(float x, float y, float z) {}
-            @Override public void setPlayerSkinParts(byte mask) {}
-            @Override public void setDisplayScale(float x, float y, float z) {}
-            @Override public void setDisplayTranslation(float x, float y, float z) {}
-            @Override public void setDisplayLeftRotation(float x, float y, float z, float w) {
-                captured[0] = x; captured[1] = y; captured[2] = z; captured[3] = w;
-            }
-            @Override public void setTextDisplayText(net.kyori.adventure.text.Component text) {}
-            @Override public void setTextDisplayStyle(int lineWidth, int backgroundColor, byte opacity, boolean shadow, boolean seeThrough) {}
-            @Override public void setInteractionSize(float width, float height, boolean responsive) {}
-            @Override public void setSlimeSize(int size) {}
-            @Override public void setArmadilloState(String stateName) {}
-            @Override public void setCustomRaw(int index, com.github.retrooper.packetevents.protocol.entity.data.EntityDataType<?> type, Object value) {}
-        };
-        minimal.setDisplayLeftRotationEulerDeg(90, 90, 90);
-        assertArrayEquals(new float[] {0.70710677f, 0, 0, 0.70710677f}, captured, 0.0001f);
-        minimal.setDisplayBrightness(15 << 20);
-        minimal.setDisplayViewRange(1.0f);
+        var q = new org.joml.Quaternionf().rotationYXZ(
+                (float) Math.toRadians(90), (float) Math.toRadians(90), (float) Math.toRadians(90));
+        assertArrayEquals(new float[] {0.70710677f, 0, 0, 0.70710677f}, new float[] {q.x, q.y, q.z, q.w}, 0.0001f);
     }
 }

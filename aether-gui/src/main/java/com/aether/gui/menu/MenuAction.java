@@ -1,39 +1,19 @@
 package com.aether.gui.menu;
 
-import com.aether.config.paper.MessageBundle;
-import com.aether.economy.ledger.AccountId;
-import com.aether.economy.ledger.CurrencySpec;
-import com.aether.economy.ledger.EconomyLedgerService;
-import com.aether.economy.ledger.LedgerLeg;
-import com.aether.economy.ledger.MultiLegTransfer;
-import com.aether.economy.ledger.TxChannel;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.text.placeholder.PlaceholderEvalScope;
-import com.aether.item.GuiItemSpec;
 import com.aether.item.GuiItems;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.Placeholder;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.title.Title;
-import net.momirealms.sparrow.ui.item.Item;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
-import net.momirealms.sparrow.ui.item.guard.ItemGuards;
-import net.momirealms.sparrow.ui.pane.NormalPane;
-import net.momirealms.sparrow.ui.pane.Pane;
-import net.momirealms.sparrow.ui.pane.Structure;
 import net.momirealms.sparrow.ui.pane.page.Page;
-import net.momirealms.sparrow.ui.pane.page.Scroll;
 import net.momirealms.sparrow.ui.pane.page.Tab;
-import net.momirealms.sparrow.ui.window.NormalWindow;
-import net.momirealms.sparrow.ui.window.Window;
-import net.momirealms.sparrow.ui.window.WindowSession;
 import org.bukkit.Bukkit;
-import org.bukkit.Material;
-import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.ClickType;
-import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
@@ -42,11 +22,8 @@ import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
-import java.util.function.Consumer;
 
 /**
  * Startup-compiled Aether declarative menu action executed with zero runtime string parsing:
@@ -125,8 +102,6 @@ public interface MenuAction {
             case "state" -> compileStateAction(payload);
             case "page" -> compilePageAction(payload);
             case "tab", "layout", "shape" -> compileTabAction(payload);
-            case "scroll" -> compileScrollAction(payload);
-            case "cost" -> compileCostAction(payload);
             case "delay" -> compileDelayAction(payload);
             case "command" -> compilePlayerCommandAction(payload);
             case "console" -> compileConsoleCommandAction(payload);
@@ -140,249 +115,6 @@ public interface MenuAction {
                 }
                 yield compileCallAction(trimmed);
             }
-        };
-    }
-
-    /**
-     * Resolves a localized menu title: prefers a non-blank custom title from YAML {@code menuSpec},
-     * otherwise renders {@code fallbackLangKey} from {@code messages}.
-     */
-    static Component resolveLocalizedTitle(
-            @Nullable MenuSpec menuSpec,
-            MessageBundle messages,
-            @Nullable Locale locale,
-            String fallbackLangKey,
-            TagResolver... resolvers
-    ) {
-        String custom = menuSpec != null ? menuSpec.customTitle() : null;
-        if (custom != null) {
-            return GuiItems.mm(custom, resolvers);
-        }
-        return messages.render(locale, fallbackLangKey, resolvers);
-    }
-
-    /**
-     * Builds a declarative Sparrow {@link Item} using a {@link MenuIconSpec}'s display/actions with
-     * pre-compiled action execution and throttling.
-     */
-    static Item declarativeButton(
-            @Nullable MenuIconSpec iconSpec,
-            Material fallbackMaterial,
-            @Nullable Component fallbackName,
-            List<Component> fallbackLore,
-            boolean fallbackGlow,
-            @Nullable OfflinePlayer skullOwner,
-            long throttleMs,
-            @Nullable MenuSession session,
-            @Nullable MenuRegistry registry,
-            TagResolver... resolvers
-    ) {
-        GuiItemSpec display = iconSpec != null ? iconSpec.display() : null;
-        ItemStack stack = GuiItems.fromSpec(display, fallbackMaterial, fallbackName, fallbackLore, fallbackGlow, skullOwner, resolvers);
-        var builder = Item.builder().setItemProviderConstant(stack);
-        if (throttleMs > 0L) {
-            builder.addClickGuard(ItemGuards.throttle(throttleMs));
-        }
-        if (iconSpec != null && !iconSpec.actions().isEmpty()) {
-            builder.addClickHandler(bindIconActions(iconSpec, session, registry));
-        }
-        return builder.build();
-    }
-
-    static Pane.Builder<NormalPane, ?> createPaneBuilder(
-            MenuSpec menu,
-            GuiSharedCache sharedCache,
-            Material defaultFiller,
-            List<String> fallbackRows
-    ) {
-        Structure struct = sharedCache.structure(menu.sanitizedLayout(fallbackRows));
-        Pane.Builder<NormalPane, ?> pane = Pane.builder(struct);
-        MenuIconSpec hashIcon = menu.icon('#');
-        if (struct.contains("#") && (hashIcon == null || !hashIcon.hasActions())) {
-            pane.addIngredient('#', resolveFillerItem(menu, sharedCache, defaultFiller));
-        }
-        return pane;
-    }
-
-    static Item resolveFillerItem(MenuSpec menu, Material defaultFiller) {
-        return resolveFillerItem(menu, null, defaultFiller);
-    }
-
-    static Item resolveFillerItem(MenuSpec menu, @Nullable GuiSharedCache sharedCache, Material defaultFiller) {
-        GuiItemSpec fillerSpec = menu.iconDisplay('#');
-        if (fillerSpec == null) {
-            return sharedCache != null ? sharedCache.filler(defaultFiller) : Item.simple(GuiItems.filler(defaultFiller));
-        }
-        if (MenuIconSpec.isDisplayStatic(fillerSpec)) {
-            if (sharedCache != null) {
-                Item cached = sharedCache.staticItem(fillerSpec, defaultFiller);
-                if (cached != null) return cached;
-            }
-            return Item.simple(GuiItems.fromSpec(fillerSpec, defaultFiller, Component.text(" "), List.of(), false, null));
-        }
-        return Item.builder()
-                .setItemProvider(ctx -> GuiItems.fromSpec(fillerSpec, defaultFiller, Component.text(" "), List.of(), false, ctx.player()))
-                .build();
-    }
-
-    static void bindStandardNavigation(
-            Pane.Builder<NormalPane, ?> pane,
-            MenuSpec menu,
-            Player viewer,
-            @Nullable Page<?> page,
-            MenuRegistry registry,
-            MenuSession session,
-            Set<Character> skipSymbols,
-            long defaultThrottleMs,
-            TagResolver... titleResolvers
-    ) {
-        long throttleMs = menu.clickThrottleMs(defaultThrottleMs);
-        for (Map.Entry<Character, MenuIconSpec> entry : menu.icons().entrySet()) {
-            char sym = entry.getKey();
-            if (skipSymbols.contains(sym)) continue;
-            MenuIconSpec rawIcon = entry.getValue();
-            if (rawIcon.display() == null || rawIcon.actions().isEmpty()) {
-                continue;
-            }
-            if (page != null && (sym == '<' || sym == '>')) {
-                pane.addIngredient(sym, Item.builder()
-                        .dependsOn(page.page(), page.count())
-                        .addClickGuard(ItemGuards.throttle(throttleMs))
-                        .setItemProvider(ctx -> {
-                            String curStr = String.valueOf(page.page().get() + 1);
-                            String totalStr = String.valueOf(Math.max(1, page.count().get()));
-                            return GuiItems.fromSpec(
-                                    rawIcon.display(),
-                                    Material.ARROW,
-                                    null,
-                                    List.of(),
-                                    false,
-                                    viewer,
-                                    Placeholder.unparsed("page", curStr),
-                                    Placeholder.unparsed("total_pages", totalStr),
-                                    Placeholder.unparsed("current", curStr),
-                                    Placeholder.unparsed("total", totalStr)
-                            );
-                        })
-                        .addClickHandler(bindIconActions(rawIcon, session, registry)));
-                continue;
-            }
-            ItemStack icon = GuiItems.fromSpec(rawIcon.display(), Material.STONE, null, List.of(), false, viewer, titleResolvers);
-            pane.addIngredient(sym, Item.builder()
-                    .setItemProviderConstant(icon)
-                    .addClickGuard(ItemGuards.throttle(throttleMs))
-                    .addClickHandler(bindIconActions(rawIcon, session, registry)));
-        }
-    }
-
-    static void openOrNavigate(
-            @Nullable Window parentWindow,
-            Player viewer,
-            Component title,
-            Pane pane,
-            @Nullable MenuSpec menuSpec,
-            MenuSession session,
-            MenuRegistry registry,
-            @Nullable Consumer<NormalWindow.Builder> customizer
-    ) {
-        NormalWindow.Builder builder = NormalWindow.builder()
-                .setTitle(title)
-                .setUpperPane(pane)
-                .setSessionKind(session != null ? session.sessionKind() : WindowSession.Kind.RETAINED_STACK);
-        if (session == null || session.offhandFrozen()) {
-            builder.addModifier(w -> w.offhandFrozen(true));
-        }
-        if (session != null) {
-            builder.setData(session.forWindow());
-        }
-        if (menuSpec != null) {
-            builder.setBackOnPlayerClose(menuSpec.backOnClose());
-        }
-        applyWindowEvents(builder, menuSpec, viewer, session, registry);
-        if (customizer != null) {
-            customizer.accept(builder);
-        }
-        if (parentWindow != null) {
-            parentWindow.navigate(builder);
-        } else {
-            builder.open(viewer);
-        }
-    }
-
-    static void applyWindowEvents(
-            Window.Builder<?, ?> builder,
-            @Nullable MenuSpec spec,
-            Player player,
-            @Nullable MenuSession session,
-            @Nullable MenuRegistry registry
-    ) {
-        if (builder == null || spec == null) {
-            return;
-        }
-        MenuRegistry reg = registry != null ? registry : new MenuRegistry();
-        MenuSession ses = session != null ? session : MenuSession.EMPTY;
-        if (!spec.openActions().isEmpty()) {
-            CompiledReaction[] open = CompiledReactionPlan.compile(spec.openActions(), reg);
-            builder.addOpenHandler(w -> CompiledReactionPlan.execute(open, null, player, ses, reg));
-        }
-        CompiledReaction[] close = CompiledReactionPlan.compile(spec.closeActions(), reg);
-        builder.addCloseHandler((w, reason) -> {
-            SlotStateController state = SlotStateController.fromWindow(w);
-            if (state != null) state.dispose();
-            if (close.length > 0) CompiledReactionPlan.execute(close, null, player, ses, reg);
-        });
-    }
-
-    static void populateExtraIcons(
-            Pane.Builder<?, ?> paneBuilder,
-            @Nullable MenuSpec spec,
-            Set<Character> handledSymbols,
-            @Nullable MenuSession session,
-            @Nullable MenuRegistry registry
-    ) {
-        if (paneBuilder == null || spec == null || spec.icons().isEmpty()) {
-            return;
-        }
-        MenuRegistry reg = registry != null ? registry : new MenuRegistry();
-        MenuSession ses = session != null ? session : MenuSession.EMPTY;
-        long defaultThrottleMs = spec.clickThrottleMs(0L);
-        for (Map.Entry<Character, MenuIconSpec> entry : spec.icons().entrySet()) {
-            char sym = entry.getKey();
-            if (handledSymbols != null && handledSymbols.contains(sym)) {
-                continue;
-            }
-            MenuIconSpec iconSpec = entry.getValue();
-            long iconThrottle = iconSpec.throttleMs() >= 0L ? iconSpec.throttleMs() : defaultThrottleMs;
-            var itemBuilder = Item.builder()
-                    .setItemProvider(ctx -> GuiItems.fromSpec(
-                            iconSpec.display(),
-                            Material.STONE,
-                            null,
-                            List.of(),
-                            false,
-                            ctx.player(),
-                            ses.resolvers()
-                    ));
-            if (iconThrottle > 0L && !iconSpec.actions().isEmpty()) {
-                itemBuilder.addClickGuard(ItemGuards.throttle(iconThrottle));
-            }
-            if (!iconSpec.actions().isEmpty()) {
-                itemBuilder.addClickHandler(bindIconActions(iconSpec, ses, reg));
-            }
-            paneBuilder.addIngredient(sym, itemBuilder.build());
-        }
-    }
-
-    static Consumer<ItemClick> bindIconActions(MenuIconSpec icon, @Nullable MenuSession session, @Nullable MenuRegistry registry) {
-        MenuRegistry reg = registry != null ? registry : new MenuRegistry();
-        MenuSession ses = session != null ? session : MenuSession.EMPTY;
-        CompiledReactionPlan plan = new CompiledReactionPlan(icon.actions(), reg);
-        return click -> {
-            SlotStateController.clearOther(click);
-            if (icon.display() != null && icon.display().clickSound() != null) {
-                GuiItems.playClickSound(click.player(), icon.display());
-            }
-            CompiledReactionPlan.execute(plan.actions(click.clickType()), click, click.player(), ses, reg);
         };
     }
 
@@ -415,6 +147,17 @@ public interface MenuAction {
         List<String> args = tokens.subList(1, tokens.size());
         return (ResultAwareAction) (click, player, session, reg) -> {
             if (player == null) return ActionResult.SKIPPED;
+            if (targetMenuId.startsWith("dialog:") && reg.plugin() != null) {
+                var values = new java.util.LinkedHashMap<String, Object>(session.exportVariables(player));
+                var expanded = expandArguments(args, player, session, reg);
+                for (int index = 0; index < expanded.size(); index++) values.put(Integer.toString(index), expanded.get(index));
+                Runnable back = click == null ? session.get(BACK_HANDLER) : () -> {
+                    if (player.isOnline()) click.window().open();
+                };
+                return com.aether.dialog.ScreenOpener.Registry.forPlugin(reg.plugin())
+                        .open(reg.plugin(), player, "dialog", targetMenuId.substring(7), values, back)
+                        ? ActionResult.OK : ActionResult.SKIPPED;
+            }
             if (reg.findActionEntryNormalized(handlerKey) != null) {
                 List<String> expanded = expandArguments(args, player, session, reg);
                 return reg.invokeActionNormalized(handlerKey, expanded, click, player, session);
@@ -429,6 +172,9 @@ public interface MenuAction {
                 }
                 return session.child().args(expanded, formatted).build();
             });
+            if (targetMenuId.equals("confirm") && reg.openDialogConfirmation(click != null ? click.window() : null, click, player, target)) {
+                return ActionResult.OK;
+            }
             return reg.openOrNavigate(targetMenuId, click != null ? click.window() : null, player, target)
                     ? ActionResult.OK : ActionResult.SKIPPED;
         };
@@ -461,7 +207,7 @@ public interface MenuAction {
         int seconds = timeout;
         return (ResultAwareAction) (click, player, session, reg) -> {
             if (click == null || click.window() == null || !click.window().isOpen()) return ActionResult.SKIPPED;
-            Window window = click.window();
+            var window = click.window();
             MenuSession owner = window.data(MenuSession.class);
             if (owner == null || window.frozenAt(click.windowSlot())) return ActionResult.SKIPPED;
             int ttl = seconds < 0 ? reg.promptTheme().defaultSlotStateTimeoutSeconds() : seconds;
@@ -548,95 +294,6 @@ public interface MenuAction {
         };
     }
 
-    private static MenuAction compileScrollAction(String payload) {
-        List<String> tokens = splitTokens(payload);
-        if (tokens.isEmpty()) return NOOP;
-        String dir = tokens.getFirst().toLowerCase(Locale.ROOT);
-        int steps = 1;
-        String scrollId = null;
-        if (tokens.size() > 1) {
-            try {
-                steps = Math.max(1, Integer.parseInt(tokens.get(1)));
-                if (tokens.size() > 2) scrollId = tokens.get(2);
-            } catch (NumberFormatException ignored) {
-                scrollId = tokens.get(1);
-            }
-        }
-        int delta = switch (dir) {
-            case "up", "left", "prev", "back" -> -steps;
-            case "down", "right", "next", "forward" -> steps;
-            default -> 0;
-        };
-        String finalScrollId = scrollId;
-        return new ResultAwareAction() {
-            @Override
-            public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
-                Scroll<?> scroll = session.scroll(finalScrollId);
-                if (scroll == null || delta == 0) return ActionResult.SKIPPED;
-                clearState(click);
-                scroll.advance(delta);
-                return ActionResult.OK;
-            }
-        };
-    }
-
-    private static MenuAction compileCostAction(String payload) {
-        List<String> tokens = splitTokens(payload);
-        if (tokens.isEmpty()) return NOOP;
-        java.math.BigDecimal amount;
-        try {
-            amount = new java.math.BigDecimal(tokens.getFirst());
-        } catch (NumberFormatException ex) {
-            return (ResultAwareAction) (click, player, session, reg) -> ActionResult.FAIL;
-        }
-        if (amount.signum() <= 0) {
-            return (ResultAwareAction) (click, player, session, reg) -> ActionResult.FAIL;
-        }
-        com.aether.economy.ledger.FundingPolicy policy = com.aether.economy.ledger.FundingPolicy.TREASURY_FIRST;
-        if (tokens.size() > 1) {
-            try {
-                policy = com.aether.economy.ledger.FundingPolicy.valueOf(tokens.get(1).trim().toUpperCase(java.util.Locale.ROOT));
-            } catch (IllegalArgumentException invalidPolicy) {
-                return (ResultAwareAction) (click, player, session, reg) -> ActionResult.FAIL;
-            }
-        }
-        final com.aether.economy.ledger.FundingPolicy resolvedPolicy = policy;
-        return (ResultAwareAction) (click, player, session, reg) -> {
-            if (player == null) return ActionResult.FAIL;
-            var ledger = org.bukkit.Bukkit.getServicesManager().load(EconomyLedgerService.class);
-            if (ledger == null) return ActionResult.FAIL;
-            var currency = ledger.currencies().primary();
-            long units;
-            try {
-                units = amount.movePointRight(currency.scale()).longValueExact();
-            } catch (ArithmeticException invalid) {
-                return ActionResult.FAIL;
-            }
-            var actor = player.getUniqueId();
-            var loc = player.getLocation();
-            var anchor = loc.getWorld() != null
-                    ? new com.aether.economy.ledger.AnchorLocation(loc.getWorld().getName(), loc.getBlockX(), loc.getBlockY(), loc.getBlockZ())
-                    : null;
-            var req = new com.aether.economy.ledger.ExpenseRequest(
-                    java.util.UUID.randomUUID(),
-                    TxChannel.MANUAL_GUI,
-                    reg.plugin() != null ? reg.plugin().getName() : "AetherGUI",
-                    currency.id(),
-                    actor,
-                    actor,
-                    null,
-                    anchor,
-                    units,
-                    resolvedPolicy,
-                    true,
-                    AccountId.taxSink("menu_cost"),
-                    false,
-                    "menu-cost"
-            );
-            return ledger.routeExpense(req).success() ? ActionResult.OK : ActionResult.FAIL;
-        };
-    }
-
     private static MenuAction compileDelayAction(String payload) {
         try {
             long ticks = Long.parseLong(payload.trim());
@@ -675,44 +332,24 @@ public interface MenuAction {
         };
     }
 
-    private static MenuAction compileTellAction(String payload) {
+    private static MenuAction compileTextAction(String payload, BiConsumer<Player, Component> sink) {
         if (payload.isEmpty()) return NOOP;
         if (!GuiItems.containsDynamicToken(payload)) {
             Component precompiled = GuiItems.mm(payload);
-            return new PlayerAwareAction() {
-                @Override
-                public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
-                    player.sendMessage(precompiled);
-                }
-            };
+            return (PlayerAwareAction) (player, click, session, registry) -> sink.accept(player, precompiled);
         }
-        return new PlayerAwareAction() {
-            @Override
-            public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
-                String expanded = MenuLocalization.expand(payload, player, registry);
-                player.sendMessage(GuiItems.mmWithPlaceholders(player, player, expanded, mergePlayer(player, session.resolveResolvers(player))));
-            }
+        return (PlayerAwareAction) (player, click, session, registry) -> {
+            String expanded = MenuLocalization.expand(payload, player, registry);
+            sink.accept(player, GuiItems.mmWithPlaceholders(player, player, expanded, mergePlayer(player, session.resolveResolvers(player))));
         };
     }
 
+    private static MenuAction compileTellAction(String payload) {
+        return compileTextAction(payload, Player::sendMessage);
+    }
+
     private static MenuAction compileActionBarAction(String payload) {
-        if (payload.isEmpty()) return NOOP;
-        if (!GuiItems.containsDynamicToken(payload)) {
-            Component precompiled = GuiItems.mm(payload);
-            return new PlayerAwareAction() {
-                @Override
-                public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
-                    player.sendActionBar(precompiled);
-                }
-            };
-        }
-        return new PlayerAwareAction() {
-            @Override
-            public void run(Player player, @Nullable ItemClick click, MenuSession session, MenuRegistry registry) {
-                String expanded = MenuLocalization.expand(payload, player, registry);
-                player.sendActionBar(GuiItems.mmWithPlaceholders(player, player, expanded, mergePlayer(player, session.resolveResolvers(player))));
-            }
-        };
+        return compileTextAction(payload, Player::sendActionBar);
     }
 
     private static MenuAction compileTitleAction(String payload) {

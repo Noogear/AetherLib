@@ -33,6 +33,10 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
     private final String insertReturning;
     private final String ignore;
     private volatile String upsert;
+    private final int sqliteMultiRows;
+    private volatile String insertMulti;
+    private volatile String ignoreMulti;
+    private volatile String upsertMulti;
     private final String delete;
     private final String optimistic;
     private final Binder<R> rowBinder;
@@ -80,6 +84,8 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
         this.optimistic = version == null ? null : "UPDATE " + tableName + " SET "
                 + updates.stream().map(c -> c.name() + " = ?").collect(Collectors.joining(", "))
                 + where + " AND " + version.name() + " = ?";
+        this.sqliteMultiRows = database.dialect() == SqlDialect.SQLITE && !inserts.isEmpty()
+                ? Math.min(32, Math.max(1, 900 / inserts.size())) : 1;
     }
 
     void refreshDialectSql() {
@@ -119,17 +125,17 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
     @Override public void insertBatch(Collection<R> rows) throws SQLException { insertBatch(rows, DEFAULT_BATCH_SIZE); }
     @Override public void insertBatch(Collection<R> rows, int batchSize) throws SQLException {
         if (rows.isEmpty()) return;
-        database.transaction(s -> { batchOn((SqlSession) s, insert, rows, batchSize, rowBinder); return null; });
+        database.transaction(s -> { rowBatchOn((SqlSession) s, insert, 0, rows, batchSize); return null; });
     }
     @Override public void insertIgnoreBatch(Collection<R> rows) throws SQLException { insertIgnoreBatch(rows, DEFAULT_BATCH_SIZE); }
     @Override public void insertIgnoreBatch(Collection<R> rows, int batchSize) throws SQLException {
         if (rows.isEmpty()) return;
-        database.transaction(s -> { batchOn((SqlSession) s, require(ignore), rows, batchSize, rowBinder); return null; });
+        database.transaction(s -> { rowBatchOn((SqlSession) s, require(ignore), 1, rows, batchSize); return null; });
     }
     @Override public void upsertBatch(Collection<R> rows) throws SQLException { upsertBatch(rows, DEFAULT_BATCH_SIZE); }
     @Override public void upsertBatch(Collection<R> rows, int batchSize) throws SQLException {
         if (rows.isEmpty()) return;
-        database.transaction(s -> { batchOn((SqlSession) s, require(upsert), rows, batchSize, rowBinder); return null; });
+        database.transaction(s -> { rowBatchOn((SqlSession) s, require(upsert), 2, rows, batchSize); return null; });
     }
     @Override public void deleteBatchByIds(Collection<ID> ids) throws SQLException { deleteBatchByIds(ids, DEFAULT_BATCH_SIZE); }
     @Override public void deleteBatchByIds(Collection<ID> ids, int batchSize) throws SQLException {
@@ -156,21 +162,21 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
     public CompletableFuture<Void> insertBatchAsync(Collection<R> rows, int batchSize) {
         var snapshot = List.copyOf(rows);
         if (snapshot.isEmpty()) return CompletableFuture.completedFuture(null);
-        return database.transactionAsync(s -> { batchOn((SqlSession) s, insert, snapshot, batchSize, rowBinder); return null; });
+        return database.transactionAsync(s -> { rowBatchOn((SqlSession) s, insert, 0, snapshot, batchSize); return null; });
     }
 
     public CompletableFuture<Void> insertIgnoreBatchAsync(Collection<R> rows) { return insertIgnoreBatchAsync(rows, DEFAULT_BATCH_SIZE); }
     public CompletableFuture<Void> insertIgnoreBatchAsync(Collection<R> rows, int batchSize) {
         var snapshot = List.copyOf(rows);
         if (snapshot.isEmpty()) return CompletableFuture.completedFuture(null);
-        return database.transactionAsync(s -> { batchOn((SqlSession) s, require(ignore), snapshot, batchSize, rowBinder); return null; });
+        return database.transactionAsync(s -> { rowBatchOn((SqlSession) s, require(ignore), 1, snapshot, batchSize); return null; });
     }
 
     public CompletableFuture<Void> upsertBatchAsync(Collection<R> rows) { return upsertBatchAsync(rows, DEFAULT_BATCH_SIZE); }
     public CompletableFuture<Void> upsertBatchAsync(Collection<R> rows, int batchSize) {
         var snapshot = List.copyOf(rows);
         if (snapshot.isEmpty()) return CompletableFuture.completedFuture(null);
-        return database.transactionAsync(s -> { batchOn((SqlSession) s, require(upsert), snapshot, batchSize, rowBinder); return null; });
+        return database.transactionAsync(s -> { rowBatchOn((SqlSession) s, require(upsert), 2, snapshot, batchSize); return null; });
     }
 
     public CompletableFuture<Void> deleteBatchByIdsAsync(Collection<ID> ids) { return deleteBatchByIdsAsync(ids, DEFAULT_BATCH_SIZE); }
@@ -282,6 +288,56 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
         }
     }
 
+    private void rowBatchOn(SqlSession session, String singleSql, int kind, Collection<R> rows, int batchSize) throws SQLException {
+        if (rows.isEmpty()) return;
+        int multi = sqliteMultiRows;
+        if (multi <= 1 || rows.size() < multi) {
+            batchOn(session, singleSql, rows, batchSize, rowBinder);
+            return;
+        }
+        String multiSql = resolveSqliteMultiSql(kind, multi);
+        int cols = insertNames.size();
+        var codecs = database.codecs();
+        List<R> remainder = null;
+        var it = rows.iterator();
+        int remaining = rows.size();
+        try (var lease = session.prepare(multiSql)) {
+            var ps = lease.statement();
+            while (remaining >= multi) {
+                for (int r = 0; r < multi; r++) {
+                    table.bindInsert(ps, r * cols, it.next(), codecs);
+                }
+                ps.executeUpdate();
+                remaining -= multi;
+            }
+        }
+        if (remaining > 0) {
+            remainder = new ArrayList<>(remaining);
+            while (it.hasNext()) remainder.add(it.next());
+            batchOn(session, singleSql, remainder, batchSize, rowBinder);
+        }
+    }
+
+    private String resolveSqliteMultiSql(int kind, int multi) {
+        String existing = switch (kind) { case 0 -> insertMulti; case 1 -> ignoreMulti; default -> upsertMulti; };
+        if (existing != null) return existing;
+        String tuple = "(" + String.join(", ", Collections.nCopies(insertNames.size(), "?")) + ")";
+        String values = String.join(", ", Collections.nCopies(multi, tuple));
+        String head = "INSERT INTO " + tableName + " (" + table.insertColumnsSql() + ") VALUES " + values;
+        String built = switch (kind) {
+            case 0 -> head;
+            case 1 -> head + " ON CONFLICT(" + String.join(", ", keyNames) + ") DO NOTHING";
+            default -> updateNames.isEmpty()
+                    ? head + " ON CONFLICT(" + String.join(", ", keyNames) + ") DO NOTHING"
+                    : head + " ON CONFLICT(" + String.join(", ", keyNames) + ") DO UPDATE SET "
+                            + updateNames.stream().map(c -> c + " = excluded." + c).collect(Collectors.joining(", "));
+        };
+        if (kind == 0) insertMulti = built;
+        else if (kind == 1) ignoreMulti = built;
+        else upsertMulti = built;
+        return built;
+    }
+
     private <V> void batchOn(SqlSession session, String sql, Collection<V> values, int batchSize, Binder<V> binder) throws SQLException {
         if (values.isEmpty()) {
             return;
@@ -322,11 +378,11 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
         @Override public boolean updateOptimistic(R before, R after) throws SQLException { return updateOptimisticOn(session, before, after); }
         @Override public int deleteById(ID id) throws SQLException { return deleteByIdOn(session, id); }
         @Override public void insertBatch(Collection<R> rows) throws SQLException { insertBatch(rows, DEFAULT_BATCH_SIZE); }
-        @Override public void insertBatch(Collection<R> rows, int batchSize) throws SQLException { batchOn(session, insert, rows, batchSize, rowBinder); }
+        @Override public void insertBatch(Collection<R> rows, int batchSize) throws SQLException { rowBatchOn(session, insert, 0, rows, batchSize); }
         @Override public void insertIgnoreBatch(Collection<R> rows) throws SQLException { insertIgnoreBatch(rows, DEFAULT_BATCH_SIZE); }
-        @Override public void insertIgnoreBatch(Collection<R> rows, int batchSize) throws SQLException { batchOn(session, require(ignore), rows, batchSize, rowBinder); }
+        @Override public void insertIgnoreBatch(Collection<R> rows, int batchSize) throws SQLException { rowBatchOn(session, require(ignore), 1, rows, batchSize); }
         @Override public void upsertBatch(Collection<R> rows) throws SQLException { upsertBatch(rows, DEFAULT_BATCH_SIZE); }
-        @Override public void upsertBatch(Collection<R> rows, int batchSize) throws SQLException { batchOn(session, require(upsert), rows, batchSize, rowBinder); }
+        @Override public void upsertBatch(Collection<R> rows, int batchSize) throws SQLException { rowBatchOn(session, require(upsert), 2, rows, batchSize); }
         @Override public void deleteBatchByIds(Collection<ID> ids) throws SQLException { deleteBatchByIds(ids, DEFAULT_BATCH_SIZE); }
         @Override public void deleteBatchByIds(Collection<ID> ids, int batchSize) throws SQLException { batchOn(session, delete, ids, batchSize, idBinder); }
     }

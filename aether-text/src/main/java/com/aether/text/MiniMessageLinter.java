@@ -17,13 +17,15 @@ import java.util.Locale;
  * {@code "<red>Error!"} as unclosed), {@link #lint(String)} targets genuine markup defects with
  * zero false positives: unclosed quotes inside tags, malformed/unclosed angle brackets, mismatched
  * closing tags, invalid arguments in {@code <gradient>}/{@code <click>}/{@code <hover>}/
- * {@code <btn_*>}, and unclosed multi-arg interactive/gradient tags. Use {@link #lintStrict(String)}
- * if explicit closing of every color tag is desired.
+ * {@code <btn_*>}, and unclosed multi-arg interactive/gradient tags.
  */
 public final class MiniMessageLinter {
 
     public record LintIssue(String message, int startIndex, int endIndex) {
     }
+
+    private static final java.util.regex.Pattern SIMPLE_LANG_TAG =
+            java.util.regex.Pattern.compile("<(?:lang|tr|translate):[a-zA-Z0-9_.:-]+>");
 
     private static final TagResolver ALL_TAGS = TagResolver.resolver(
             StandardTags.defaults(),
@@ -61,33 +63,16 @@ public final class MiniMessageLinter {
         }
 
         // 2. Run strict parse and filter out benign trailing open color/decoration tags
+        String lintInput = (normalized.contains("<lang:") || normalized.contains("<tr:") || normalized.contains("<translate:"))
+                ? SIMPLE_LANG_TAG.matcher(normalized).replaceAll("")
+                : normalized;
         try {
-            STRICT_MM.deserialize(normalized);
+            STRICT_MM.deserialize(lintInput);
         } catch (ParsingException ex) {
             String detail = ex.detailMessage() != null ? ex.detailMessage() : "";
             if (!isBenignTrailingOpenTag(detail)) {
                 issues.add(new LintIssue(detail, ex.startIndex(), ex.endIndex()));
             }
-        } catch (Throwable ex) {
-            issues.add(new LintIssue(ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName(), -1, -1));
-        }
-        return issues;
-    }
-
-    /**
-     * Strict lint requiring every opened tag (including trailing simple color tags) to be closed.
-     */
-    public static List<LintIssue> lintStrict(@Nullable String raw) {
-        if (raw == null || raw.isEmpty() || raw.indexOf('<') < 0) {
-            return List.of();
-        }
-        String sanitized = raw.replace("<noprefix>", "");
-        String normalized = AetherText.normalizePlaceholders(sanitized, null);
-        List<LintIssue> issues = new ArrayList<>(1);
-        try {
-            STRICT_MM.deserialize(normalized);
-        } catch (ParsingException ex) {
-            issues.add(new LintIssue(ex.detailMessage(), ex.startIndex(), ex.endIndex()));
         } catch (Throwable ex) {
             issues.add(new LintIssue(ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName(), -1, -1));
         }

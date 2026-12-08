@@ -7,7 +7,7 @@ public record DisplayTransformSpec(
         byte billboardOrdinal, byte itemTransformOrdinal,
         int interpolationTicks, float viewRange, boolean fullBright
 ) {
-    public void applyTo(MetadataWriter writer, double scaleMultiplier) {
+    public void applyTo(MetadataContainer writer, double scaleMultiplier) {
         float scale = (float) scaleMultiplier;
         writer.setDisplayScale(scaleX * scale, scaleY * scale, scaleZ * scale);
         writer.setDisplayTranslation(translationX, translationY, translationZ);

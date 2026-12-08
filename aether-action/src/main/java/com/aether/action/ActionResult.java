@@ -5,7 +5,8 @@ import org.jetbrains.annotations.Nullable;
 /**
  * Execution control outcome for a compiled {@link Action}.
  */
-public sealed interface ActionResult permits ActionResult.Continue, ActionResult.Stop, ActionResult.Delay, ActionResult.Fail {
+public sealed interface ActionResult permits ActionResult.Continue, ActionResult.Stop, ActionResult.Delay,
+        ActionResult.Pending, ActionResult.Fail {
 
     ActionResult CONTINUE = new Continue();
     ActionResult STOP = new Stop();
@@ -15,6 +16,10 @@ public sealed interface ActionResult permits ActionResult.Continue, ActionResult
 
     record Stop() implements ActionResult {
     }
+
+    record Pending(java.util.concurrent.CompletionStage<ActionResult> completion) implements ActionResult {}
+
+    default boolean suspended() { return this instanceof Delay || this instanceof Pending; }
 
     record Delay(long ticks) implements ActionResult {
         public Delay {

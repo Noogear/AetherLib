@@ -4,7 +4,13 @@ import com.aether.runtime.hub.AetherServiceHub;
 import org.bukkit.Bukkit;
 import org.bukkit.Chunk;
 import org.bukkit.World;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.world.ChunkLoadEvent;
+import org.bukkit.event.world.ChunkUnloadEvent;
+import org.bukkit.event.world.WorldUnloadEvent;
 import org.bukkit.plugin.Plugin;
 
 import java.util.Arrays;
@@ -17,24 +23,38 @@ import java.util.concurrent.atomic.AtomicReferenceArray;
  * lifecycle events, allowing async worker shards to check chunk residency with zero locking,
  * zero boxing, and bounded O(chunks/256) write copies instead of whole-world set cloning.
  */
-public final class LoadedChunkRegistry implements AutoCloseable {
+public final class LoadedChunkRegistry implements Listener, AutoCloseable {
 
     private static final int STRIPE_COUNT = 256;
     private static final int STRIPE_MASK = STRIPE_COUNT - 1;
     private static final long[] EMPTY = new long[0];
 
     private final ConcurrentHashMap<String, WorldChunks> worlds = new ConcurrentHashMap<>();
-
-    private LoadedChunkListener listener;
+    private boolean listening;
 
     public static LoadedChunkRegistry sharedOrLocal(Plugin owner) {
         return AetherServiceHub.forPlugin(owner).engine(LoadedChunkRegistry.class, host -> {
             var registry = new LoadedChunkRegistry();
-            registry.listener = new LoadedChunkListener(registry);
-            host.getServer().getPluginManager().registerEvents(registry.listener, host);
+            registry.listening = true;
+            host.getServer().getPluginManager().registerEvents(registry, host);
             registry.seedFromLoadedWorlds();
             return registry;
         });
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onChunkLoad(ChunkLoadEvent event) {
+        markLoaded(event.getWorld().getName(), event.getChunk().getX(), event.getChunk().getZ());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onChunkUnload(ChunkUnloadEvent event) {
+        markUnloaded(event.getWorld().getName(), event.getChunk().getX(), event.getChunk().getZ());
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR)
+    public void onWorldUnload(WorldUnloadEvent event) {
+        removeWorld(event.getWorld().getName());
     }
 
     public void seedFromLoadedWorlds() {
@@ -131,8 +151,9 @@ public final class LoadedChunkRegistry implements AutoCloseable {
 
     @Override
     public void close() {
-        if (listener != null) {
-            HandlerList.unregisterAll(listener);
+        if (listening) {
+            listening = false;
+            HandlerList.unregisterAll(this);
         }
         clear();
     }

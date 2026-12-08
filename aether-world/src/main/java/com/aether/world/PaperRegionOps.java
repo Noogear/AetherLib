@@ -114,7 +114,7 @@ final class PaperRegionOps {
         return engine.dispatcher.dispatch(world, queue, engine.config.clearChunksPerTick(),
                 engine.config.clearTimeBudgetMs(), false, false, chunk -> {
                     prepareWipe(chunk);
-                    CompletableFuture<Void> accelerated = engine.reflectiveOps.wipeChunk(chunk, options);
+                    CompletableFuture<Void> accelerated = engine.directOps.wipeChunk(chunk, options);
                     if (accelerated != null) {
                         return accelerated.thenCompose(ignored -> {
                             CompletableFuture<Void> done = new CompletableFuture<>();
@@ -273,8 +273,24 @@ final class PaperRegionOps {
             return CompletableFuture.failedFuture(new IllegalArgumentException("Invalid region bounds"));
         }
         int volInt = (int) totalVolume;
-        String[] capturedStates = new String[volInt];
-        String[] capturedBiomes = opts.captureBiomes() ? new String[volInt] : null;
+        int[] capturedStateIds = new int[volInt]; // 0 == minecraft:air
+        Map<String, Integer> sharedStatePalette = new LinkedHashMap<>();
+        sharedStatePalette.put("minecraft:air", 0);
+        int[] capturedBiomeIds = opts.captureBiomes() ? new int[volInt] : null;
+        Map<String, Integer> sharedBiomePalette = opts.captureBiomes() ? new LinkedHashMap<>() : null;
+        if (sharedBiomePalette != null) {
+            sharedBiomePalette.put("minecraft:plains", 0);
+        }
+        java.util.function.ToIntFunction<String> resolveStateId = s -> {
+            synchronized (sharedStatePalette) {
+                return sharedStatePalette.computeIfAbsent(s, k -> sharedStatePalette.size());
+            }
+        };
+        java.util.function.ToIntFunction<String> resolveBiomeId = sharedBiomePalette == null ? null : s -> {
+            synchronized (sharedBiomePalette) {
+                return sharedBiomePalette.computeIfAbsent(s, k -> sharedBiomePalette.size());
+            }
+        };
         List<SpongeSchematicCodec.ParsedBlockEntity> blockEntities = Collections.synchronizedList(new ArrayList<>());
         List<SpongeSchematicCodec.ParsedEntity> entities = Collections.synchronizedList(new ArrayList<>());
 
@@ -294,32 +310,34 @@ final class PaperRegionOps {
                         chunkFuture.completeExceptionally(err != null ? err : new IllegalStateException("Chunk load failed"));
                         return;
                     }
-                    Location anchor = new Location(world, (fcx << 4) + 8, minBlockY, (fcz << 4) + 8);
-                    engine.scheduler.runAtLocation(anchor, () -> {
+                    Runnable reader = () -> {
                         try {
                             int bx0 = Math.max(minBlockX, fcx << 4);
                             int bx1 = Math.min(maxBlockX, (fcx << 4) + 15);
                             int bz0 = Math.max(minBlockZ, fcz << 4);
                             int bz1 = Math.min(maxBlockZ, (fcz << 4) + 15);
-                            for (int y = minBlockY; y <= maxBlockY; y++) {
-                                int dy = y - minBlockY;
-                                int yBase = dy * width * length;
-                                for (int z = bz0; z <= bz1; z++) {
-                                    int dz = z - minBlockZ;
-                                    int zBase = yBase + dz * width;
-                                    for (int x = bx0; x <= bx1; x++) {
-                                        Block block = world.getBlockAt(x, y, z);
-                                        int dx = x - minBlockX;
-                                        Material mat = block.getType();
-                                        capturedStates[zBase + dx] = (!opts.saveAir() && mat.isAir())
-                                                ? "minecraft:air"
-                                                : block.getBlockData().getAsString();
-                                        if (opts.captureBiomes() && capturedBiomes != null) {
-                                            capturedBiomes[zBase + dx] = world.getBiome(x, y, z).getKey().asString();
-                                        }
-                                        if (opts.captureBlockEntities() && !mat.isAir()) {
-                                            captureBlockEntity(block, dx + opts.offsetX(), dy + opts.offsetY(), dz + opts.offsetZ(), blockEntities);
-                                        }
+                            boolean fast = engine.directOps.captureChunk(
+                                    chunk, minBlockX, minBlockY, minBlockZ,
+                                    bx0, bx1, bz0, bz1, maxBlockY,
+                                    width, length, opts.saveAir(),
+                                    capturedStateIds, capturedBiomeIds,
+                                    resolveStateId, resolveBiomeId
+                            );
+                            if (!fast) {
+                                captureChunkSnapshot(
+                                        world, chunk, minBlockX, minBlockY, minBlockZ,
+                                        bx0, bx1, bz0, bz1, maxBlockY,
+                                        width, length, opts.saveAir(),
+                                        capturedStateIds, capturedBiomeIds,
+                                        resolveStateId, resolveBiomeId
+                                );
+                            }
+                            if (opts.captureBlockEntities()) {
+                                for (BlockState tile : chunk.getTileEntities(false)) {
+                                    int tx = tile.getX(), ty = tile.getY(), tz = tile.getZ();
+                                    if (tx >= bx0 && tx <= bx1 && ty >= minBlockY && ty <= maxBlockY && tz >= bz0 && tz <= bz1) {
+                                        captureBlockEntityState(tile, tx - minBlockX + opts.offsetX(),
+                                                ty - minBlockY + opts.offsetY(), tz - minBlockZ + opts.offsetZ(), blockEntities);
                                     }
                                 }
                             }
@@ -342,7 +360,12 @@ final class PaperRegionOps {
                         } catch (Throwable ex) {
                             chunkFuture.completeExceptionally(ex);
                         }
-                    });
+                    };
+                    if (engine.scheduler != null) {
+                        engine.scheduler.runAtLocation(new Location(world, (fcx << 4) + 8, minBlockY, (fcz << 4) + 8), reader);
+                    } else {
+                        reader.run();
+                    }
                 });
                 chunkReads.add(chunkFuture);
             }
@@ -351,25 +374,33 @@ final class PaperRegionOps {
         return CompletableFuture.allOf(chunkReads.toArray(CompletableFuture[]::new))
                 .thenRunAsync(() -> {
                     try {
+                        String[] stateNames = new String[sharedStatePalette.size()];
+                        boolean[] isAirId = new boolean[stateNames.length];
+                        for (Map.Entry<String, Integer> e : sharedStatePalette.entrySet()) {
+                            int id = e.getValue();
+                            stateNames[id] = e.getKey();
+                            isAirId[id] = SpongeSchematicCodec.isAirState(e.getKey());
+                        }
                         int trimMinX = 0, trimMaxX = width - 1;
                         int trimMinY = 0, trimMaxY = height - 1;
                         int trimMinZ = 0, trimMaxZ = length - 1;
+                        int layerArea = width * length;
                         if (!opts.saveAir()) {
                             int tMinX = width, tMinY = height, tMinZ = length;
                             int tMaxX = -1, tMaxY = -1, tMaxZ = -1;
                             for (int dy = 0; dy < height; dy++) {
-                                int yBase = dy * width * length;
+                                int yBase = dy * layerArea;
                                 for (int dz = 0; dz < length; dz++) {
                                     int zBase = yBase + dz * width;
                                     for (int dx = 0; dx < width; dx++) {
-                                        String st = capturedStates[zBase + dx];
-                                        if (st != null && !SpongeSchematicCodec.isAirState(st)) {
-                                            tMinX = Math.min(tMinX, dx);
-                                            tMinY = Math.min(tMinY, dy);
-                                            tMinZ = Math.min(tMinZ, dz);
-                                            tMaxX = Math.max(tMaxX, dx);
-                                            tMaxY = Math.max(tMaxY, dy);
-                                            tMaxZ = Math.max(tMaxZ, dz);
+                                        int sid = capturedStateIds[zBase + dx];
+                                        if (sid != 0 && !isAirId[sid]) {
+                                            if (dx < tMinX) tMinX = dx;
+                                            if (dy < tMinY) tMinY = dy;
+                                            if (dz < tMinZ) tMinZ = dz;
+                                            if (dx > tMaxX) tMaxX = dx;
+                                            if (dy > tMaxY) tMaxY = dy;
+                                            if (dz > tMaxZ) tMaxZ = dz;
                                         }
                                     }
                                 }
@@ -391,27 +422,50 @@ final class PaperRegionOps {
                         int outOffY = opts.offsetY() + trimMinY;
                         int outOffZ = opts.offsetZ() + trimMinZ;
 
+                        int[] stateRemap = new int[stateNames.length];
+                        java.util.Arrays.fill(stateRemap, -1);
+                        stateRemap[0] = 0;
                         Map<String, Integer> palette = new LinkedHashMap<>();
                         palette.put("minecraft:air", 0);
                         ByteArrayOutputStream blockBytes = new ByteArrayOutputStream(outW * outH * outL);
 
-                        Map<String, Integer> biomePalette = capturedBiomes != null ? new LinkedHashMap<>() : null;
-                        ByteArrayOutputStream bOut = capturedBiomes != null ? new ByteArrayOutputStream(outW * outH * outL) : null;
+                        String[] biomeNames = null;
+                        int[] biomeRemap = null;
+                        Map<String, Integer> biomePalette = null;
+                        ByteArrayOutputStream bOut = null;
+                        if (capturedBiomeIds != null && sharedBiomePalette != null) {
+                            biomeNames = new String[sharedBiomePalette.size()];
+                            for (Map.Entry<String, Integer> e : sharedBiomePalette.entrySet()) {
+                                biomeNames[e.getValue()] = e.getKey();
+                            }
+                            biomeRemap = new int[biomeNames.length];
+                            java.util.Arrays.fill(biomeRemap, -1);
+                            biomePalette = new LinkedHashMap<>();
+                            bOut = new ByteArrayOutputStream(outW * outH * outL);
+                        }
 
                         for (int dy = trimMinY; dy <= trimMaxY; dy++) {
-                            int yBase = dy * width * length;
+                            int yBase = dy * layerArea;
                             for (int dz = trimMinZ; dz <= trimMaxZ; dz++) {
                                 int zBase = yBase + dz * width;
                                 for (int dx = trimMinX; dx <= trimMaxX; dx++) {
-                                    String state = capturedStates[zBase + dx];
-                                    String key = state != null ? state : "minecraft:air";
-                                    int pid = palette.computeIfAbsent(key, k -> palette.size());
+                                    int sid = capturedStateIds[zBase + dx];
+                                    int pid = stateRemap[sid];
+                                    if (pid < 0) {
+                                        pid = palette.size();
+                                        stateRemap[sid] = pid;
+                                        palette.put(stateNames[sid], pid);
+                                    }
                                     writeVarInt(blockBytes, pid);
 
-                                    if (capturedBiomes != null && biomePalette != null && bOut != null) {
-                                        String bKey = capturedBiomes[zBase + dx];
-                                        String bk = bKey != null ? bKey : "minecraft:plains";
-                                        int bid = biomePalette.computeIfAbsent(bk, ignored -> biomePalette.size());
+                                    if (capturedBiomeIds != null && biomeRemap != null && biomePalette != null && bOut != null) {
+                                        int rawBid = capturedBiomeIds[zBase + dx];
+                                        int bid = biomeRemap[rawBid];
+                                        if (bid < 0) {
+                                            bid = biomePalette.size();
+                                            biomeRemap[rawBid] = bid;
+                                            biomePalette.put(biomeNames[rawBid], bid);
+                                        }
                                         writeVarInt(bOut, bid);
                                     }
                                 }
@@ -437,14 +491,83 @@ final class PaperRegionOps {
                 }, engine.compute);
     }
 
-    static void captureBlockEntity(
-            Block block,
+    private static void captureChunkSnapshot(
+            World world, Chunk chunk,
+            int minBlockX, int minBlockY, int minBlockZ,
+            int bx0, int bx1, int bz0, int bz1, int maxBlockY,
+            int width, int length,
+            boolean saveAir,
+            int[] capturedStateIds,
+            int @org.jetbrains.annotations.Nullable [] capturedBiomeIds,
+            java.util.function.ToIntFunction<String> resolveStateId,
+            @org.jetbrains.annotations.Nullable java.util.function.ToIntFunction<String> resolveBiomeId
+    ) {
+        ChunkSnapshot snap = chunk.getChunkSnapshot(false, capturedBiomeIds != null, false);
+        int worldMinY = world.getMinHeight();
+        int totalSecs = (world.getMaxHeight() - worldMinY) >> 4;
+        int minSec = Math.max(0, (minBlockY - worldMinY) >> 4);
+        int maxSec = Math.min(totalSecs - 1, (maxBlockY - worldMinY) >> 4);
+        int layerArea = width * length;
+        Map<BlockData, Integer> localStateIds = new java.util.HashMap<>(64);
+        Map<org.bukkit.block.Biome, Integer> localBiomeIds = capturedBiomeIds != null ? new java.util.HashMap<>(8) : null;
+
+        for (int s = minSec; s <= maxSec; s++) {
+            int secMinY = worldMinY + (s << 4);
+            int y0 = Math.max(minBlockY, secMinY);
+            int y1 = Math.min(maxBlockY, secMinY + 15);
+            if (!snap.isSectionEmpty(s)) {
+                for (int y = y0; y <= y1; y++) {
+                    int yBase = (y - minBlockY) * layerArea;
+                    for (int z = bz0; z <= bz1; z++) {
+                        int lz = z & 15;
+                        int zBase = yBase + (z - minBlockZ) * width - minBlockX;
+                        for (int x = bx0; x <= bx1; x++) {
+                            int lx = x & 15;
+                            if (!saveAir && snap.getBlockType(lx, y, lz).isAir()) continue;
+                            BlockData bd = snap.getBlockData(lx, y, lz);
+                            int sid = localStateIds.computeIfAbsent(bd, k -> resolveStateId.applyAsInt(k.getAsString()));
+                            capturedStateIds[zBase + x] = sid;
+                        }
+                    }
+                }
+            }
+            if (capturedBiomeIds != null && resolveBiomeId != null && localBiomeIds != null) {
+                int[] cellIds = new int[64];
+                int cy0 = (y0 & 15) >> 2, cy1 = (y1 & 15) >> 2;
+                int cz0 = (bz0 & 15) >> 2, cz1 = (bz1 & 15) >> 2;
+                int cx0 = (bx0 & 15) >> 2, cx1 = (bx1 & 15) >> 2;
+                for (int cy = cy0; cy <= cy1; cy++) {
+                    int sy = secMinY + (cy << 2);
+                    for (int cz = cz0; cz <= cz1; cz++) {
+                        for (int cxCell = cx0; cxCell <= cx1; cxCell++) {
+                            org.bukkit.block.Biome b = snap.getBiome(cxCell << 2, sy, cz << 2);
+                            int bid = localBiomeIds.computeIfAbsent(b, k -> resolveBiomeId.applyAsInt(k.getKey().asString()));
+                            cellIds[(cy << 4) | (cz << 2) | cxCell] = bid;
+                        }
+                    }
+                }
+                for (int y = y0; y <= y1; y++) {
+                    int cyShift = ((y & 15) >> 2) << 4;
+                    int yBase = (y - minBlockY) * layerArea;
+                    for (int z = bz0; z <= bz1; z++) {
+                        int czShift = cyShift | (((z & 15) >> 2) << 2);
+                        int zBase = yBase + (z - minBlockZ) * width - minBlockX;
+                        for (int x = bx0; x <= bx1; x++) {
+                            capturedBiomeIds[zBase + x] = cellIds[czShift | ((x & 15) >> 2)];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    static void captureBlockEntityState(
+            BlockState state,
             int relX,
             int relY,
             int relZ,
             List<SpongeSchematicCodec.ParsedBlockEntity> out
     ) {
-        BlockState state = block.getState(false);
         if (state instanceof InventoryHolder holder) {
             Inventory inv = holder.getInventory();
             List<Map<String, Object>> items = new ArrayList<>();
@@ -457,7 +580,7 @@ final class PaperRegionOps {
             }
             if (!items.isEmpty()) {
                 out.add(new SpongeSchematicCodec.ParsedBlockEntity(
-                        relX, relY, relZ, block.getType().getKey().asString(), Map.of("Items", items)));
+                        relX, relY, relZ, state.getType().getKey().asString(), Map.of("Items", items)));
             }
         } else if (state instanceof Sign sign) {
             Map<String, Object> nbt = new LinkedHashMap<>();

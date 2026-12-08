@@ -1,8 +1,7 @@
 dependencies {
     compileOnly(libs.caffeine)
-    compileOnly(project(":aether-config-core"))
+    compileOnly(project(":aether-config"))
 
     testImplementation(libs.caffeine)
-    testImplementation(project(":aether-config-core"))
-    testImplementation(project(":aether-config-yaml"))
+    testImplementation(project(":aether-config"))
 }

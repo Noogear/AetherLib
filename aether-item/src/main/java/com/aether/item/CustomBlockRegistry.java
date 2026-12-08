@@ -38,11 +38,16 @@ public final class CustomBlockRegistry {
     private CustomBlockRegistry() {
     }
 
+    private static final MechanicBlockProvider NEXO = new MechanicBlockProvider(
+            "nexo", "Nexo", "com.nexomc.nexo.api.NexoBlocks", "customBlockMechanic", false);
+    private static final MechanicBlockProvider ORAXEN = new MechanicBlockProvider(
+            "oraxen", "Oraxen", "io.th0rgal.oraxen.api.OraxenBlocks", "getOraxenBlock", true);
+
     static {
         register(new CraftEngineBlockProvider());
         register(new ItemsAdderBlockProvider());
-        register(new NexoBlockProvider());
-        register(new OraxenBlockProvider());
+        register(NEXO);
+        register(ORAXEN);
     }
 
     public static long epoch() {
@@ -65,8 +70,8 @@ public final class CustomBlockRegistry {
     public static void invalidateCache() {
         CraftEngineBlockProvider.invalidate();
         ItemsAdderBlockProvider.invalidate();
-        NexoBlockProvider.invalidate();
-        OraxenBlockProvider.invalidate();
+        NEXO.invalidate();
+        ORAXEN.invalidate();
         EPOCH.incrementAndGet();
     }
 
@@ -484,39 +489,42 @@ public final class CustomBlockRegistry {
         }
     }
 
-    private static final class NexoBlockProvider implements CustomBlockProvider {
-        private record Handles(
-                MethodHandle customBlockMechanic,
-                MethodHandle getItemId,
-                MethodHandle place,
-                @Nullable MethodHandle remove
-        ) {
+    private static final class MechanicBlockProvider implements CustomBlockProvider {
+        private record Handles(MethodHandle getMechanic, MethodHandle getItemId, MethodHandle place, @Nullable MethodHandle remove) {}
+
+        private final String namespace;
+        private final String pluginName;
+        private final String apiClass;
+        private final String mechanicMethod;
+        private final boolean removeTakesPlayer;
+        private volatile @Nullable Handles handles;
+        private volatile boolean failed;
+
+        MechanicBlockProvider(String namespace, String pluginName, String apiClass, String mechanicMethod, boolean removeTakesPlayer) {
+            this.namespace = namespace;
+            this.pluginName = pluginName;
+            this.apiClass = apiClass;
+            this.mechanicMethod = mechanicMethod;
+            this.removeTakesPlayer = removeTakesPlayer;
         }
 
-        private static volatile @Nullable Handles handles;
-        private static volatile boolean failed;
+        void invalidate() { handles = null; failed = false; }
 
-        static void invalidate() {
-            handles = null;
-            failed = false;
-        }
-
-        private static @Nullable Handles resolve() {
+        private @Nullable Handles resolve() {
             Handles h = handles;
-            if (h != null) return h;
-            if (failed) return null;
+            if (h != null || failed) return h;
             try {
                 MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                Class<?> blocksCls = Class.forName("com.nexomc.nexo.api.NexoBlocks");
-                Method mechM = blocksCls.getMethod("customBlockMechanic", Block.class);
-                Class<?> mechCls = mechM.getReturnType();
-                MethodHandle getItemId = lookup.unreflect(mechCls.getMethod("getItemID"));
+                Class<?> blocksCls = Class.forName(apiClass);
+                Method mechM = blocksCls.getMethod(mechanicMethod, Block.class);
+                MethodHandle getItemId = lookup.unreflect(mechM.getReturnType().getMethod("getItemID"));
                 MethodHandle place = lookup.unreflect(blocksCls.getMethod("place", String.class, Location.class));
                 MethodHandle remove = null;
                 try {
-                    remove = lookup.unreflect(blocksCls.getMethod("remove", Location.class));
-                } catch (Throwable ignored) {
-                }
+                    remove = lookup.unreflect(removeTakesPlayer
+                            ? blocksCls.getMethod("remove", Location.class, org.bukkit.entity.Player.class)
+                            : blocksCls.getMethod("remove", Location.class));
+                } catch (Throwable ignored) {}
                 Handles created = new Handles(lookup.unreflect(mechM), getItemId, place, remove);
                 handles = created;
                 return created;
@@ -526,94 +534,8 @@ public final class CustomBlockRegistry {
             }
         }
 
-        @Override public String namespace() { return "nexo"; }
-        @Override public boolean isAvailable() { return isPluginEnabled("Nexo"); }
-
-        @Override
-        public @Nullable String identifyBlock(Block block) {
-            Handles h = resolve();
-            if (h == null) return null;
-            try {
-                Object mech = h.customBlockMechanic.invoke(block);
-                if (mech == null) return null;
-                Object id = h.getItemId.invoke(mech);
-                return id != null ? id.toString() : null;
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-
-        @Override
-        public boolean placeBlock(Location location, String blockId) {
-            Handles h = resolve();
-            if (h == null) return false;
-            try {
-                h.place.invoke(blockId, location);
-                return true;
-            } catch (Throwable ignored) {
-                return false;
-            }
-        }
-
-        @Override
-        public boolean removeBlock(Block block) {
-            Handles h = resolve();
-            if (h != null && h.remove != null) {
-                try {
-                    h.remove.invoke(block.getLocation());
-                    return true;
-                } catch (Throwable ignored) {
-                }
-            }
-            block.setType(Material.AIR);
-            return true;
-        }
-    }
-
-    private static final class OraxenBlockProvider implements CustomBlockProvider {
-        private record Handles(
-                MethodHandle getMechanic,
-                MethodHandle getItemId,
-                MethodHandle place,
-                @Nullable MethodHandle remove
-        ) {
-        }
-
-        private static volatile @Nullable Handles handles;
-        private static volatile boolean failed;
-
-        static void invalidate() {
-            handles = null;
-            failed = false;
-        }
-
-        private static @Nullable Handles resolve() {
-            Handles h = handles;
-            if (h != null) return h;
-            if (failed) return null;
-            try {
-                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                Class<?> blocksCls = Class.forName("io.th0rgal.oraxen.api.OraxenBlocks");
-                Method mechM = blocksCls.getMethod("getOraxenBlock", Block.class);
-                Class<?> mechCls = mechM.getReturnType();
-                MethodHandle getItemId = lookup.unreflect(mechCls.getMethod("getItemID"));
-                MethodHandle place = lookup.unreflect(blocksCls.getMethod("place", String.class, Location.class));
-                MethodHandle remove = null;
-                try {
-                    remove = lookup.unreflect(blocksCls.getMethod("remove", Location.class, org.bukkit.entity.Player.class));
-                } catch (Throwable ignored) {
-                }
-                Handles created = new Handles(lookup.unreflect(mechM), getItemId, place, remove);
-                handles = created;
-                return created;
-            } catch (Throwable ignored) {
-                failed = true;
-                return null;
-            }
-        }
-
-        @Override public String namespace() { return "oraxen"; }
-        @Override public boolean isAvailable() { return isPluginEnabled("Oraxen"); }
+        @Override public String namespace() { return namespace; }
+        @Override public boolean isAvailable() { return isPluginEnabled(pluginName); }
 
         @Override
         public @Nullable String identifyBlock(Block block) {
@@ -624,21 +546,15 @@ public final class CustomBlockRegistry {
                 if (mech == null) return null;
                 Object id = h.getItemId.invoke(mech);
                 return id != null ? id.toString() : null;
-            } catch (Throwable ignored) {
-                return null;
-            }
+            } catch (Throwable ignored) { return null; }
         }
 
         @Override
         public boolean placeBlock(Location location, String blockId) {
             Handles h = resolve();
             if (h == null) return false;
-            try {
-                h.place.invoke(blockId, location);
-                return true;
-            } catch (Throwable ignored) {
-                return false;
-            }
+            try { h.place.invoke(blockId, location); return true; }
+            catch (Throwable ignored) { return false; }
         }
 
         @Override
@@ -646,10 +562,10 @@ public final class CustomBlockRegistry {
             Handles h = resolve();
             if (h != null && h.remove != null) {
                 try {
-                    h.remove.invoke(block.getLocation(), null);
+                    if (removeTakesPlayer) h.remove.invoke(block.getLocation(), null);
+                    else h.remove.invoke(block.getLocation());
                     return true;
-                } catch (Throwable ignored) {
-                }
+                } catch (Throwable ignored) {}
             }
             block.setType(Material.AIR);
             return true;
