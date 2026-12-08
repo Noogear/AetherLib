@@ -216,11 +216,33 @@ public abstract class AetherHologram {
     void markDestroyed() { destroyed = true; }
 
     void spawnFor(UUID viewerId, User user, PacketDispatcher dispatcher) {
+        spawnFor(viewerId, user, dispatcher, null);
+    }
+
+    void spawnFor(UUID viewerId, User user, PacketDispatcher dispatcher, @Nullable org.bukkit.plugin.Plugin ownerPlugin) {
         if (destroyed || viewerUsers.putIfAbsent(viewerId, user) != null) return;
         Player viewer = Bukkit.getServer() != null ? Bukkit.getPlayer(viewerId) : null;
+        if (viewer != null && requiresEntityThreadForDynamicText() && !Bukkit.isOwnedByCurrentRegion(viewer)) {
+            List<PacketWrapper<?>> packets = new ArrayList<>(2);
+            appendSpawnPackets(null, packets);
+            dispatcher.writeAtomicBundle(user, packets);
+            org.bukkit.plugin.Plugin plugin = ownerPlugin != null && ownerPlugin.isEnabled()
+                    ? ownerPlugin : Bukkit.getPluginManager().getPlugin("AetherLib");
+            if (plugin != null && plugin.isEnabled()) {
+                viewer.getScheduler().run(plugin, _ -> onEntityThreadSpawnRefresh(viewer, dispatcher), null);
+            }
+            return;
+        }
         List<PacketWrapper<?>> packets = new ArrayList<>(2);
         appendSpawnPackets(viewer, packets);
         dispatcher.writeAtomicBundle(user, packets);
+    }
+
+    protected boolean requiresEntityThreadForDynamicText() {
+        return false;
+    }
+
+    protected void onEntityThreadSpawnRefresh(Player viewer, PacketDispatcher dispatcher) {
     }
 
     public void appendSpawnPackets(@Nullable Player viewer, List<PacketWrapper<?>> out) {

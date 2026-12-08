@@ -25,7 +25,7 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
     public BackgroundIoExecutor(String threadPrefix, int threads) {
         Objects.requireNonNull(threadPrefix, "threadPrefix");
         this.threadCount = Math.max(1, threads);
-        this.permits = new Semaphore(threadCount, true);
+        this.permits = new Semaphore(threadCount, false);
         if (this.threadCount == 1) {
             var platformFactory = Thread.ofPlatform().daemon(true).name(threadPrefix + "-", 1).factory();
             this.executor = Executors.newSingleThreadExecutor(platformFactory);

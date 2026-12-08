@@ -87,6 +87,7 @@ final class EpochScopedCache {
     }
 
     void clear() {
+        hasTaggedInvalidations = false;
         invalidateAll();
         values.invalidateAll();
         subjects.invalidateAll();

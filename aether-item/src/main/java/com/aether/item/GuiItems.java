@@ -61,6 +61,8 @@ public final class GuiItems {
 
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
     private static final Cache<String, Sound> SOUND_CACHE = Caffeine.newBuilder().maximumSize(512).build();
+    private static final Cache<String, PlayerProfile> BASE64_PROFILE_CACHE = Caffeine.newBuilder().maximumSize(512).build();
+    private static volatile @Nullable java.util.EnumSet<Material> dyeableMaterials;
 
     private GuiItems() {
     }
@@ -579,13 +581,27 @@ public final class GuiItems {
                 || material == Material.LINGERING_POTION || material == Material.TIPPED_ARROW;
     }
 
+    private static java.util.EnumSet<Material> dyeableMaterials() {
+        java.util.EnumSet<Material> cached = dyeableMaterials;
+        if (cached != null) return cached;
+        java.util.EnumSet<Material> set = java.util.EnumSet.noneOf(Material.class);
+        var tag = RegistryAccess.registryAccess().getRegistry(RegistryKey.ITEM)
+                .getTag(ItemTypeTagKeys.CAULDRON_CAN_REMOVE_DYE);
+        for (var typedKey : tag.values()) {
+            Material mat = RegistryAccess.registryAccess().getRegistry(RegistryKey.ITEM).get(typedKey.key()) != null
+                    ? Material.matchMaterial(typedKey.key().asString()) : null;
+            if (mat != null) set.add(mat);
+        }
+        dyeableMaterials = set;
+        return set;
+    }
+
     static void applyColor(ItemStack stack, Color color) {
         if (Bukkit.getServer() == null) {
             return;
         }
         Material type = stack.getType();
-        if (RegistryAccess.registryAccess().getRegistry(RegistryKey.ITEM)
-                .getTag(ItemTypeTagKeys.CAULDRON_CAN_REMOVE_DYE).contains(TypedKey.create(RegistryKey.ITEM, type.getKey()))) {
+        if (dyeableMaterials().contains(type)) {
             stack.setData(DataComponentTypes.DYED_COLOR, DyedItemColor.dyedItemColor().color(color));
         } else if (isPotion(type)) {
             writePotion(stack, null, color);
@@ -871,9 +887,12 @@ public final class GuiItems {
         if (base64.isEmpty() || Bukkit.getServer() == null) {
             return;
         }
-        UUID id = UUID.nameUUIDFromBytes(base64.getBytes(StandardCharsets.UTF_8));
-        PlayerProfile profile = Bukkit.createProfile(id, "aether_head");
-        profile.setProperty(new ProfileProperty("textures", base64));
+        PlayerProfile profile = BASE64_PROFILE_CACHE.get(base64, key -> {
+            UUID id = UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
+            PlayerProfile created = Bukkit.createProfile(id, "aether_head");
+            created.setProperty(new ProfileProperty("textures", key));
+            return created;
+        });
         ItemComponents.setProfile(stack, profile);
     }
 

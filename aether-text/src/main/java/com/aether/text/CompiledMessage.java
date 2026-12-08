@@ -216,8 +216,11 @@ public final class CompiledMessage {
     }
 
     private boolean localeCompatible(@Nullable Locale requested) {
-        if (purePlain || requested == null || bakedLocale == null) {
+        if (purePlain || requested == null) {
             return true;
+        }
+        if (bakedLocale == null) {
+            return normalizedBody.indexOf(':') < 0;
         }
         return requested.getLanguage().equalsIgnoreCase(bakedLocale.getLanguage());
     }

@@ -55,9 +55,8 @@ public final class MoneyMath128 {
             long ub = b < 0L ? -b : b;
             long uLow = ua * ub;
             long uHigh = Math.unsignedMultiplyHigh(ua, ub);
-            long[] qr = divideUnsigned128(uHigh, uLow, divisor);
-            long uq = qr[0];
-            long ur = qr[1];
+            long uq = divideUnsigned128Quotient(uHigh, uLow, divisor);
+            long ur = uLow - uq * divisor;
             if (!negative) {
                 if (uq < 0L) {
                     throw new ArithmeticException("long overflow");
@@ -118,17 +117,23 @@ public final class MoneyMath128 {
         boolean negative = minor < 0L;
         long absWhole = Math.abs(minor / factor);
         long absFrac = Math.abs(minor % factor);
-        StringBuilder sb = new StringBuilder(24);
+        char[] buf = new char[28];
+        int pos = buf.length;
+        long f = absFrac;
+        for (int i = 0; i < scale; i++) {
+            buf[--pos] = (char) ('0' + (f % 10L));
+            f /= 10L;
+        }
+        buf[--pos] = '.';
+        long w = absWhole;
+        do {
+            buf[--pos] = (char) ('0' + (w % 10L));
+            w /= 10L;
+        } while (w > 0L);
         if (negative) {
-            sb.append('-');
+            buf[--pos] = '-';
         }
-        sb.append(absWhole).append('.');
-        String frac = Long.toString(absFrac);
-        for (int pad = scale - frac.length(); pad > 0; pad--) {
-            sb.append('0');
-        }
-        sb.append(frac);
-        return sb.toString();
+        return new String(buf, pos, buf.length - pos);
     }
 
     private static long applyRounding(long quotient, long remainder, long divisor, Rounding rounding) {
@@ -147,24 +152,39 @@ public final class MoneyMath128 {
         };
     }
 
-    /** Exact unsigned 128-by-64 division returning {unsignedQuotient, unsignedRemainder}. */
-    private static long[] divideUnsigned128(long uHigh, long uLow, long divisor) {
+    /** Exact zero-allocation unsigned 128-by-64 division (Knuth Algorithm D / Hacker's Delight divlu). */
+    private static long divideUnsigned128Quotient(long uHigh, long uLow, long divisor) {
         if (Long.compareUnsigned(uHigh, divisor) >= 0) {
             throw new ArithmeticException("128-bit division overflow");
         }
         if (uHigh == 0L) {
-            return new long[]{Long.divideUnsigned(uLow, divisor), Long.remainderUnsigned(uLow, divisor)};
+            return Long.divideUnsigned(uLow, divisor);
         }
-        long rem = uHigh;
-        long quot = 0L;
-        for (int bit = 63; bit >= 0; bit--) {
-            long carry = rem >>> 63;
-            rem = (rem << 1) | ((uLow >>> bit) & 1L);
-            if (carry != 0L || Long.compareUnsigned(rem, divisor) >= 0) {
-                rem -= divisor;
-                quot |= (1L << bit);
-            }
+        int s = Long.numberOfLeadingZeros(divisor);
+        long vn = divisor << s;
+        long vn1 = vn >>> 32;
+        long vn0 = vn & 0xFFFFFFFFL;
+        long unHigh = s == 0 ? uHigh : (uHigh << s) | (uLow >>> (64 - s));
+        long unLow = uLow << s;
+        long un1 = unLow >>> 32;
+        long un0 = unLow & 0xFFFFFFFFL;
+
+        long q1 = Long.divideUnsigned(unHigh, vn1);
+        long rhat = unHigh - q1 * vn1;
+        while (q1 >= 0x1_0000_0000L || Long.compareUnsigned(q1 * vn0, (rhat << 32) | un1) > 0) {
+            q1--;
+            rhat += vn1;
+            if (rhat >= 0x1_0000_0000L) break;
         }
-        return new long[]{quot, rem};
+
+        long un21 = (unHigh << 32) + un1 - q1 * vn;
+        long q0 = Long.divideUnsigned(un21, vn1);
+        long rhat0 = un21 - q0 * vn1;
+        while (q0 >= 0x1_0000_0000L || Long.compareUnsigned(q0 * vn0, (rhat0 << 32) | un0) > 0) {
+            q0--;
+            rhat0 += vn1;
+            if (rhat0 >= 0x1_0000_0000L) break;
+        }
+        return (q1 << 32) | q0;
     }
 }

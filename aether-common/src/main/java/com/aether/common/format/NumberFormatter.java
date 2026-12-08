@@ -1,5 +1,8 @@
 package com.aether.common.format;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
@@ -15,7 +18,10 @@ import java.util.Objects;
  * negative values, and currency symbol placement.
  */
 public final class NumberFormatter {
-    private static final ThreadLocal<StringBuilder> SCRATCH = ThreadLocal.withInitial(() -> new StringBuilder(32));
+    private static final Cache<NumberFormatConfig, NumberFormatter> CACHE =
+            Caffeine.newBuilder().maximumSize(256).build();
+    private static final NumberFormatter DEFAULT_INSTANCE = new NumberFormatter(NumberFormatConfig.DEFAULT);
+    private static final ThreadLocal<char[]> CHAR_BUF = ThreadLocal.withInitial(() -> new char[48]);
     private static final long[] POW10 = {
             1L, 10L, 100L, 1_000L, 10_000L, 100_000L, 1_000_000L
     };
@@ -25,6 +31,7 @@ public final class NumberFormatter {
     private final DecimalFormatSymbols symbols;
     private final String groupedPattern;
     private final boolean useAsciiGrouping;
+    private final ThreadLocal<DecimalFormat> localFormat;
 
     public NumberFormatter(NumberFormatConfig config) {
         this.config = Objects.requireNonNull(config, "config");
@@ -34,10 +41,19 @@ public final class NumberFormatter {
         this.groupedPattern = config.precision() <= 0
                 ? "#,##0"
                 : "#,##0." + "#".repeat(config.precision());
+        this.localFormat = this.useAsciiGrouping ? null : ThreadLocal.withInitial(() -> {
+            DecimalFormat df = new DecimalFormat(this.groupedPattern, this.symbols);
+            df.setRoundingMode(this.config.roundingMode());
+            return df;
+        });
     }
 
     public static NumberFormatter of(NumberFormatConfig config) {
-        return new NumberFormatter(config);
+        Objects.requireNonNull(config, "config");
+        if (config == NumberFormatConfig.DEFAULT || config.equals(NumberFormatConfig.DEFAULT)) {
+            return DEFAULT_INSTANCE;
+        }
+        return CACHE.get(config, NumberFormatter::new);
     }
 
     public NumberFormatConfig config() {
@@ -52,6 +68,9 @@ public final class NumberFormatter {
     }
 
     public String format(long value) {
+        if (!config.compact() && useAsciiGrouping && value != Long.MIN_VALUE) {
+            return formatMinorGroupedFast(value, 0);
+        }
         return format(BigDecimal.valueOf(value));
     }
 
@@ -110,9 +129,7 @@ public final class NumberFormatter {
         if (useAsciiGrouping) {
             return formatAsciiGrouped(value);
         }
-        DecimalFormat df = new DecimalFormat(groupedPattern, symbols);
-        df.setRoundingMode(config.roundingMode());
-        return df.format(value);
+        return localFormat.get().format(value);
     }
 
     private String formatAsciiGrouped(BigDecimal value) {
@@ -174,29 +191,40 @@ public final class NumberFormatter {
         boolean negative = minor < 0L;
         long absWhole = Math.abs(minor / factor);
         long absFrac = Math.abs(minor % factor);
-        StringBuilder sb = SCRATCH.get();
-        sb.setLength(0);
-        if (negative) sb.append('-');
-        String wholeStr = Long.toString(absWhole);
-        int len = wholeStr.length();
-        for (int i = 0; i < len; i++) {
-            if (i > 0 && (len - i) % 3 == 0) sb.append(',');
-            sb.append(wholeStr.charAt(i));
-        }
+        char[] buf = CHAR_BUF.get();
+        int end = buf.length;
         int precision = Math.min(scale, config.precision());
         if (precision > 0 && absFrac > 0L) {
             int drop = scale - precision;
             long shown = drop > 0 ? absFrac / POW10[drop] : absFrac;
             if (shown > 0L) {
-                sb.append('.');
-                String fracStr = Long.toString(shown);
-                for (int pad = precision - fracStr.length(); pad > 0; pad--) sb.append('0');
-                int end = fracStr.length();
-                while (end > 1 && fracStr.charAt(end - 1) == '0') end--;
-                sb.append(fracStr, 0, end);
+                int fracDigits = precision;
+                while (fracDigits > 0 && shown % 10L == 0L) {
+                    shown /= 10L;
+                    fracDigits--;
+                }
+                while (fracDigits-- > 0) {
+                    buf[--end] = (char) ('0' + (shown % 10L));
+                    shown /= 10L;
+                }
+                buf[--end] = '.';
             }
         }
-        return sb.toString();
+        int groupCount = 0;
+        long w = absWhole;
+        do {
+            if (groupCount == 3) {
+                buf[--end] = ',';
+                groupCount = 0;
+            }
+            buf[--end] = (char) ('0' + (w % 10L));
+            w /= 10L;
+            groupCount++;
+        } while (w > 0L);
+        if (negative) {
+            buf[--end] = '-';
+        }
+        return new String(buf, end, buf.length - end);
     }
 
     public String formatCurrency(double value) {

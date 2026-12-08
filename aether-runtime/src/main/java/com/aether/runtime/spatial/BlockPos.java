@@ -47,16 +47,17 @@ public record BlockPos(String world, int x, int y, int z) {
         return w != null ? new Location(w, x, y, z) : null;
     }
 
+    /** Matches Paper {@link org.bukkit.Chunk#getChunkKey(int, int)} bit order (Z high, X low). */
     public static long packChunkKey(int chunkX, int chunkZ) {
-        return (((long) chunkX) << 32) | (chunkZ & 0xFFFFFFFFL);
+        return (chunkX & 0xFFFFFFFFL) | (((long) chunkZ) << 32);
     }
 
     public static int unpackChunkX(long packed) {
-        return (int) (packed >> 32);
+        return (int) packed;
     }
 
     public static int unpackChunkZ(long packed) {
-        return (int) packed;
+        return (int) (packed >> 32);
     }
 
     public double centerX() {

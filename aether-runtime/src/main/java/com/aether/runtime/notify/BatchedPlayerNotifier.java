@@ -22,6 +22,7 @@ import java.util.function.Supplier;
  */
 public final class BatchedPlayerNotifier<A> implements AutoCloseable {
 
+    private final Plugin plugin;
     private final AetherScheduler scheduler;
     private final Supplier<A> accumulatorFactory;
     private final Predicate<A> hasPendingData;
@@ -43,7 +44,8 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
             Predicate<A> hasPendingData,
             BiConsumer<Player, A> deliveryHandler
     ) {
-        this.scheduler = new AetherScheduler(Objects.requireNonNull(plugin, "plugin"));
+        this.plugin = Objects.requireNonNull(plugin, "plugin");
+        this.scheduler = new AetherScheduler(this.plugin);
         this.accumulatorFactory = Objects.requireNonNull(accumulatorFactory, "accumulatorFactory");
         this.hasPendingData = Objects.requireNonNull(hasPendingData, "hasPendingData");
         this.deliveryHandler = Objects.requireNonNull(deliveryHandler, "deliveryHandler");
@@ -74,8 +76,11 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
         if (playerId == null || mutator == null) {
             return;
         }
-        A acc = pending.computeIfAbsent(playerId, ignored -> accumulatorFactory.get());
-        mutator.accept(acc);
+        pending.compute(playerId, (ignored, existing) -> {
+            A acc = existing != null ? existing : accumulatorFactory.get();
+            mutator.accept(acc);
+            return acc;
+        });
     }
 
     public void flushOnlinePlayers() {
@@ -90,7 +95,15 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
             }
             A removed = pending.remove(playerId);
             if (removed != null && hasPendingData.test(removed)) {
-                deliveryHandler.accept(player, removed);
+                if (Bukkit.isOwnedByCurrentRegion(player) || !plugin.isEnabled()) {
+                    deliveryHandler.accept(player, removed);
+                } else {
+                    player.getScheduler().run(plugin, _ -> {
+                        if (player.isOnline()) {
+                            deliveryHandler.accept(player, removed);
+                        }
+                    }, null);
+                }
             }
         }
     }

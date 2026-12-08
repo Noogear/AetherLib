@@ -5,7 +5,6 @@ import com.aether.gui.menu.MenuIconSpec;
 import com.aether.gui.menu.MenuRegistry;
 import com.aether.action.ReactionSpec;
 import com.aether.gui.menu.MenuSpec;
-import com.aether.gui.papi.PapiSignals;
 import com.aether.item.GuiItemSpec;
 import com.aether.item.ItemComponents;
 import com.aether.text.AetherText;
@@ -187,22 +186,5 @@ class SparrowV2FeaturesTest {
         } finally {
             AetherText.setExternalPlaceholderBackend(null);
         }
-    }
-
-    @Test
-    void papiSignalsEvaluatesInitialValues() {
-        AtomicReference<String> value = new AtomicReference<>("100");
-        ExternalPlaceholderBackend backend = new ExternalPlaceholderBackend() {
-            @Override public boolean isAvailable() { return true; }
-            @Override public @Nullable String resolve(@Nullable OfflinePlayer target, String identifier, String params) {
-                return "bank".equals(identifier) ? value.get() : null;
-            }
-            @Override public @Nullable String resolveRelational(@Nullable Player viewer, @Nullable Player target, String identifier, String params) {
-                return null;
-            }
-        };
-        CompiledPlaceholderTemplate tpl = CompiledPlaceholderTemplate.compile("Balance: %bank_bal%");
-        Signal<String[]> sig = PapiSignals.watch(tpl, backend, null, null, Runnable::run, 20L);
-        assertArrayEquals(new String[]{"100"}, sig.get());
     }
 }

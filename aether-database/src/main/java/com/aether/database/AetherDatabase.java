@@ -66,8 +66,8 @@ public final class AetherDatabase implements AutoCloseable {
     private final String prefix;
     private final String poolName;
     private final SqlCodecRegistry codecs;
-    private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock(true);
-    private final ReentrantLock writerLock = new ReentrantLock(true);
+    private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock(false);
+    private final ReentrantLock writerLock = new ReentrantLock(false);
     private final ScopedValue<Scope> scope = ScopedValue.newInstance();
     private final List<SqlSession> readers = new ArrayList<>();
     private final Map<TableMeta<?, ?>, TableRepo<?, ?>> repos = new ConcurrentHashMap<>();

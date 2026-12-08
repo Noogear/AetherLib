@@ -94,8 +94,7 @@ public final class WorldSpatialGrid {
         if (chunks == null) {
             return List.of();
         }
-        Long2ObjectOpenHashMap<UUID[]> buckets = chunks.snapshot;
-        if (buckets.isEmpty()) {
+        if (chunks.isEmpty()) {
             return List.of();
         }
 
@@ -107,7 +106,7 @@ public final class WorldSpatialGrid {
         List<UUID> result = null;
         for (int cx = centerChunkX - chunkRadius; cx <= centerChunkX + chunkRadius; cx++) {
             for (int cz = centerChunkZ - chunkRadius; cz <= centerChunkZ + chunkRadius; cz++) {
-                UUID[] bucket = buckets.get(packChunkKey(cx, cz));
+                UUID[] bucket = chunks.get(packChunkKey(cx, cz));
                 if (bucket == null) {
                     continue;
                 }
@@ -149,8 +148,7 @@ public final class WorldSpatialGrid {
         if (chunks == null) {
             return List.of();
         }
-        Long2ObjectOpenHashMap<UUID[]> buckets = chunks.snapshot;
-        if (buckets.isEmpty()) {
+        if (chunks.isEmpty()) {
             return List.of();
         }
 
@@ -162,7 +160,7 @@ public final class WorldSpatialGrid {
         List<ViewerEntry> result = null;
         for (int cx = centerChunkX - chunkRadius; cx <= centerChunkX + chunkRadius; cx++) {
             for (int cz = centerChunkZ - chunkRadius; cz <= centerChunkZ + chunkRadius; cz++) {
-                UUID[] bucket = buckets.get(packChunkKey(cx, cz));
+                UUID[] bucket = chunks.get(packChunkKey(cx, cz));
                 if (bucket == null) {
                     continue;
                 }
@@ -206,8 +204,7 @@ public final class WorldSpatialGrid {
         if (chunks == null) {
             return Optional.empty();
         }
-        Long2ObjectOpenHashMap<UUID[]> buckets = chunks.snapshot;
-        if (buckets.isEmpty()) {
+        if (chunks.isEmpty()) {
             return Optional.empty();
         }
 
@@ -219,7 +216,7 @@ public final class WorldSpatialGrid {
 
         for (int cx = centerChunkX - chunkRadius; cx <= centerChunkX + chunkRadius; cx++) {
             for (int cz = centerChunkZ - chunkRadius; cz <= centerChunkZ + chunkRadius; cz++) {
-                UUID[] bucket = buckets.get(packChunkKey(cx, cz));
+                UUID[] bucket = chunks.get(packChunkKey(cx, cz));
                 if (bucket == null) {
                     continue;
                 }
@@ -261,39 +258,82 @@ public final class WorldSpatialGrid {
     }
 
     private static long packChunkKey(int chunkX, int chunkZ) {
-        return (((long) chunkX) << 32) | (chunkZ & 0xFFFFFFFFL);
+        return (chunkX & 0xFFFFFFFFL) | (((long) chunkZ) << 32);
     }
 
+    /** 64-way striped primitive chunk buckets: lock-free zero-boxing reads, tiny stripe-local updates (no full-world clone). */
     private static final class WorldChunks {
-        private final Long2ObjectOpenHashMap<ObjectOpenHashSet<UUID>> mutable = new Long2ObjectOpenHashMap<>();
-        private volatile Long2ObjectOpenHashMap<UUID[]> snapshot = new Long2ObjectOpenHashMap<>(0);
+        private static final int STRIPE_COUNT = 64;
+        private static final int STRIPE_MASK = STRIPE_COUNT - 1;
+        private final Stripe[] stripes = new Stripe[STRIPE_COUNT];
+        private final java.util.concurrent.atomic.AtomicInteger nonEmptyChunks = new java.util.concurrent.atomic.AtomicInteger();
 
-        synchronized void add(long chunkKey, UUID playerId) {
-            ObjectOpenHashSet<UUID> set = mutable.get(chunkKey);
-            if (set == null) {
-                set = new ObjectOpenHashSet<>(4);
-                mutable.put(chunkKey, set);
-            }
-            if (set.add(playerId)) {
-                Long2ObjectOpenHashMap<UUID[]> next = snapshot.clone();
-                next.put(chunkKey, set.toArray(EMPTY_UUIDS));
-                snapshot = next;
+        WorldChunks() {
+            for (int i = 0; i < STRIPE_COUNT; i++) stripes[i] = new Stripe();
+        }
+
+        boolean isEmpty() {
+            return nonEmptyChunks.get() == 0;
+        }
+
+        @Nullable UUID[] get(long chunkKey) {
+            return stripes[stripeIndex(chunkKey)].snapshot.get(chunkKey);
+        }
+
+        void add(long chunkKey, UUID playerId) {
+            if (stripes[stripeIndex(chunkKey)].add(chunkKey, playerId)) {
+                nonEmptyChunks.incrementAndGet();
             }
         }
 
-        synchronized void remove(long chunkKey, UUID playerId) {
-            ObjectOpenHashSet<UUID> set = mutable.get(chunkKey);
-            if (set == null || !set.remove(playerId)) {
-                return;
+        void remove(long chunkKey, UUID playerId) {
+            if (stripes[stripeIndex(chunkKey)].remove(chunkKey, playerId)) {
+                nonEmptyChunks.decrementAndGet();
             }
-            Long2ObjectOpenHashMap<UUID[]> next = snapshot.clone();
-            if (set.isEmpty()) {
-                mutable.remove(chunkKey);
-                next.remove(chunkKey);
-            } else {
-                next.put(chunkKey, set.toArray(EMPTY_UUIDS));
+        }
+
+        private static int stripeIndex(long key) {
+            long mixed = key ^ (key >>> 33);
+            mixed *= 0xff51afd7ed558ccdL;
+            return ((int) (mixed >>> 33)) & STRIPE_MASK;
+        }
+
+        private static final class Stripe {
+            private final Long2ObjectOpenHashMap<ObjectOpenHashSet<UUID>> mutable = new Long2ObjectOpenHashMap<>(2);
+            private volatile Long2ObjectOpenHashMap<UUID[]> snapshot = new Long2ObjectOpenHashMap<>(0);
+
+            synchronized boolean add(long chunkKey, UUID playerId) {
+                ObjectOpenHashSet<UUID> set = mutable.get(chunkKey);
+                boolean newChunk = false;
+                if (set == null) {
+                    set = new ObjectOpenHashSet<>(4);
+                    mutable.put(chunkKey, set);
+                    newChunk = true;
+                }
+                if (set.add(playerId)) {
+                    Long2ObjectOpenHashMap<UUID[]> next = snapshot.clone();
+                    next.put(chunkKey, set.toArray(EMPTY_UUIDS));
+                    snapshot = next;
+                }
+                return newChunk;
             }
-            snapshot = next;
+
+            synchronized boolean remove(long chunkKey, UUID playerId) {
+                ObjectOpenHashSet<UUID> set = mutable.get(chunkKey);
+                if (set == null || !set.remove(playerId)) {
+                    return false;
+                }
+                Long2ObjectOpenHashMap<UUID[]> next = snapshot.clone();
+                boolean emptied = set.isEmpty();
+                if (emptied) {
+                    mutable.remove(chunkKey);
+                    next.remove(chunkKey);
+                } else {
+                    next.put(chunkKey, set.toArray(EMPTY_UUIDS));
+                }
+                snapshot = next;
+                return emptied;
+            }
         }
     }
 

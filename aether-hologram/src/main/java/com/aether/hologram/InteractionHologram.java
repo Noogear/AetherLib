@@ -13,8 +13,8 @@ import org.jetbrains.annotations.Nullable;
 import java.util.List;
 
 /**
- * Packet-driven {@code INTERACTION} hitbox hologram composable inside {@link CompositeHologram}
- * and auto-wired to a {@link PacketInteractionRouter} for zero-world-entity clickable shops.
+ * Packet-driven {@code INTERACTION} hitbox hologram auto-wired to a {@link PacketInteractionRouter}
+ * for zero-world-entity clickable shops.
  */
 public final class InteractionHologram extends AetherHologram {
 

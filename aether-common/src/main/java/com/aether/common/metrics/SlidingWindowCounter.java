@@ -12,8 +12,9 @@ public final class SlidingWindowCounter {
 
     public static final int BUCKET_COUNT = 60;
     public static final long VALUE_SCALE = 10_000L;
+    private static final long MAX_SAFE_LONG = Long.MAX_VALUE / (BUCKET_COUNT * 2L);
     private static final BigDecimal SCALE_DECIMAL = BigDecimal.valueOf(VALUE_SCALE);
-    private static final BigDecimal MAX_SAFE_DECIMAL = BigDecimal.valueOf(Long.MAX_VALUE / (BUCKET_COUNT * 2L));
+    private static final BigDecimal MAX_SAFE_DECIMAL = BigDecimal.valueOf(MAX_SAFE_LONG);
 
     private final long[] epochs = new long[BUCKET_COUNT];
     private final long[] scaledValues = new long[BUCKET_COUNT];
@@ -25,13 +26,19 @@ public final class SlidingWindowCounter {
         if (count <= 0L || !Double.isFinite(value) || value <= 0.0) {
             return;
         }
-        record(nowMs, windowMillis, count, BigDecimal.valueOf(value));
+        double prod = value * VALUE_SCALE;
+        long scaled = prod >= (double) MAX_SAFE_LONG ? MAX_SAFE_LONG : Math.max(0L, Math.round(prod));
+        recordScaled(nowMs, windowMillis, count, scaled);
     }
 
     public synchronized void record(long nowMs, long windowMillis, long count, BigDecimal value) {
         if (count <= 0L || value == null || value.signum() <= 0) {
             return;
         }
+        recordScaled(nowMs, windowMillis, count, toScaledValue(value));
+    }
+
+    private void recordScaled(long nowMs, long windowMillis, long count, long scaledValue) {
         long bucketMs = computeBucketDurationMs(windowMillis);
         if (this.bucketDurationMs != bucketMs) {
             Arrays.fill(epochs, 0L);
@@ -47,7 +54,7 @@ public final class SlidingWindowCounter {
             scaledValues[idx] = 0L;
             counts[idx] = 0L;
         }
-        scaledValues[idx] = saturatingAdd(scaledValues[idx], toScaledValue(value));
+        scaledValues[idx] = saturatingAdd(scaledValues[idx], scaledValue);
         counts[idx] = saturatingAdd(counts[idx], count);
     }
 

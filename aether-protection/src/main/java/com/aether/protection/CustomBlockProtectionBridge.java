@@ -192,6 +192,19 @@ public final class CustomBlockProtectionBridge {
         }
     }
 
+    private static final ClassValue<@Nullable MethodHandle> PLATFORM_PLAYER_CACHE = new ClassValue<>() {
+        @Override
+        protected @Nullable MethodHandle computeValue(Class<?> type) {
+            try {
+                Method m = type.getMethod("platformPlayer");
+                return MethodHandles.publicLookup().unreflect(m)
+                        .asType(java.lang.invoke.MethodType.methodType(Object.class, Object.class));
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    };
+
     public static @Nullable Player extractPlayer(@Nullable Object event) {
         if (event == null) {
             return null;
@@ -205,10 +218,10 @@ public final class CustomBlockProtectionBridge {
             if (res instanceof Player p) {
                 return p;
             }
-            // Support CraftEngine Player wrapper exposing platformPlayer()
+            // Support CraftEngine Player wrapper exposing platformPlayer() via cached exact MethodHandle
             if (res != null) {
-                Method platform = res.getClass().getMethod("platformPlayer");
-                if (platform.invoke(res) instanceof Player bp) {
+                MethodHandle handle = PLATFORM_PLAYER_CACHE.get(res.getClass());
+                if (handle != null && handle.invokeExact(res) instanceof Player bp) {
                     return bp;
                 }
             }

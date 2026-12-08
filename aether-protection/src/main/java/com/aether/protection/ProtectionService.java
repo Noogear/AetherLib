@@ -867,12 +867,12 @@ public final class ProtectionService {
             if (wasDenied && registered.isIgnoringCancelled()) {
                 continue;
             }
-            String listenerClass = registered.getListener() != null
-                ? registered.getListener().getClass().getName()
-                : "";
             try {
                 registered.callEvent(event);
             } catch (Throwable ex) {
+                String listenerClass = registered.getListener() != null
+                        ? registered.getListener().getClass().getName()
+                        : "";
                 logger.warn("Protection probe error in " + listenerPlugin.getName()
                         + (listenerClass.isEmpty() ? "" : " (" + listenerClass + ")")
                         + " for " + event.getEventName(),
@@ -880,9 +880,12 @@ public final class ProtectionService {
                 );
             }
             if (!wasDenied && isEventDenied(event) && probeFrame.isBound() && probeFrame.get().denial == null) {
+                String listenerClass = registered.getListener() != null
+                        ? registered.getListener().getClass().getName()
+                        : null;
                 probeFrame.get().denial = new ProbeDenial(
                     listenerPlugin.getName(),
-                    listenerClass.isEmpty() ? null : listenerClass,
+                    listenerClass,
                     denialReason(event)
                 );
             }

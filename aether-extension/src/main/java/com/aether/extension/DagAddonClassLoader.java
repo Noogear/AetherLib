@@ -31,6 +31,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
  */
 public final class DagAddonClassLoader extends URLClassLoader {
 
+    static {
+        registerAsParallelCapable();
+    }
+
     public static final List<String> DEFAULT_PARENT_FIRST_PREFIXES = List.of(
             "java.",
             "javax.",
@@ -38,6 +42,15 @@ public final class DagAddonClassLoader extends URLClassLoader {
             "sun.",
             "com.aether.extension.",
             "com.aether.config.",
+            "com.aether.common.",
+            "com.aether.database.",
+            "com.aether.text.",
+            "com.aether.runtime.",
+            "com.google.",
+            "it.unimi.dsi.fastutil.",
+            "org.joml.",
+            "com.github.benmanes.caffeine.",
+            "org.yaml.snakeyaml.",
             "org.bukkit.",
             "io.papermc.",
             "net.kyori.",
@@ -168,6 +181,9 @@ public final class DagAddonClassLoader extends URLClassLoader {
             }
         } finally {
             visited.remove(this);
+            if (visited.isEmpty()) {
+                ACTIVE_LOOKUPS.remove();
+            }
         }
     }
 
@@ -195,6 +211,9 @@ public final class DagAddonClassLoader extends URLClassLoader {
         } finally {
             if (addedSelf) {
                 visited.remove(this);
+                if (visited.isEmpty()) {
+                    ACTIVE_LOOKUPS.remove();
+                }
             }
         }
     }

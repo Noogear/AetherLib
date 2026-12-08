@@ -178,11 +178,20 @@ public final class MathNodeEmitter {
 
         emit(s.endExpr(), mv, varEmitter, safeMath, boundHandles, loopSlots);
         mv.d2l();
-        // Bound iterations: end = Math.min(end, start + MAX_SUM_ITERATIONS - 1)
+        // Overflow-safe iteration cap: end = Math.min(end, saturatedAdd(start, MAX_SUM_ITERATIONS - 1))
+        Label noOverflow = mv.newLabel();
+        Label boundDone = mv.newLabel();
+        mv.lload(idxSlot);
+        mv.loadConstant(Long.MAX_VALUE - (MAX_SUM_ITERATIONS - 1L));
+        mv.lcmp();
+        mv.ifle(noOverflow);
+        mv.goto_(boundDone);
+        mv.labelBinding(noOverflow);
         mv.lload(idxSlot);
         mv.loadConstant(MAX_SUM_ITERATIONS - 1L);
         mv.ladd();
         mv.invokestatic(MathFunction.CD_Math, "min", MethodTypeDesc.of(ConstantDescs.CD_long, ConstantDescs.CD_long, ConstantDescs.CD_long));
+        mv.labelBinding(boundDone);
         mv.lstore(endSlot);
 
         mv.dconst_0();
@@ -204,6 +213,10 @@ public final class MathNodeEmitter {
         mv.dadd();
         mv.dstore(accSlot);
 
+        mv.lload(idxSlot);
+        mv.lload(endSlot);
+        mv.lcmp();
+        mv.ifeq(loopExit);
         mv.lload(idxSlot);
         mv.lconst_1();
         mv.ladd();
@@ -236,6 +249,52 @@ public final class MathNodeEmitter {
                 mv.dmul();
                 mv.dup2();
                 mv.dmul();
+                return;
+            } else if (value == -1.0) {
+                mv.dconst_1();
+                emit(b.left(), mv, varEmitter, safeMath, boundHandles, loopSlots);
+                mv.ddiv();
+                return;
+            } else if (value == 0.5) {
+                emit(b.left(), mv, varEmitter, safeMath, boundHandles, loopSlots);
+                mv.invokestatic(MathFunction.CD_Math, "sqrt",
+                        MethodTypeDesc.of(ConstantDescs.CD_double, ConstantDescs.CD_double));
+                return;
+            } else if (Double.isFinite(value) && value == Math.rint(value) && value >= -16.0 && value <= 16.0 && value != 0.0) {
+                int intExp = (int) value;
+                emit(b.left(), mv, varEmitter, safeMath, boundHandles, loopSlots);
+                int baseSlot = mv.allocateLocal(TypeKind.DOUBLE);
+                mv.dstore(baseSlot);
+                int exp = Math.abs(intExp);
+                int accSlot = -1;
+                while (exp > 0) {
+                    if ((exp & 1) != 0) {
+                        if (accSlot < 0) {
+                            accSlot = mv.allocateLocal(TypeKind.DOUBLE);
+                            mv.dload(baseSlot);
+                            mv.dstore(accSlot);
+                        } else {
+                            mv.dload(accSlot);
+                            mv.dload(baseSlot);
+                            mv.dmul();
+                            mv.dstore(accSlot);
+                        }
+                    }
+                    exp >>>= 1;
+                    if (exp > 0) {
+                        mv.dload(baseSlot);
+                        mv.dup2();
+                        mv.dmul();
+                        mv.dstore(baseSlot);
+                    }
+                }
+                if (intExp < 0) {
+                    mv.dconst_1();
+                    mv.dload(accSlot);
+                    mv.ddiv();
+                } else {
+                    mv.dload(accSlot);
+                }
                 return;
             }
         }

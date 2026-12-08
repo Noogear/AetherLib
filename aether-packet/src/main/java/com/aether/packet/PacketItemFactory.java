@@ -5,6 +5,8 @@ import com.aether.item.GuiItems;
 import com.aether.item.ItemComponents;
 import com.aether.hook.skin.SkinService;
 import com.aether.hook.skin.SkinSource;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import com.github.retrooper.packetevents.protocol.item.type.ItemType;
 import com.github.retrooper.packetevents.protocol.item.type.ItemTypes;
@@ -18,7 +20,6 @@ import org.jetbrains.annotations.Nullable;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Shared declarative {@link GuiItemSpec} compiler producing both Bukkit and PacketEvents
@@ -26,9 +27,12 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class PacketItemFactory {
 
-    private final ConcurrentHashMap<GuiItemSpec, org.bukkit.inventory.ItemStack> bukkitCache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<GuiItemSpec, ItemStack> packetCache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, org.bukkit.inventory.ItemStack> skullCache = new ConcurrentHashMap<>();
+    private record SkullKey(GuiItemSpec spec, UUID ownerId) {}
+
+    private final Cache<GuiItemSpec, org.bukkit.inventory.ItemStack> bukkitCache = Caffeine.newBuilder().maximumSize(2_048).build();
+    private final Cache<GuiItemSpec, ItemStack> packetCache = Caffeine.newBuilder().maximumSize(2_048).build();
+    private final Cache<SkullKey, org.bukkit.inventory.ItemStack> skullCache = Caffeine.newBuilder().maximumSize(2_048).build();
+    private final Cache<SkullKey, ItemStack> packetSkullCache = Caffeine.newBuilder().maximumSize(2_048).build();
     private volatile @Nullable SkinService skinService;
 
     public PacketItemFactory() {
@@ -43,9 +47,10 @@ public final class PacketItemFactory {
     }
 
     public void clearCache() {
-        bukkitCache.clear();
-        packetCache.clear();
-        skullCache.clear();
+        bukkitCache.invalidateAll();
+        packetCache.invalidateAll();
+        skullCache.invalidateAll();
+        packetSkullCache.invalidateAll();
     }
 
     public org.bukkit.inventory.ItemStack toBukkit(@Nullable GuiItemSpec spec, @Nullable Player owner, TagResolver... resolvers) {
@@ -65,17 +70,17 @@ public final class PacketItemFactory {
         if (mat == Material.AIR) {
             return org.bukkit.inventory.ItemStack.empty();
         }
+        SkinSource source = spec.head() != null && !spec.head().isBlank() ? SkinSource.parse(spec.head()) : null;
         if (resolvers == null || resolvers.length == 0) {
-            SkinSource source = spec.head() != null ? SkinSource.parse(spec.head()) : null;
             if (source instanceof SkinSource.Mirror && ownerId != null) {
-                String key = spec.hashCode() + ":" + ownerId;
-                return skullCache.computeIfAbsent(key, ignored -> buildBukkitUncached(spec, mat, ownerId, ownerName)).clone();
+                SkullKey key = new SkullKey(spec, ownerId);
+                return skullCache.get(key, ignored -> buildBukkitUncached(spec, mat, source, ownerId, ownerName)).clone();
             }
             if (!(source instanceof SkinSource.Named) && !(source instanceof SkinSource.Mirror)) {
-                return bukkitCache.computeIfAbsent(spec, s -> buildBukkitUncached(s, mat, null, null)).clone();
+                return bukkitCache.get(spec, s -> buildBukkitUncached(s, mat, source, null, null)).clone();
             }
         }
-        return buildBukkitUncached(spec, mat, ownerId, ownerName, resolvers);
+        return buildBukkitUncached(spec, mat, source, ownerId, ownerName, resolvers);
     }
 
     public ItemStack toPacket(@Nullable GuiItemSpec spec, @Nullable Player owner) {
@@ -91,28 +96,32 @@ public final class PacketItemFactory {
             return ItemStack.EMPTY;
         }
         if (spec.isPlainMaterial() || Bukkit.getServer() == null) {
-            return packetCache.computeIfAbsent(spec, s -> toSimplePacket(mat));
+            return packetCache.get(spec, s -> toSimplePacket(mat));
         }
-        SkinSource source = spec.head() != null ? SkinSource.parse(spec.head()) : null;
+        SkinSource source = spec.head() != null && !spec.head().isBlank() ? SkinSource.parse(spec.head()) : null;
+        if (source instanceof SkinSource.Mirror && ownerId != null) {
+            SkullKey key = new SkullKey(spec, ownerId);
+            return packetSkullCache.get(key, ignored -> SpigotConversionUtil.fromBukkitItemStack(
+                    skullCache.get(key, k -> buildBukkitUncached(spec, mat, source, ownerId, ownerName))));
+        }
         if (source instanceof SkinSource.Mirror || source instanceof SkinSource.Named) {
-            return SpigotConversionUtil.fromBukkitItemStack(toBukkit(spec, ownerId, ownerName));
+            return SpigotConversionUtil.fromBukkitItemStack(buildBukkitUncached(spec, mat, source, ownerId, ownerName));
         }
-        return packetCache.computeIfAbsent(spec, s -> SpigotConversionUtil.fromBukkitItemStack(toBukkit(s, (UUID) null, null)));
+        return packetCache.get(spec, s -> SpigotConversionUtil.fromBukkitItemStack(
+                bukkitCache.get(s, k -> buildBukkitUncached(k, mat, source, null, null))));
     }
 
     private org.bukkit.inventory.ItemStack buildBukkitUncached(
             GuiItemSpec spec,
             Material mat,
+            @Nullable SkinSource source,
             @Nullable UUID ownerId,
             @Nullable String ownerName,
             TagResolver... resolvers
     ) {
         org.bukkit.inventory.ItemStack stack = GuiItems.fromSpec(spec, mat, null, List.of(), false, null, resolvers);
-        if (stack.getType() == Material.PLAYER_HEAD && spec.head() != null && !spec.head().isBlank()) {
-            SkinSource source = SkinSource.parse(spec.head());
-            if (source != null) {
-                applySkullSkin(stack, source, ownerId, ownerName);
-            }
+        if (stack.getType() == Material.PLAYER_HEAD && source != null) {
+            applySkullSkin(stack, source, ownerId, ownerName);
         }
         if (!stack.getType().isAir()) {
             ItemComponents.applyTooltip(stack, false, List.of("HIDE_ATTRIBUTES", "HIDE_ADDITIONAL_TOOLTIP"));

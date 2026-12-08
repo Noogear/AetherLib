@@ -64,7 +64,7 @@ public final class MenuSession {
 
     private volatile @Nullable SlotStateController slotState;
     private volatile @Nullable TickEvalFrame tickEvalFrame;
-    private final Map<Integer, Object> periodicSnapshots = new java.util.HashMap<>();
+    private @Nullable Map<Integer, Object> periodicSnapshots;
 
     void invalidateRenderFrame() {
         tickEvalFrame = null;
@@ -74,10 +74,13 @@ public final class MenuSession {
     }
 
     Object periodicSnapshot(int slot) {
-        return periodicSnapshots.get(slot);
+        return periodicSnapshots != null ? periodicSnapshots.get(slot) : null;
     }
 
     void periodicSnapshot(int slot, Object snapshot) {
+        if (periodicSnapshots == null) {
+            periodicSnapshots = new java.util.HashMap<>(4);
+        }
         periodicSnapshots.put(slot, snapshot);
     }
 
@@ -510,8 +513,13 @@ public final class MenuSession {
 
     public ResolvedRender resolveRender(@Nullable Player viewer) {
         PlaceholderEvalScope scope = PlaceholderEvalScope.current();
-        if (scope != null && !hasLiveRenderInputs()) {
-            FrameRenderKey key = new FrameRenderKey(this, viewer != null ? viewer.getUniqueId() : null, false);
+        if (scope != null) {
+            Page<?> primary = page(null);
+            int cur = primary != null ? primary.page().get() : -1;
+            int total = primary != null ? primary.count().get() : -1;
+            Tab<?> primaryTab = tab(null);
+            Object activeTab = primaryTab != null ? primaryTab.selected().get() : null;
+            var key = new ResolvedRenderKey(this, viewer != null ? viewer.getUniqueId() : null, cur, total, activeTab);
             return scope.computeFrameAttr(key, () -> computeResolvedRender(viewer));
         }
         return computeResolvedRender(viewer);
@@ -555,6 +563,8 @@ public final class MenuSession {
     private record TickEvalFrame(UUID viewer, int tick, PlaceholderEvalScope scope) {}
 
     private record FrameRenderKey(MenuSession session, @Nullable UUID viewerId, boolean liveOnly) {}
+
+    private record ResolvedRenderKey(MenuSession session, @Nullable UUID viewerId, int page, int total, @Nullable Object activeTab) {}
 
     public TagResolver[] resolveResolvers(@Nullable Player viewer) {
         return resolveRender(viewer).resolvers();

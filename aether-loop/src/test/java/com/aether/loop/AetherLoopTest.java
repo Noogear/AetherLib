@@ -4,33 +4,13 @@ import org.junit.jupiter.api.Test;
 
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
 class AetherLoopTest {
-
-    @Test
-    void tickWheelHandlesShortLongAndCancelledTimers() {
-        TickWheel wheel = new TickWheel();
-        AtomicInteger hits = new AtomicInteger();
-
-        wheel.schedule(hits::incrementAndGet, 3);
-        TickWheel.TimerHandle cancelled = wheel.schedule(hits::incrementAndGet, 5);
-        cancelled.cancel();
-        wheel.schedule(hits::incrementAndGet, 300);
-
-        wheel.advanceBy(2, Throwable::printStackTrace);
-        assertEquals(0, hits.get());
-        wheel.advanceBy(1, Throwable::printStackTrace);
-        assertEquals(1, hits.get());
-        wheel.advanceBy(10, Throwable::printStackTrace);
-        assertEquals(1, hits.get());
-        wheel.advanceBy(290, Throwable::printStackTrace);
-        assertEquals(2, hits.get());
-        assertTrue(wheel.isEmpty());
-    }
 
     @Test
     void shardedEventLoopGroupExecutesTickablesAndBalancesLoad() throws Exception {
@@ -70,19 +50,17 @@ class AetherLoopTest {
     }
 
     @Test
-    void shardedEventLoopStickyAffinityDelayedMillisAndUnregisterCallback() throws Exception {
+    void shardedEventLoopDeterministicRoutingDelayedMillisAndUnregisterCallback() throws Exception {
         try (ShardedEventLoopGroup group = new ShardedEventLoopGroup("Sticky", 2, null, Throwable::printStackTrace)) {
             group.startAll();
             UUID owner = UUID.randomUUID();
-            ShardedEventLoop shard = group.assignShard(owner);
-            assertSame(shard, group.shardFor(owner));
-            assertSame(shard, group.assignShard(owner));
-            assertEquals(1, shard.assignedLoad());
+            ShardedEventLoop shard = group.spatialShard(owner);
+            assertSame(shard, group.spatialShard(owner));
 
             CountDownLatch timerLatch = new CountDownLatch(1);
             CountDownLatch cancelledLatch = new CountDownLatch(1);
-            TickWheel.TimerHandle cancelled = shard.scheduleDelayedMillis(cancelledLatch::countDown, 100L);
-            cancelled.cancel();
+            ScheduledFuture<?> cancelled = shard.scheduleDelayedMillis(cancelledLatch::countDown, 100L);
+            cancelled.cancel(false);
             shard.scheduleDelayedMillis(timerLatch::countDown, 50L);
             assertTrue(timerLatch.await(2, TimeUnit.SECONDS));
             assertEquals(1, cancelledLatch.getCount());
@@ -94,8 +72,6 @@ class AetherLoopTest {
             assertTrue(unregLatch.await(2, TimeUnit.SECONDS));
 
             assertEquals(group.shardCount(), group.shardStats().size());
-            group.releaseShard(owner);
-            assertEquals(0, shard.assignedLoad());
         }
     }
 

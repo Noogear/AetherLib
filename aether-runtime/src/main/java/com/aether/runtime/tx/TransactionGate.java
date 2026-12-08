@@ -1,13 +1,12 @@
 package com.aether.runtime.tx;
 
-import com.aether.loop.TickWheel;
-
 import java.time.Duration;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
@@ -15,7 +14,6 @@ import java.util.function.Supplier;
 
 public final class TransactionGate implements AutoCloseable {
     private static final boolean TEST_HOOKS = Boolean.getBoolean("aether.testHooks");
-    private static final long WHEEL_TICK_MS = 25L;
 
     private record Key(String gate, String resource) {}
 
@@ -28,7 +26,7 @@ public final class TransactionGate implements AutoCloseable {
         final LongAdder[] histogram = new LongAdder[16];
 
         Counters() {
-            java.util.Arrays.setAll(histogram, ignored -> new LongAdder());
+            java.util.Arrays.setAll(histogram, _ -> new LongAdder());
         }
     }
 
@@ -38,50 +36,7 @@ public final class TransactionGate implements AutoCloseable {
     private final ConcurrentHashMap<Key, Permit> permits = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Counters> counters = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> delays = new ConcurrentHashMap<>();
-    private final Object wheelLock = new Object();
-    private final TickWheel watchdogWheel = new TickWheel();
     private final AtomicBoolean closed = new AtomicBoolean();
-    private volatile ScheduledExecutorService wheelDriver;
-
-    private void ensureDriverStarted() {
-        if (wheelDriver != null || closed.get()) {
-            return;
-        }
-        synchronized (wheelLock) {
-            if (wheelDriver != null || closed.get()) {
-                return;
-            }
-            ScheduledExecutorService exec = Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "Aether-TxGate-TickWheel");
-                t.setDaemon(true);
-                return t;
-            });
-            exec.scheduleAtFixedRate(this::advanceWheel, WHEEL_TICK_MS, WHEEL_TICK_MS, TimeUnit.MILLISECONDS);
-            wheelDriver = exec;
-        }
-    }
-
-    private void advanceWheel() {
-        if (closed.get()) {
-            return;
-        }
-        synchronized (wheelLock) {
-            if (!watchdogWheel.isEmpty()) {
-                watchdogWheel.advanceOneTick(ignored -> {});
-            }
-        }
-    }
-
-    private TickWheel.TimerHandle scheduleOnWheel(Runnable task, long delayMs) {
-        if (closed.get()) {
-            return TickWheel.TimerHandle.NOOP;
-        }
-        ensureDriverStarted();
-        long ticks = Math.max(1L, (delayMs + WHEEL_TICK_MS - 1L) / WHEEL_TICK_MS);
-        synchronized (wheelLock) {
-            return watchdogWheel.schedule(task, ticks);
-        }
-    }
 
     public final class Permit implements AutoCloseable {
         private final Key key;
@@ -89,7 +44,7 @@ public final class TransactionGate implements AutoCloseable {
         private final long acquiredAt = System.currentTimeMillis();
         private final long startNanos = System.nanoTime();
         private final long leaseNanos;
-        private volatile TickWheel.TimerHandle watchdogHandle = TickWheel.TimerHandle.NOOP;
+        private volatile boolean released;
         private boolean settlementStarted;
         private boolean timeoutRecorded;
 
@@ -104,8 +59,10 @@ public final class TransactionGate implements AutoCloseable {
         public long acquiredAtMs() { return acquiredAt; }
 
         public synchronized boolean active() {
-            if (System.nanoTime() - startNanos >= leaseNanos) release(true);
-            return permits.get(key) == this;
+            if (!released && System.nanoTime() - startNanos >= leaseNanos) {
+                release(true);
+            }
+            return !released && permits.get(key) == this;
         }
 
         public synchronized boolean beginSettlement() {
@@ -117,13 +74,14 @@ public final class TransactionGate implements AutoCloseable {
         @Override public void close() { release(false); }
 
         private synchronized void release(boolean timeout) {
+            if (released) return;
             if (timeout) {
                 if (permits.get(key) != this || timeoutRecorded) return;
                 timeoutRecorded = true;
                 counts.timedOut.increment();
                 if (settlementStarted) return;
             }
-            watchdogHandle.cancel();
+            released = true;
             if (!permits.remove(key, this)) return;
             long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             counts.elapsedMs.add(elapsed);
@@ -134,15 +92,19 @@ public final class TransactionGate implements AutoCloseable {
 
     public Optional<Permit> tryAcquire(String gateId, String resourceKey, Duration lease) {
         Key key = new Key(gateId, resourceKey);
-        Counters stats = counters.computeIfAbsent(gateId, ignored -> new Counters());
+        Counters stats = counters.computeIfAbsent(gateId, _ -> new Counters());
         long leaseNanos = Math.max(1L, lease.toNanos());
-        long leaseMs = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(leaseNanos));
         Permit next = new Permit(key, stats, leaseNanos);
         for (;;) {
             Permit existing = permits.putIfAbsent(key, next);
             if (existing == null) {
                 stats.acquired.increment();
-                next.watchdogHandle = scheduleOnWheel(() -> next.release(true), leaseMs);
+                if (!closed.get()) {
+                    long leaseMs = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(leaseNanos));
+                    CompletableFuture.delayedExecutor(leaseMs, TimeUnit.MILLISECONDS).execute(() -> {
+                        if (!closed.get() && !next.released) next.release(true);
+                    });
+                }
                 return Optional.of(next);
             }
             if (existing.active()) {
@@ -161,8 +123,8 @@ public final class TransactionGate implements AutoCloseable {
                                                    Supplier<CompletableFuture<T>> action, Supplier<T> onBusy) {
         var permit = tryAcquire(gateId, resourceKey, lease).orElse(null);
         if (permit == null) return CompletableFuture.completedFuture(onBusy.get());
-        return testDelay(gateId).thenCompose(ignored -> permit.active() ? action.get()
-                : CompletableFuture.completedFuture(onBusy.get())).whenComplete((result, error) -> permit.close());
+        return testDelay(gateId).thenCompose(_ -> permit.active() ? action.get()
+                : CompletableFuture.completedFuture(onBusy.get())).whenComplete((_, _) -> permit.close());
     }
 
     public boolean setTestDelay(String gateId, long milliseconds) {
@@ -178,12 +140,8 @@ public final class TransactionGate implements AutoCloseable {
 
     public CompletableFuture<Void> testDelay(String gateId) {
         long delay = TEST_HOOKS ? delays.getOrDefault(gateId, 0L) : 0L;
-        if (delay == 0L) {
-            return CompletableFuture.completedFuture(null);
-        }
-        CompletableFuture<Void> future = new CompletableFuture<>();
-        scheduleOnWheel(() -> future.complete(null), delay);
-        return future;
+        if (delay == 0L) return CompletableFuture.completedFuture(null);
+        return CompletableFuture.runAsync(() -> {}, CompletableFuture.delayedExecutor(delay, TimeUnit.MILLISECONDS));
     }
 
     public Metrics snapshot(String gateId) {
@@ -204,26 +162,17 @@ public final class TransactionGate implements AutoCloseable {
                 finished == 0 ? 0 : (double) stats.elapsedMs.sum() / finished, p95);
     }
 
-    public java.util.Map<String, Metrics> snapshotAll() {
-        java.util.Map<String, Metrics> out = new java.util.LinkedHashMap<>();
+    public Map<String, Metrics> snapshotAll() {
+        Map<String, Metrics> out = new LinkedHashMap<>();
         for (String gateId : counters.keySet()) {
             out.put(gateId, snapshot(gateId));
         }
-        return java.util.Collections.unmodifiableMap(out);
+        return Collections.unmodifiableMap(out);
     }
 
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
-        }
-        ScheduledExecutorService exec = this.wheelDriver;
-        this.wheelDriver = null;
-        if (exec != null) {
-            exec.shutdownNow();
-        }
-        synchronized (wheelLock) {
-            watchdogWheel.clear();
-        }
+        closed.set(true);
+        permits.clear();
     }
 }

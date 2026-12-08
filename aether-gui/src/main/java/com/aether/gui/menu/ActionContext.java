@@ -170,7 +170,7 @@ public final class ActionContext {
             restoreSlotLock(w, slot, previousVisualizer);
             return CompletableFuture.completedFuture(null);
         }
-        return task.whenComplete((res, err) -> restoreSlotLock(w, slot, previousVisualizer));
+        return task.whenComplete((res, err) -> restoreSlotLockSafe(w, slot, previousVisualizer));
     }
 
     /**
@@ -202,7 +202,7 @@ public final class ActionContext {
         w.frozenAt(slot, true);
         w.setVisualizerItem(slot, raw -> overlay);
         return gate.executeGuarded(gateId, resourceKey, lease, asyncTask, onBusy)
-                .whenComplete((res, err) -> restoreSlotLock(w, slot, previousVisualizer));
+                .whenComplete((res, err) -> restoreSlotLockSafe(w, slot, previousVisualizer));
     }
 
     public @Nullable AnimationHandle playSlotAnimation(AnimationDefinition animation) {
@@ -227,6 +227,22 @@ public final class ActionContext {
                 false,
                 player
         );
+    }
+
+    private void restoreSlotLockSafe(Window window, int slot, @Nullable Function<ItemStack, ItemProvider> previousVisualizer) {
+        if (org.bukkit.Bukkit.getServer() == null || org.bukkit.Bukkit.isOwnedByCurrentRegion(player)) {
+            restoreSlotLock(window, slot, previousVisualizer);
+            return;
+        }
+        org.bukkit.plugin.Plugin owner = registry.plugin();
+        if (owner == null || !owner.isEnabled()) {
+            owner = org.bukkit.Bukkit.getPluginManager().getPlugin("AetherLib");
+        }
+        if (owner != null && owner.isEnabled()) {
+            player.getScheduler().run(owner, _ -> restoreSlotLock(window, slot, previousVisualizer), null);
+        } else {
+            restoreSlotLock(window, slot, previousVisualizer);
+        }
     }
 
     private static void restoreSlotLock(Window window, int slot, @Nullable Function<ItemStack, ItemProvider> previousVisualizer) {

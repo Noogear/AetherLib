@@ -750,29 +750,19 @@ public final class CompiledPlaceholderTemplate {
     }
 
     private static boolean containsNativePapiTagHint(String raw) {
-        int idx = raw.indexOf("papi:");
-        if (idx < 0 && raw.indexOf("papi_parsed:") < 0 && raw.indexOf('<') >= 0) {
-            String lower = raw.toLowerCase(Locale.ROOT);
-            return !lower.equals(raw) && containsNativePapiTagHint(lower);
+        int len = raw.length();
+        if (len < 6 || raw.indexOf('<') < 0) {
+            return false;
         }
-        while (idx >= 0) {
-            if (idx >= 1) {
-                char prev = raw.charAt(idx - 1);
-                if (prev == '<' || prev == '_') {
-                    return true;
-                }
+        for (int i = 1; i <= len - 5; i++) {
+            char prev = raw.charAt(i - 1);
+            if (prev != '<' && prev != '_') continue;
+            char c = raw.charAt(i);
+            if (c != 'p' && c != 'P') continue;
+            if (raw.regionMatches(true, i, "papi:", 0, 5)
+                    || (i <= len - 12 && raw.regionMatches(true, i, "papi_parsed:", 0, 12))) {
+                return true;
             }
-            idx = raw.indexOf("papi:", idx + 5);
-        }
-        int parsedIdx = raw.indexOf("papi_parsed:");
-        while (parsedIdx >= 0) {
-            if (parsedIdx >= 1) {
-                char prev = raw.charAt(parsedIdx - 1);
-                if (prev == '<' || prev == '_') {
-                    return true;
-                }
-            }
-            parsedIdx = raw.indexOf("papi_parsed:", parsedIdx + 12);
         }
         return false;
     }

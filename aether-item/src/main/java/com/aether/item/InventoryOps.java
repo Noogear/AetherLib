@@ -1,22 +1,36 @@
 package com.aether.item;
 
-import org.bukkit.block.ShulkerBox;
+import io.papermc.paper.datacomponent.DataComponentTypes;
+import io.papermc.paper.datacomponent.item.ItemContainerContents;
+import org.bukkit.Material;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
-import org.bukkit.inventory.meta.BlockStateMeta;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Objects;
 
 /**
  * Atomic, storage-slot-only inventory accounting & transfer helpers.
  * Excludes player armor and offhand slots to prevent accidental selling of equipped gear,
- * supports optional recursive ShulkerBox scanning, and provides exact rollback on transaction failure.
+ * supports optional recursive ShulkerBox scanning via Paper 26.3 {@link DataComponentTypes#CONTAINER},
+ * and provides exact rollback on transaction failure.
  */
+@SuppressWarnings("UnstableApiUsage")
 public final class InventoryOps {
+
+    private static final EnumSet<Material> SHULKER_MATERIALS = buildShulkerSet();
+
+    private static EnumSet<Material> buildShulkerSet() {
+        EnumSet<Material> set = EnumSet.noneOf(Material.class);
+        for (Material m : Material.values()) {
+            if (m.name().endsWith("SHULKER_BOX")) set.add(m);
+        }
+        return set;
+    }
 
     private InventoryOps() {}
 
@@ -110,34 +124,28 @@ public final class InventoryOps {
         if (remaining > 0 && includeShulkers) {
             for (int i = 0; i < contents.length && remaining > 0; i++) {
                 ItemStack stack = contents[i];
-                if (stack == null || !isShulker(stack)) continue;
-                ItemStack copy = stack.clone();
-                if (!(copy.getItemMeta() instanceof BlockStateMeta meta)
-                        || !(meta.getBlockState() instanceof ShulkerBox box)) {
-                    continue;
-                }
-                Inventory boxInv = box.getInventory();
-                ItemStack[] boxContents = boxInv.getContents();
-                boolean mutated = false;
-                for (int s = 0; s < boxContents.length && remaining > 0; s++) {
-                    ItemStack inner = boxContents[s];
+                if (!isShulker(stack)) continue;
+                ItemContainerContents container = stack.getData(DataComponentTypes.CONTAINER);
+                if (container == null) continue;
+                List<ItemStack> innerList = container.contents();
+                if (innerList.isEmpty()) continue;
+                List<ItemStack> updatedList = null;
+                for (int s = 0, n = innerList.size(); s < n && remaining > 0; s++) {
+                    ItemStack inner = innerList.get(s);
                     if (inner == null || inner.getType().isAir() || !signature.matches(inner)) continue;
-                    int take = Math.min(remaining, inner.getAmount());
-                    if (take >= inner.getAmount()) {
-                        boxContents[s] = null;
-                    } else {
-                        ItemStack updated = inner.clone();
-                        updated.setAmount(inner.getAmount() - take);
-                        boxContents[s] = updated;
+                    if (updatedList == null) {
+                        updatedList = new ArrayList<>(innerList);
                     }
+                    int take = Math.min(remaining, inner.getAmount());
+                    updatedList.set(s, take >= inner.getAmount()
+                            ? ItemStack.empty()
+                            : inner.asQuantity(inner.getAmount() - take));
                     remaining -= take;
-                    mutated = true;
                 }
-                if (mutated) {
+                if (updatedList != null) {
                     changes.add(new TakenSlot(i, 0, stack.clone()));
-                    boxInv.setContents(boxContents);
-                    meta.setBlockState(box);
-                    copy.setItemMeta(meta);
+                    ItemStack copy = stack.clone();
+                    copy.setData(DataComponentTypes.CONTAINER, ItemContainerContents.containerContents(updatedList));
                     contents[i] = copy;
                 }
             }
@@ -207,16 +215,16 @@ public final class InventoryOps {
     }
 
     private static boolean isShulker(@Nullable ItemStack stack) {
-        return stack != null && stack.getType().name().endsWith("SHULKER_BOX");
+        return stack != null && SHULKER_MATERIALS.contains(stack.getType());
     }
 
     private static int countInShulker(ItemStack stack, ItemSignature signature) {
-        if (!(stack.getItemMeta() instanceof BlockStateMeta meta)
-                || !(meta.getBlockState() instanceof ShulkerBox box)) {
+        ItemContainerContents container = stack.getData(DataComponentTypes.CONTAINER);
+        if (container == null) {
             return 0;
         }
         int sum = 0;
-        for (ItemStack inner : box.getInventory().getContents()) {
+        for (ItemStack inner : container.contents()) {
             if (inner != null && !inner.getType().isAir() && signature.matches(inner)) {
                 sum = Math.addExact(sum, inner.getAmount());
             }

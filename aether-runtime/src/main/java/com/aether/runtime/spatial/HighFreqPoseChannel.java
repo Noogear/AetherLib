@@ -83,7 +83,7 @@ public final class HighFreqPoseChannel {
             out.yaw = yaw;
             out.pitch = pitch;
             out.flags = flags;
-            java.lang.invoke.VarHandle.fullFence();
+            java.lang.invoke.VarHandle.loadLoadFence();
             if (sequence.get() == before) return out.worldId != null;
         }
         return false;

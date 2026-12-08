@@ -194,6 +194,12 @@ public final class CustomItemRegistry {
         if (stack == null || ItemComponents.isAir(stack.getType()) || spec == null || spec.isBlank()) {
             return false;
         }
+        if (Bukkit.getServer() != null && !ItemComponents.hasComponentOverrides(stack)) {
+            return false;
+        }
+        if (activeProviders().length == 0) {
+            return false;
+        }
         String trimmed = spec.trim();
         int idx = trimmed.indexOf(':');
         if (idx <= 0 || idx >= trimmed.length() - 1) {

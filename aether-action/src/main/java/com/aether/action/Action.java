@@ -432,10 +432,13 @@ public interface Action {
         private static ActionResult dispatchConsole(EvalContext ctx, String cmd) {
             if (Bukkit.getServer() == null) return ActionResult.CONTINUE;
             Plugin plugin = ctx.plugin();
+            if (plugin == null || !plugin.isEnabled()) {
+                plugin = Bukkit.getPluginManager().getPlugin("AetherLib");
+            }
             if (plugin != null && plugin.isEnabled()) {
                 Bukkit.getGlobalRegionScheduler().execute(plugin, () ->
                         Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd));
-            } else {
+            } else if (Bukkit.isGlobalTickThread()) {
                 Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
             }
             return ActionResult.CONTINUE;

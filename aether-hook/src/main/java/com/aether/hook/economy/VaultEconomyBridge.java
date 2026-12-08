@@ -101,8 +101,8 @@ public final class VaultEconomyBridge {
         if (Bukkit.getServer() == null || schedulerOwner == null || !schedulerOwner.isEnabled()) {
             return CompletableFuture.completedFuture(false);
         }
-        if (com.aether.runtime.PaperRuntime.isTickThread()) {
-            return CompletableFuture.completedFuture(transact(current, player, amount, false));
+        if (Bukkit.isGlobalTickThread()) {
+            return CompletableFuture.completedFuture(depositLocked(current, player, amount));
         }
         var pending = new WalletDeposit();
         queuedDeposits.add(pending);
@@ -115,7 +115,7 @@ public final class VaultEconomyBridge {
             Bukkit.getGlobalRegionScheduler().run(schedulerOwner, task -> {
                 if (!pending.claimed.compareAndSet(false, true)) return;
                 try {
-                    pending.result.complete(backend == current && transact(current, player, amount, false));
+                    pending.result.complete(backend == current && depositLocked(current, player, amount));
                 } catch (Throwable ex) {
                     pending.result.completeExceptionally(ex);
                 }
@@ -202,14 +202,20 @@ public final class VaultEconomyBridge {
 
     public boolean isAvailable() { return backend != null; }
 
+    private static Object walletLock(OfflinePlayer player) {
+        return WALLET_LOCKS[player.getUniqueId().hashCode() & (WALLET_LOCKS.length - 1)];
+    }
+
     public double getBalance(OfflinePlayer player) {
         Backend current = backend;
         if (current == null) return 0;
-        try {
-            return (double) current.balance().invokeExact(current.provider(), player);
-        } catch (Throwable ex) {
-            logFailure("getBalance", ex);
-            return 0;
+        synchronized (walletLock(player)) {
+            try {
+                return (double) current.balance().invokeExact(current.provider(), player);
+            } catch (Throwable ex) {
+                logFailure("getBalance", ex);
+                return 0;
+            }
         }
     }
 
@@ -218,11 +224,13 @@ public final class VaultEconomyBridge {
         if (!Double.isFinite(amount) || amount < 0) return false;
         if (amount == 0) return true;
         if (current == null) return false;
-        try {
-            return hasFunds(current, player, amount);
-        } catch (Throwable ex) {
-            logFailure("has", ex);
-            return false;
+        synchronized (walletLock(player)) {
+            try {
+                return hasFunds(current, player, amount);
+            } catch (Throwable ex) {
+                logFailure("has", ex);
+                return false;
+            }
         }
     }
 
@@ -235,7 +243,13 @@ public final class VaultEconomyBridge {
     public boolean deposit(OfflinePlayer player, double amount) {
         Backend current = backend;
         if (!Double.isFinite(amount) || amount < 0) return false;
-        return amount == 0 || current != null && transact(current, player, amount, false);
+        return amount == 0 || current != null && depositLocked(current, player, amount);
+    }
+
+    private boolean depositLocked(Backend current, OfflinePlayer player, double amount) {
+        synchronized (walletLock(player)) {
+            return transact(current, player, amount, false);
+        }
     }
 
     private boolean hasFunds(Backend current, OfflinePlayer player, double amount) throws Throwable {
@@ -247,7 +261,7 @@ public final class VaultEconomyBridge {
     }
 
     private boolean withdraw(Backend current, OfflinePlayer player, double amount) {
-        synchronized (WALLET_LOCKS[player.getUniqueId().hashCode() & (WALLET_LOCKS.length - 1)]) {
+        synchronized (walletLock(player)) {
             try {
                 return (allowOverdraft || hasFunds(current, player, amount))
                         && transact(current, player, amount, true);

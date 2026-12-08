@@ -106,8 +106,8 @@ final class PaperRegionOps {
             }
         }
         queue.removeIf(key -> {
-            int x = (int) (key >> 32);
-            int z = (int) (long) key;
+            int x = com.aether.runtime.spatial.BlockPos.unpackChunkX(key);
+            int z = com.aether.runtime.spatial.BlockPos.unpackChunkZ(key);
             return x < (minBlockX >> 4) || x > (maxBlockX >> 4)
                     || z < (minBlockZ >> 4) || z > (maxBlockZ >> 4);
         });

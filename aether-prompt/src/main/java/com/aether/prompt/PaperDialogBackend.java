@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /**
@@ -59,10 +60,11 @@ public final class PaperDialogBackend implements DialogAdapter {
             Runnable onConfirm
     ) {
         DialogOptions opts = options != null ? options : DialogOptions.DEFAULT;
+        AtomicBoolean fired = new AtomicBoolean();
         ActionButton yesButton = ActionButton.builder(yesLabel)
-                .action(DialogAction.customClick((view, audience) -> runOnEntity(plugin, player, onConfirm), oneShotOptions(opts)))
+                .action(DialogAction.customClick((view, audience) -> runOnceOnEntity(fired, plugin, player, onConfirm), oneShotOptions(opts)))
                 .build();
-        ActionButton noButton = buildCancelButton(plugin, player, noLabel, opts);
+        ActionButton noButton = buildCancelButton(fired, plugin, player, noLabel, opts);
         DialogBase base = DialogBase.builder(title)
                 .canCloseWithEscape(opts.canCloseWithEscape())
                 .pause(false)
@@ -110,14 +112,15 @@ public final class PaperDialogBackend implements DialogAdapter {
                         .maxLength(opts.maxLength())
                         .build()))
                 .build();
+        AtomicBoolean fired = new AtomicBoolean();
         ActionButton submitBtn = ActionButton.builder(submitLabel)
                 .action(DialogAction.customClick((view, audience) -> {
                     String value = view.getText(INPUT_KEY);
                     String clean = value != null ? value : "";
-                    runOnEntity(plugin, player, () -> onSubmit.accept(clean));
+                    runOnceOnEntity(fired, plugin, player, () -> onSubmit.accept(clean));
                 }, oneShotOptions(opts)))
                 .build();
-        ActionButton cancelBtn = buildCancelButton(plugin, player, cancelLabel, opts);
+        ActionButton cancelBtn = buildCancelButton(fired, plugin, player, cancelLabel, opts);
         Dialog dialog = Dialog.create(factory -> factory.empty().base(base).type(DialogType.confirmation(submitBtn, cancelBtn)));
         player.showDialog(dialog);
     }
@@ -149,10 +152,15 @@ public final class PaperDialogBackend implements DialogAdapter {
         }
         DialogOptions opts = dialogOptions != null ? dialogOptions : DialogOptions.DEFAULT;
         List<ActionButton> buttons = new ArrayList<>(options.size());
+        AtomicBoolean fired = new AtomicBoolean();
         List<ChoiceOption> choices = List.copyOf(options);
         var clicks = choiceClicks(plugin, player, choices.size(),
                 opts.lifetime() == null ? Duration.ofMinutes(5) : opts.lifetime(),
-                index -> onSelect.accept(choices.get(index).id()));
+                index -> {
+                    if (fired.compareAndSet(false, true)) {
+                        onSelect.accept(choices.get(index).id());
+                    }
+                });
         for (int i = 0; i < choices.size(); i++) {
             buttons.add(ActionButton.builder(choices.get(i).label())
                     .action(DialogAction.staticAction(clicks.get(i))).build());
@@ -166,7 +174,7 @@ public final class PaperDialogBackend implements DialogAdapter {
         int cols = opts.columns() > 0 ? opts.columns() : (buttons.size() <= 4 ? 1 : 2);
         var multiBuilder = DialogType.multiAction(buttons).columns(cols);
         if (opts.onCancel() != null) {
-            multiBuilder.exitAction(buildCancelButton(plugin, player, Component.text("Cancel"), opts));
+            multiBuilder.exitAction(buildCancelButton(fired, plugin, player, Component.translatable("gui.cancel"), opts));
         }
         Dialog dialog = Dialog.create(factory -> factory.empty()
                 .base(base)
@@ -206,14 +214,15 @@ public final class PaperDialogBackend implements DialogAdapter {
                 .body(buildBodies(null, opts))
                 .inputs(List.of(inputBuilder.build()))
                 .build();
+        AtomicBoolean fired = new AtomicBoolean();
         ActionButton submitBtn = ActionButton.builder(submitLabel)
                 .action(DialogAction.customClick((view, audience) -> {
                     Float val = view.getFloat(INPUT_KEY);
                     float resolved = val != null ? val : clampedInit;
-                    runOnEntity(plugin, player, () -> onSubmit.accept(resolved));
+                    runOnceOnEntity(fired, plugin, player, () -> onSubmit.accept(resolved));
                 }, oneShotOptions(opts)))
                 .build();
-        ActionButton cancelBtn = buildCancelButton(plugin, player, cancelLabel, opts);
+        ActionButton cancelBtn = buildCancelButton(fired, plugin, player, cancelLabel, opts);
         Dialog dialog = Dialog.create(factory -> factory.empty().base(base).type(DialogType.confirmation(submitBtn, cancelBtn)));
         player.showDialog(dialog);
     }
@@ -235,16 +244,18 @@ public final class PaperDialogBackend implements DialogAdapter {
                 .canCloseWithEscape(opts.canCloseWithEscape())
                 .pause(false)
                 .afterAction(DialogBase.DialogAfterAction.CLOSE)
+                .body(buildBodies(null, opts))
                 .inputs(List.of(DialogInput.bool(INPUT_KEY, prompt).initial(initial).build()))
                 .build();
+        AtomicBoolean fired = new AtomicBoolean();
         ActionButton submitBtn = ActionButton.builder(submitLabel)
                 .action(DialogAction.customClick((view, audience) -> {
                     Boolean val = view.getBoolean(INPUT_KEY);
                     boolean resolved = val != null ? val : initial;
-                    runOnEntity(plugin, player, () -> onSubmit.accept(resolved));
+                    runOnceOnEntity(fired, plugin, player, () -> onSubmit.accept(resolved));
                 }, oneShotOptions(opts)))
                 .build();
-        ActionButton cancelBtn = buildCancelButton(plugin, player, cancelLabel, opts);
+        ActionButton cancelBtn = buildCancelButton(fired, plugin, player, cancelLabel, opts);
         Dialog dialog = Dialog.create(factory -> factory.empty().base(base).type(DialogType.confirmation(submitBtn, cancelBtn)));
         player.showDialog(dialog);
     }
@@ -269,13 +280,14 @@ public final class PaperDialogBackend implements DialogAdapter {
                 .afterAction(DialogBase.DialogAfterAction.CLOSE)
                 .body(buildBodies(body, opts))
                 .inputs(inputs);
+        AtomicBoolean fired = new AtomicBoolean();
         ActionButton submitBtn = ActionButton.builder(submitLabel)
                 .action(DialogAction.customClick((view, audience) -> {
                     Map<String, Object> values = extractFormValues(fields, view);
-                    runOnEntity(plugin, player, () -> onSubmit.accept(values));
+                    runOnceOnEntity(fired, plugin, player, () -> onSubmit.accept(values));
                 }, oneShotOptions(opts)))
                 .build();
-        ActionButton cancelBtn = buildCancelButton(plugin, player, cancelLabel, opts);
+        ActionButton cancelBtn = buildCancelButton(fired, plugin, player, cancelLabel, opts);
         Dialog dialog = Dialog.create(factory -> factory.empty().base(baseBuilder.build()).type(DialogType.confirmation(submitBtn, cancelBtn)));
         player.showDialog(dialog);
     }
@@ -302,13 +314,14 @@ public final class PaperDialogBackend implements DialogAdapter {
                 .body(buildBodies(body, opts))
                 .inputs(inputs)
                 .build();
+        AtomicBoolean fired = new AtomicBoolean();
         List<ActionButton> buttons = new ArrayList<>((quickActions != null ? quickActions.size() : 0) + 1);
         if (quickActions != null) {
             for (QuickAction qa : quickActions) {
                 buttons.add(ActionButton.builder(qa.label())
                         .action(DialogAction.customClick((view, audience) -> {
                             Map<String, Object> values = extractFormValues(fields, view);
-                            runOnEntity(plugin, player, () -> onAction.accept(qa.id(), values));
+                            runOnceOnEntity(fired, plugin, player, () -> onAction.accept(qa.id(), values));
                         }, oneShotOptions(opts)))
                         .build());
             }
@@ -316,13 +329,13 @@ public final class PaperDialogBackend implements DialogAdapter {
         buttons.add(ActionButton.builder(submitLabel)
                 .action(DialogAction.customClick((view, audience) -> {
                     Map<String, Object> values = extractFormValues(fields, view);
-                    runOnEntity(plugin, player, () -> onAction.accept("submit", values));
+                    runOnceOnEntity(fired, plugin, player, () -> onAction.accept("submit", values));
                 }, oneShotOptions(opts)))
                 .build());
         int cols = opts.columns() > 0 ? opts.columns() : Math.min(3, Math.max(1, buttons.size()));
         var multi = DialogType.multiAction(buttons)
                 .columns(cols)
-                .exitAction(buildCancelButton(plugin, player, cancelLabel, opts))
+                .exitAction(buildCancelButton(fired, plugin, player, cancelLabel, opts))
                 .build();
         Dialog dialog = Dialog.create(factory -> factory.empty().base(base).type(multi));
         player.showDialog(dialog);
@@ -420,12 +433,18 @@ public final class PaperDialogBackend implements DialogAdapter {
         return values;
     }
 
-    private static ActionButton buildCancelButton(Plugin plugin, Player player, Component label, DialogOptions opts) {
+    private static ActionButton buildCancelButton(AtomicBoolean fired, Plugin plugin, Player player, Component label, DialogOptions opts) {
         ActionButton.Builder builder = ActionButton.builder(label);
         if (opts.onCancel() != null) {
-            builder.action(DialogAction.customClick((view, audience) -> runOnEntity(plugin, player, opts.onCancel()), oneShotOptions(opts)));
+            builder.action(DialogAction.customClick((view, audience) -> runOnceOnEntity(fired, plugin, player, opts.onCancel()), oneShotOptions(opts)));
         }
         return builder.build();
+    }
+
+    private static void runOnceOnEntity(AtomicBoolean fired, Plugin plugin, Player player, Runnable task) {
+        if (fired.compareAndSet(false, true)) {
+            runOnEntity(plugin, player, task);
+        }
     }
 
     private static ClickCallback.Options oneShotOptions(DialogOptions opts) {

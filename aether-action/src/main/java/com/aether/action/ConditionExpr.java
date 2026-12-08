@@ -215,39 +215,126 @@ public interface ConditionExpr {
         };
     }
 
+    private static java.util.function.IntPredicate compileOpPredicate(String op) {
+        return switch (op) {
+            case "==" -> cmp -> cmp == 0;
+            case "!=" -> cmp -> cmp != 0;
+            case ">=" -> cmp -> cmp >= 0;
+            case "<=" -> cmp -> cmp <= 0;
+            case ">" -> cmp -> cmp > 0;
+            case "<" -> cmp -> cmp < 0;
+            default -> _ -> false;
+        };
+    }
+
     private static ConditionExpr compileComparison(String leftRaw, String op, String rightRaw) {
+        var pred = compileOpPredicate(op);
+        var leftD = tryCompileNumericOperand(leftRaw);
+        var rightD = tryCompileNumericOperand(rightRaw);
         var left = compileOperand(leftRaw);
         var right = compileOperand(rightRaw);
-        return ctx -> {
-            String lv = left.apply(ctx);
-            String rv = right.apply(ctx);
-            if (lv == null) lv = "";
-            if (rv == null) rv = "";
-            Double ln = tryParseDouble(lv);
-            Double rn = tryParseDouble(rv);
-            if (ln != null && rn != null) {
-                int cmp = Double.compare(ln, rn);
-                return switch (op) {
-                    case "==" -> cmp == 0;
-                    case "!=" -> cmp != 0;
-                    case ">=" -> cmp >= 0;
-                    case "<=" -> cmp <= 0;
-                    case ">" -> cmp > 0;
-                    case "<" -> cmp < 0;
-                    default -> false;
-                };
-            }
-            int cmp = lv.compareToIgnoreCase(rv);
-            return switch (op) {
-                case "==" -> cmp == 0;
-                case "!=" -> cmp != 0;
-                case ">=" -> cmp >= 0;
-                case "<=" -> cmp <= 0;
-                case ">" -> cmp > 0;
-                case "<" -> cmp < 0;
-                default -> false;
+        if (leftD != null && rightD != null) {
+            return ctx -> {
+                double ln = leftD.applyAsDouble(ctx);
+                double rn = rightD.applyAsDouble(ctx);
+                if (!Double.isNaN(ln) && !Double.isNaN(rn)) {
+                    return pred.test(Double.compare(ln, rn));
+                }
+                String lv = left.apply(ctx);
+                String rv = right.apply(ctx);
+                return pred.test((lv != null ? lv : "").compareToIgnoreCase(rv != null ? rv : ""));
             };
+        }
+        double constRight = parseStaticUnquotedDouble(rightRaw);
+        boolean rightIsConstQuotedNonNumeric = isStaticQuotedNonNumeric(rightRaw);
+        if (rightIsConstQuotedNonNumeric) {
+            String rt = unquoteLiteral(rightRaw.trim());
+            return ctx -> {
+                String lv = left.apply(ctx);
+                return pred.test((lv != null ? lv : "").compareToIgnoreCase(rt));
+            };
+        }
+        if (!Double.isNaN(constRight) && leftD != null) {
+            return ctx -> {
+                double ln = leftD.applyAsDouble(ctx);
+                if (!Double.isNaN(ln)) {
+                    return pred.test(Double.compare(ln, constRight));
+                }
+                String lv = left.apply(ctx);
+                return pred.test((lv != null ? lv : "").compareToIgnoreCase(rightRaw.trim()));
+            };
+        }
+        return ctx -> {
+            double ln = leftD != null ? leftD.applyAsDouble(ctx) : Double.NaN;
+            double rn = rightD != null ? rightD.applyAsDouble(ctx) : constRight;
+            String lv = null;
+            String rv = null;
+            if (Double.isNaN(ln)) {
+                lv = left.apply(ctx);
+                if (lv == null) lv = "";
+                ln = tryParseFiniteDouble(lv);
+            }
+            if (!Double.isNaN(ln)) {
+                if (Double.isNaN(rn)) {
+                    rv = right.apply(ctx);
+                    if (rv == null) rv = "";
+                    rn = tryParseFiniteDouble(rv);
+                }
+                if (!Double.isNaN(rn)) {
+                    return pred.test(Double.compare(ln, rn));
+                }
+            }
+            if (lv == null) {
+                lv = left.apply(ctx);
+                if (lv == null) lv = "";
+            }
+            if (rv == null) {
+                rv = right.apply(ctx);
+                if (rv == null) rv = "";
+            }
+            return pred.test(lv.compareToIgnoreCase(rv));
         };
+    }
+
+    private static boolean isStaticQuotedNonNumeric(String raw) {
+        String t = raw.trim();
+        if (t.length() < 2) return false;
+        char q = t.charAt(0);
+        if ((q != '"' && q != '\'') || t.charAt(t.length() - 1) != q) return false;
+        String inner = t.substring(1, t.length() - 1);
+        return inner.indexOf('{') < 0 && inner.indexOf('%') < 0 && Double.isNaN(tryParseFiniteDouble(inner));
+    }
+
+    private static String unquoteLiteral(String trimmed) {
+        return trimmed.substring(1, trimmed.length() - 1);
+    }
+
+    private static double parseStaticUnquotedDouble(String raw) {
+        String t = raw.trim();
+        if (t.isEmpty() || t.indexOf('{') >= 0 || t.indexOf('%') >= 0) return Double.NaN;
+        char q = t.charAt(0);
+        if ((q == '"' || q == '\'') && t.length() >= 2 && t.charAt(t.length() - 1) == q) {
+            return tryParseFiniteDouble(t.substring(1, t.length() - 1));
+        }
+        return tryParseFiniteDouble(t);
+    }
+
+    private static @Nullable java.util.function.ToDoubleFunction<EvalContext> tryCompileNumericOperand(String raw) {
+        String t = raw.trim();
+        if (t.isEmpty()) return null;
+        if (t.startsWith("\"") || t.startsWith("'")) return null;
+        if (t.indexOf('{') >= 0 || t.indexOf('%') >= 0) return null;
+        double lit = tryParseFiniteDouble(t);
+        if (!Double.isNaN(lit)) {
+            return _ -> lit;
+        }
+        if (isBareIdentifier(t) && !isLiteralKeyword(t)) {
+            return ctx -> {
+                String v = ctx.variable(t);
+                return v != null ? tryParseFiniteDouble(v) : Double.NaN;
+            };
+        }
+        return tryCompileVarArithmeticDouble(t);
     }
 
     private static Function<EvalContext, String> compileOperand(String raw) {
@@ -344,8 +431,8 @@ public interface ConditionExpr {
         if (s.isEmpty()) return 0.0;
         boolean percent = s.endsWith("%");
         if (percent) s = s.substring(0, s.length() - 1).trim();
-        Double n = tryParseDouble(s);
-        if (n == null || !Double.isFinite(n) || n <= 0.0) return 0.0;
+        double n = tryParseFiniteDouble(s);
+        if (!Double.isFinite(n) || n <= 0.0) return 0.0;
         double prob = (percent || n > 1.0) ? (n / 100.0) : n;
         return Math.clamp(prob, 0.0, 1.0);
     }
@@ -359,13 +446,23 @@ public interface ConditionExpr {
     }
 
     private static @Nullable Function<EvalContext, String> tryCompileVarArithmetic(String expr) {
+        var fn = tryCompileVarArithmeticDouble(expr);
+        if (fn == null) return null;
+        return ctx -> {
+            double val = fn.applyAsDouble(ctx);
+            return Double.isFinite(val) ? Double.toString(val) : expr;
+        };
+    }
+
+    private static @Nullable java.util.function.ToDoubleFunction<EvalContext> tryCompileVarArithmeticDouble(String expr) {
         boolean hasOp = false;
+        boolean hasDigit = false;
         List<String> varNames = new ArrayList<>();
         Set<String> seen = new HashSet<>();
         int len = expr.length();
         for (int i = 0; i < len; ) {
             char c = expr.charAt(i);
-            if (c == '+' || c == '-' || c == '*' || c == '/' || c == '^') {
+            if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '^') {
                 hasOp = true;
                 i++;
             } else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
@@ -380,13 +477,25 @@ public interface ConditionExpr {
                 if (!isMathReserved(ident) && seen.add(ident)) {
                     varNames.add(ident);
                 }
-            } else if ((c >= '0' && c <= '9') || c == '.' || c == '(' || c == ')' || c == ',' || Character.isWhitespace(c)) {
+            } else if (c >= '0' && c <= '9') {
+                hasDigit = true;
+                i++;
+            } else if (c == '.' || c == '(' || c == ')' || c == ',' || Character.isWhitespace(c)) {
                 i++;
             } else {
                 return null;
             }
         }
-        if (!hasOp || varNames.isEmpty()) return null;
+        if (!hasOp) return null;
+        if (varNames.isEmpty()) {
+            if (!hasDigit || looksLikeIsoDate(expr)) return null;
+            try {
+                double folded = com.aether.math.MathEngine.compileSafe(expr).evaluate();
+                return Double.isFinite(folded) ? _ -> folded : null;
+            } catch (RuntimeException ex) {
+                return null;
+            }
+        }
         try {
             String[] names = varNames.toArray(String[]::new);
             var compiled = com.aether.math.MathEngine.compileSafe(expr, names);
@@ -394,19 +503,22 @@ public interface ConditionExpr {
                 double[] args = new double[names.length];
                 for (int i = 0; i < names.length; i++) {
                     String raw = ctx.variable(names[i]);
-                    if (raw == null) return expr;
-                    try {
-                        args[i] = Double.parseDouble(raw.trim());
-                    } catch (NumberFormatException ex) {
-                        return expr;
-                    }
+                    if (raw == null) return Double.NaN;
+                    double parsed = tryParseFiniteDouble(raw);
+                    if (Double.isNaN(parsed)) return Double.NaN;
+                    args[i] = parsed;
                 }
                 double val = compiled.evaluate(args);
-                return Double.isFinite(val) ? Double.toString(val) : expr;
+                return Double.isFinite(val) ? val : Double.NaN;
             };
         } catch (RuntimeException ex) {
             return null;
         }
+    }
+
+    private static boolean looksLikeIsoDate(String s) {
+        return s.length() == 10 && s.charAt(4) == '-' && s.charAt(7) == '-'
+                && Character.isDigit(s.charAt(0)) && Character.isDigit(s.charAt(9));
     }
 
     private static boolean isTruthy(@Nullable String val) {
@@ -417,40 +529,53 @@ public interface ConditionExpr {
         return !("false".equals(s) || "0".equals(s) || "no".equals(s) || "off".equals(s) || "null".equals(s));
     }
 
-    private static @Nullable Double tryParseDouble(String s) {
-        if (s.isEmpty()) {
-            return null;
+    /** Zero-exception numeric fast path; returns {@link Double#NaN} for non-numeric or non-finite inputs. */
+    private static double tryParseFiniteDouble(String s) {
+        int end = s.length();
+        int start = 0;
+        while (start < end && s.charAt(start) <= ' ') start++;
+        while (end > start && s.charAt(end - 1) <= ' ') end--;
+        if (start == end) return Double.NaN;
+        int i = start;
+        char c0 = s.charAt(i);
+        if (c0 == '+' || c0 == '-') {
+            if (++i == end) return Double.NaN;
         }
-        String trimmed = s.trim();
-        try {
-            return Double.parseDouble(trimmed);
-        } catch (NumberFormatException ex) {
-            if (looksLikeArithmetic(trimmed)) {
-                try {
-                    double v = com.aether.math.MathEngine.compileSafe(trimmed).evaluate();
-                    return Double.isFinite(v) ? v : null;
-                } catch (RuntimeException ignored) {
-                    return null;
-                }
-            }
-            return null;
-        }
-    }
-
-    private static boolean looksLikeArithmetic(String s) {
-        boolean hasOp = false;
         boolean hasDigit = false;
-        for (int i = 0; i < s.length(); i++) {
+        boolean hasDot = false;
+        while (i < end) {
             char c = s.charAt(i);
             if (c >= '0' && c <= '9') {
                 hasDigit = true;
-            } else if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '^') {
-                hasOp = true;
-            } else if (c != '.' && c != '(' && c != ')' && !Character.isWhitespace(c)) {
-                return false;
+                i++;
+            } else if (c == '.' && !hasDot) {
+                hasDot = true;
+                i++;
+            } else if ((c == 'e' || c == 'E') && hasDigit) {
+                if (++i == end) return Double.NaN;
+                char sign = s.charAt(i);
+                if (sign == '+' || sign == '-') {
+                    if (++i == end) return Double.NaN;
+                }
+                boolean expDigit = false;
+                while (i < end) {
+                    char ec = s.charAt(i);
+                    if (ec >= '0' && ec <= '9') {
+                        expDigit = true;
+                        i++;
+                    } else {
+                        return Double.NaN;
+                    }
+                }
+                if (!expDigit) return Double.NaN;
+                break;
+            } else {
+                return Double.NaN;
             }
         }
-        return hasOp && hasDigit;
+        if (!hasDigit) return Double.NaN;
+        double v = Double.parseDouble(start == 0 && end == s.length() ? s : s.substring(start, end));
+        return Double.isFinite(v) ? v : Double.NaN;
     }
 
     private static String stripQuotes(String s) {

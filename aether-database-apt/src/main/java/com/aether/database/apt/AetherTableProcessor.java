@@ -253,36 +253,45 @@ public final class AetherTableProcessor extends AbstractProcessor {
             }
             return "new " + node.type() + "(" + String.join(", ", args) + ")";
         }
-        // Short-circuit @Nullable @Embedded: probe first leaf before reading remaining columns or allocating object
-        Field probe = node.firstLeaf();
+        // Short-circuit @Nullable @Embedded only when a non-optional primitive leaf guarantees presence;
+        // otherwise read all children and return null only when every child is SQL NULL / empty.
+        Field probe = node.firstRequiredPrimitiveLeaf();
         String varName = "_emb" + (++counter[0]);
-        String probeVar = "_p" + (++counter[0]);
-        boolean primitiveProbe = probe.primitiveInRecord();
-        if (primitiveProbe) {
+        if (probe != null) {
+            String probeVar = "_p" + (++counter[0]);
             emitRawPrimitiveRead(source, indent, probe, probeVar);
             source.append(indent).append(node.type()).append(' ').append(varName).append(";\n")
                     .append(indent).append("if (rows.wasNull()) {\n")
                     .append(indent).append("    ").append(varName).append(" = null;\n")
                     .append(indent).append("} else {\n");
-        } else {
-            emitReadLeafIntoVar(source, indent, probe, probeVar, true);
-            source.append(indent).append(node.type()).append(' ').append(varName).append(";\n")
-                    .append(indent).append("if (").append(probeVar).append(" == null) {\n")
-                    .append(indent).append("    ").append(varName).append(" = null;\n")
-                    .append(indent).append("} else {\n");
+            String innerIndent = indent + "    ";
+            List<String> args = new ArrayList<>(node.children().size());
+            for (Node child : node.children()) {
+                if (child.field() == probe) {
+                    args.add(probe.optionalWrapped() ? "java.util.Optional.of(" + probeVar + ")" : probeVar);
+                } else {
+                    args.add(emitReadNodeWithKnownProbe(source, child, innerIndent, counter, probe, probeVar));
+                }
+            }
+            source.append(innerIndent).append(varName).append(" = new ").append(node.type())
+                    .append('(').append(String.join(", ", args)).append(");\n")
+                    .append(indent).append("}\n");
+            return varName;
         }
-        String innerIndent = indent + "    ";
         List<String> args = new ArrayList<>(node.children().size());
+        List<String> nullChecks = new ArrayList<>(node.children().size());
         for (Node child : node.children()) {
-            if (child.field() == probe) {
-                args.add(probe.optionalWrapped() ? "java.util.Optional.of(" + probeVar + ")" : probeVar);
+            String childExpr = emitReadNode(source, child, indent, counter);
+            args.add(childExpr);
+            if (child.field() != null && child.field().optionalWrapped()) {
+                nullChecks.add(childExpr + ".isEmpty()");
             } else {
-                args.add(emitReadNodeWithKnownProbe(source, child, innerIndent, counter, probe, probeVar));
+                nullChecks.add(childExpr + " == null");
             }
         }
-        source.append(innerIndent).append(varName).append(" = new ").append(node.type())
-                .append('(').append(String.join(", ", args)).append(");\n")
-                .append(indent).append("}\n");
+        source.append(indent).append(node.type()).append(' ').append(varName).append(" = (")
+                .append(String.join(" && ", nullChecks)).append(") ? null : new ")
+                .append(node.type()).append('(').append(String.join(", ", args)).append(");\n");
         return varName;
     }
 
@@ -901,6 +910,16 @@ public final class AetherTableProcessor extends AbstractProcessor {
         Field firstLeaf() {
             if (field != null) return field;
             return children.getFirst().firstLeaf();
+        }
+
+        @org.jetbrains.annotations.Nullable Field firstRequiredPrimitiveLeaf() {
+            if (field != null) return field.primitiveInRecord() ? field : null;
+            for (Node c : children) {
+                if (c.optional()) continue;
+                Field found = c.firstRequiredPrimitiveLeaf();
+                if (found != null) return found;
+            }
+            return null;
         }
 
         boolean containsField(Field target) {

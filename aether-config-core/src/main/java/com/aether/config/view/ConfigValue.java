@@ -101,16 +101,14 @@ public final class ConfigValue {
     }
 
     public @Nullable String asString(@Nullable String defaultValue) {
-        Object raw = raw();
-        if (raw == null) {
-            return defaultValue;
+        if (node == null || node instanceof ConfigNode.NullNode) return defaultValue;
+        if (node instanceof ConfigNode.ScalarNode scalar) {
+            Object raw = scalar.value();
+            return raw == null ? defaultValue : String.valueOf(raw);
         }
-        if (node instanceof ConfigNode.MapNode || node instanceof ConfigNode.ListNode) {
-            diagnostics.warn(DiagnosticCategory.TYPE, span(), path,
-                    "Expected scalar string, got " + nodeKindName() + "; using default.");
-            return defaultValue;
-        }
-        return String.valueOf(raw);
+        diagnostics.warn(DiagnosticCategory.TYPE, span(), path,
+                "Expected scalar string, got " + nodeKindName() + "; using default.");
+        return defaultValue;
     }
 
     public @Nullable String asNonBlankString() {
@@ -134,7 +132,10 @@ public final class ConfigValue {
     }
 
     public boolean requireBoolean() {
-        Object raw = raw();
+        if (!(node instanceof ConfigNode.ScalarNode scalar)) {
+            throw new ConfigDecodeException("invalid boolean '" + nodeKindName() + "'");
+        }
+        Object raw = scalar.value();
         if (raw instanceof Boolean b) {
             return b;
         }
@@ -172,11 +173,11 @@ public final class ConfigValue {
     }
 
     public int requireInt() {
-        try {
-            return requireIntegral().intValueExact();
-        } catch (ArithmeticException ex) {
-            throw new ConfigDecodeException("integer out of 32-bit range '" + raw() + "'", ex);
+        long v = requireLong();
+        if (v < Integer.MIN_VALUE || v > Integer.MAX_VALUE) {
+            throw new ConfigDecodeException("integer out of 32-bit range '" + v + "'");
         }
+        return (int) v;
     }
 
     public long asLong(long defaultValue) {
@@ -201,10 +202,27 @@ public final class ConfigValue {
     }
 
     public long requireLong() {
+        if (!(node instanceof ConfigNode.ScalarNode scalar) || scalar.value() == null) {
+            throw new ConfigDecodeException("expected integer, got " + nodeKindName());
+        }
+        Object value = scalar.value();
+        if (value instanceof Integer i) return i;
+        if (value instanceof Long l) return l;
+        if (value instanceof Short s) return s;
+        if (value instanceof Byte b) return b;
+        if (value instanceof String str) {
+            String t = str.trim();
+            if (!t.isEmpty() && t.indexOf('.') < 0 && t.indexOf('e') < 0 && t.indexOf('E') < 0) {
+                try {
+                    return Long.parseLong(t);
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
         try {
             return requireIntegral().longValueExact();
         } catch (ArithmeticException ex) {
-            throw new ConfigDecodeException("integer out of 64-bit range '" + raw() + "'", ex);
+            throw new ConfigDecodeException("integer out of 64-bit range '" + value + "'", ex);
         }
     }
 
@@ -230,18 +248,19 @@ public final class ConfigValue {
     }
 
     public double requireDouble() {
-        Object raw = raw();
+        if (!(node instanceof ConfigNode.ScalarNode scalar) || scalar.value() == null) {
+            throw new ConfigDecodeException("expected number, got " + nodeKindName());
+        }
+        Object raw = scalar.value();
         double parsed;
         if (raw instanceof Number n) {
             parsed = n.doubleValue();
-        } else if (raw != null && !(node instanceof ConfigNode.MapNode || node instanceof ConfigNode.ListNode)) {
+        } else {
             try {
                 parsed = Double.parseDouble(String.valueOf(raw).trim());
             } catch (NumberFormatException ex) {
                 throw new ConfigDecodeException("invalid number '" + raw + "'", ex);
             }
-        } else {
-            throw new ConfigDecodeException("expected number, got " + nodeKindName());
         }
         if (Double.isNaN(parsed) || Double.isInfinite(parsed)) {
             throw new ConfigDecodeException("non-finite number '" + raw + "'");
@@ -250,10 +269,10 @@ public final class ConfigValue {
     }
 
     public BigInteger requireIntegral() {
-        Object value = raw();
-        if (value == null || node instanceof ConfigNode.MapNode || node instanceof ConfigNode.ListNode) {
+        if (!(node instanceof ConfigNode.ScalarNode scalar) || scalar.value() == null) {
             throw new ConfigDecodeException("expected integer, got " + nodeKindName());
         }
+        Object value = scalar.value();
         try {
             if (value instanceof BigInteger bi) {
                 return bi;

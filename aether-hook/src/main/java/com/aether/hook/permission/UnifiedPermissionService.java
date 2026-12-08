@@ -1,8 +1,5 @@
 package com.aether.hook.permission;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.Expiry;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -35,16 +32,18 @@ import java.util.function.Consumer;
  */
 public final class UnifiedPermissionService implements Listener, AutoCloseable {
 
-    private static final int MAX_BOOL_CACHE_ENTRIES = 32_768;
+    private static final int MAX_PLAYERS_CACHED = 4_096;
+    private static final int MAX_PERMS_PER_PLAYER = 512;
 
-    private record BoolKey(UUID playerId, String permission) {
+    private record TimedBool(boolean value, long expiresAtNanos) {
     }
 
     private final Plugin plugin;
     private final long fallbackTtlMs;
+    private final long fallbackTtlNanos;
     private final boolean syncCommandsOnChange;
     private final PermissionLimitResolver limits;
-    private final Cache<BoolKey, Boolean> playerBoolCache;
+    private final ConcurrentHashMap<UUID, ConcurrentHashMap<String, TimedBool>> playerBoolCache = new ConcurrentHashMap<>();
     private final CopyOnWriteArrayList<Consumer<UUID>> recalculateListeners = new CopyOnWriteArrayList<>();
 
     private volatile boolean luckPermsHooked;
@@ -57,14 +56,9 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
     public UnifiedPermissionService(Plugin plugin, long fallbackTtlMs, boolean syncCommandsOnChange) {
         this.plugin = Objects.requireNonNull(plugin, "plugin");
         this.fallbackTtlMs = Math.max(250L, fallbackTtlMs);
+        this.fallbackTtlNanos = this.fallbackTtlMs * 1_000_000L;
         this.syncCommandsOnChange = syncCommandsOnChange;
         this.limits = new PermissionLimitResolver(this.fallbackTtlMs);
-        this.playerBoolCache = Caffeine.newBuilder()
-                .maximumSize(MAX_BOOL_CACHE_ENTRIES)
-                .expireAfter(Expiry.<BoolKey, Boolean>writing((_, _) -> luckPermsHooked
-                        ? java.time.Duration.ofNanos(Long.MAX_VALUE)
-                        : java.time.Duration.ofMillis(this.fallbackTtlMs)))
-                .build();
         if (Bukkit.getServer() != null) {
             Bukkit.getPluginManager().registerEvents(this, plugin);
             tryHookLuckPerms();
@@ -89,13 +83,29 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
         if (!(sender instanceof Player player)) {
             return sender.hasPermission(permission);
         }
-        BoolKey key = new BoolKey(player.getUniqueId(), permission);
-        Boolean cached = playerBoolCache.getIfPresent(key);
-        if (cached != null) {
-            return cached;
+        UUID uuid = player.getUniqueId();
+        if (uuid == null) {
+            return player.hasPermission(permission);
+        }
+        boolean eventDriven = luckPermsHooked;
+        long now = eventDriven ? 0L : System.nanoTime();
+        ConcurrentHashMap<String, TimedBool> perPlayer = playerBoolCache.get(uuid);
+        if (perPlayer != null) {
+            TimedBool cached = perPlayer.get(permission);
+            if (cached != null && (eventDriven || cached.expiresAtNanos == Long.MAX_VALUE || now - cached.expiresAtNanos < 0L)) {
+                return cached.value;
+            }
         }
         boolean allowed = player.hasPermission(permission);
-        playerBoolCache.put(key, allowed);
+        if (perPlayer == null) {
+            if (playerBoolCache.size() >= MAX_PLAYERS_CACHED) {
+                playerBoolCache.clear();
+            }
+            perPlayer = playerBoolCache.computeIfAbsent(uuid, _ -> new ConcurrentHashMap<>(16));
+        }
+        if (perPlayer.size() < MAX_PERMS_PER_PLAYER) {
+            perPlayer.put(permission, new TimedBool(allowed, eventDriven ? Long.MAX_VALUE : now + fallbackTtlNanos));
+        }
         return allowed;
     }
 
@@ -131,12 +141,12 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
         if (playerId == null) {
             return;
         }
-        playerBoolCache.asMap().keySet().removeIf(k -> k.playerId().equals(playerId));
+        playerBoolCache.remove(playerId);
         limits.invalidatePlayer(playerId);
     }
 
     public void invalidateAll() {
-        playerBoolCache.invalidateAll();
+        playerBoolCache.clear();
         limits.invalidateAll();
     }
 

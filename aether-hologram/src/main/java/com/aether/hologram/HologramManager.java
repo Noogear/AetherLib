@@ -18,6 +18,7 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class HologramManager {
     private final EntityIdAllocator entityIdAllocator;
     private final PacketDispatcher dispatcher;
+    private volatile @Nullable Plugin ownerPlugin;
     private final ConcurrentHashMap<String, AetherHologram> byId = new ConcurrentHashMap<>();
     private final ChunkSpatialVisibilityIndex<String, AetherHologram> index = new ChunkSpatialVisibilityIndex<>(
             new ChunkSpatialVisibilityIndex.Adapter<>() {
@@ -36,7 +37,7 @@ public final class HologramManager {
                     return node.canView(id);
                 }
                 @Override public void onEnterPrimary(AetherHologram node, UUID id, @Nullable User user) {
-                    if (user != null) node.spawnFor(id, user, dispatcher);
+                    if (user != null) node.spawnFor(id, user, dispatcher, ownerPlugin);
                 }
                 @Override public void onLeavePrimary(AetherHologram node, UUID id, @Nullable User user) {
                     node.despawnFor(id, dispatcher);
@@ -53,6 +54,7 @@ public final class HologramManager {
     }
 
     public PaperChunkVisibilityBridge.Handle attach(Plugin owner, PaperChunkVisibilityBridge bridge) {
+        this.ownerPlugin = owner;
         PacketDispatcher.eventLoops(owner, 0);
         return index.attach(owner, bridge, true);
     }

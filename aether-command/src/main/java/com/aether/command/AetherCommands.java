@@ -390,15 +390,32 @@ public final class AetherCommands {
                 permissions,
                 this::resolveProperty
         );
-        List<RegistrationHandle> handles = new ArrayList<>(specs.size());
-        try {
-            for (CommandSpec spec : specs) {
-                handles.add(attachSpec(slotFilter, spec));
+        synchronized (this) {
+            List<SlotAttachment> added = new ArrayList<>(specs.size());
+            boolean[] swappedFlag = new boolean[1];
+            boolean anySwapped = false;
+            try {
+                for (CommandSpec spec : specs) {
+                    swappedFlag[0] = false;
+                    SlotAttachment att = attachSpecLocked(slotFilter, spec, false, swappedFlag);
+                    added.add(att);
+                    if (swappedFlag[0]) anySwapped = true;
+                }
+                if (!added.isEmpty()) {
+                    helpCache = new ConcurrentHashMap<>();
+                    if (anySwapped) {
+                        refreshOnlinePlayers();
+                    }
+                }
+            } catch (RuntimeException ex) {
+                detachAttachmentsLocked(added);
+                throw ex;
             }
-            return RegistrationHandle.composite(handles);
-        } catch (RuntimeException ex) {
-            RegistrationHandle.composite(handles).close();
-            throw ex;
+            return () -> {
+                synchronized (this) {
+                    detachAttachmentsLocked(added);
+                }
+            };
         }
     }
 
@@ -503,6 +520,20 @@ public final class AetherCommands {
     }
 
     public synchronized RegistrationHandle attachSpec(Predicate<String> slotFilter, CommandSpec spec) {
+        SlotAttachment att = attachSpecLocked(slotFilter, spec, true, null);
+        return () -> {
+            synchronized (this) {
+                detachAttachmentsLocked(List.of(att));
+            }
+        };
+    }
+
+    private SlotAttachment attachSpecLocked(
+            Predicate<String> slotFilter,
+            CommandSpec spec,
+            boolean refreshNow,
+            boolean @Nullable [] swappedOut
+    ) {
         Objects.requireNonNull(slotFilter, "slotFilter");
         Objects.requireNonNull(spec, "spec");
         SlotAttachment att = new SlotAttachment(slotFilter, spec, spec.ownerId());
@@ -522,21 +553,36 @@ public final class AetherCommands {
             }
         }
         attachments.add(att);
-        helpCache = new ConcurrentHashMap<>();
         swaps.forEach(DynamicBranchProxy::swap);
-        if (!swaps.isEmpty()) {
-            refreshOnlinePlayers();
+        boolean swapped = !swaps.isEmpty();
+        if (swappedOut != null) {
+            swappedOut[0] = swapped;
         }
-        return () -> {
-            synchronized (this) {
-                if (attachments.removeIf(candidate -> candidate == att)) {
-                    helpCache = new ConcurrentHashMap<>();
-                    refreshBranches(attachment -> attachment == att);
-                    confirms.clearOwner(spec.ownerId());
-                    refreshOnlinePlayers();
-                }
+        if (refreshNow) {
+            helpCache = new ConcurrentHashMap<>();
+            if (swapped) {
+                refreshOnlinePlayers();
             }
-        };
+        }
+        return att;
+    }
+
+    private void detachAttachmentsLocked(List<SlotAttachment> batch) {
+        if (batch.isEmpty()) return;
+        java.util.Set<SlotAttachment> targetSet = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>(batch.size()));
+        targetSet.addAll(batch);
+        if (!attachments.removeIf(targetSet::contains)) {
+            return;
+        }
+        helpCache = new ConcurrentHashMap<>();
+        refreshBranches(targetSet::contains);
+        java.util.Set<String> clearedOwners = new java.util.HashSet<>();
+        for (SlotAttachment att : batch) {
+            if (clearedOwners.add(att.ownerId())) {
+                confirms.clearOwner(att.ownerId());
+            }
+        }
+        refreshOnlinePlayers();
     }
 
     /**

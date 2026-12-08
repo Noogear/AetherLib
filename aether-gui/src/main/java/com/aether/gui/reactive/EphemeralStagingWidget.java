@@ -7,6 +7,8 @@ import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
+import org.bukkit.event.inventory.ClickType;
+import org.bukkit.event.inventory.InventoryAction;
 import org.bukkit.event.inventory.InventoryClickEvent;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryDragEvent;
@@ -128,13 +130,35 @@ public final class EphemeralStagingWidget implements Listener, AutoCloseable {
             holder.callbacks.onControlClick(player, holder.inventory, raw, snapshotStaged(holder));
             return;
         }
+        if (event.getAction() == InventoryAction.COLLECT_TO_CURSOR) {
+            ItemStack cursor = event.getCursor();
+            if (raw >= 0 && raw < topSize || (cursor != null && !cursor.getType().isAir() && !holder.acceptFilter.test(cursor))) {
+                event.setCancelled(true);
+                return;
+            }
+        }
         if (raw >= 0 && raw < holder.stagingSlots) {
+            ClickType clickType = event.getClick();
+            if (clickType == ClickType.NUMBER_KEY) {
+                int hotbar = event.getHotbarButton();
+                ItemStack hotbarItem = hotbar >= 0 ? player.getInventory().getItem(hotbar) : null;
+                if (hotbarItem != null && !hotbarItem.getType().isAir() && !holder.acceptFilter.test(hotbarItem)) {
+                    event.setCancelled(true);
+                    return;
+                }
+            } else if (clickType == ClickType.SWAP_OFFHAND) {
+                ItemStack offhand = player.getInventory().getItemInOffHand();
+                if (!offhand.getType().isAir() && !holder.acceptFilter.test(offhand)) {
+                    event.setCancelled(true);
+                    return;
+                }
+            }
             ItemStack cursor = event.getCursor();
             if (cursor != null && !cursor.getType().isAir() && !holder.acceptFilter.test(cursor)) {
                 event.setCancelled(true);
                 return;
             }
-        } else if (raw >= topSize && event.isShiftClick()) {
+        } else if (raw >= topSize && (event.isShiftClick() || event.getAction() == InventoryAction.MOVE_TO_OTHER_INVENTORY)) {
             ItemStack clicked = event.getCurrentItem();
             if (clicked != null && !clicked.getType().isAir() && !holder.acceptFilter.test(clicked)) {
                 event.setCancelled(true);
@@ -232,7 +256,13 @@ public final class EphemeralStagingWidget implements Listener, AutoCloseable {
             BasketHolder holder = entry.getValue();
             if (!holder.settled) {
                 Player online = Bukkit.getServer() != null ? Bukkit.getPlayer(entry.getKey()) : null;
-                returnAll(online, holder);
+                if (online != null && online.isOnline() && plugin.isEnabled() && !Bukkit.isOwnedByCurrentRegion(online)) {
+                    online.getScheduler().run(plugin,
+                            _ -> { if (!holder.settled) returnAll(online, holder); },
+                            () -> { if (!holder.settled) returnAll(null, holder); });
+                } else {
+                    returnAll(online, holder);
+                }
             }
         }
         active.clear();

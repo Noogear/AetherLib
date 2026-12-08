@@ -59,9 +59,6 @@ class AetherHologramTest {
         assertEquals(1, h1.chunkKey().chunkX());
         assertEquals(2, h1.chunkKey().chunkZ());
 
-        CompositeHologram composite = new CompositeHologram(List.of(h1, h2));
-        assertEquals(2, composite.parts().size());
-
         h1.addExplicitViewer(UUID.randomUUID());
         h1.renderMode(RenderMode.VIEWER_LIST);
         assertEquals(RenderMode.VIEWER_LIST, h1.renderMode());
@@ -73,37 +70,5 @@ class AetherHologramTest {
         manager.clear();
         assertEquals(0, manager.size());
         assertTrue(h2.isDestroyed());
-    }
-
-    public record HoloHolder(HologramDisplayOptions style) {
-    }
-
-    @Test
-    void hologramCodecsDecodeRotationAndNonUniformScale(@org.junit.jupiter.api.io.TempDir java.nio.file.Path tempDir) throws Exception {
-        java.nio.file.Path file = tempDir.resolve("holo.yml");
-        java.nio.file.Files.writeString(file, """
-                style:
-                  billboard: FIXED
-                  scale-x: 1.5
-                  scale-y: 0.8
-                  scale-z: 1.5
-                  yaw: 90.0
-                  pitch: -15.0
-                  brightness: auto
-                """);
-        var cm = com.aether.config.core.ConfigManager.builder()
-                .format(com.aether.config.yaml.YamlFormat.create())
-                .codecs(r -> {
-                    com.aether.config.paper.PaperCodecs.registerDefaults(r);
-                    HologramCodecs.registerDefaults(r);
-                })
-                .build();
-        HologramDisplayOptions opts = cm.load(HoloHolder.class, file).get().style();
-        assertEquals((byte) 0, opts.billboard());
-        assertEquals(1.5f, opts.scaleX(), 0.001f);
-        assertEquals(0.8f, opts.scaleY(), 0.001f);
-        assertEquals(90.0f, opts.yaw(), 0.001f);
-        assertEquals(-15.0f, opts.pitch(), 0.001f);
-        assertEquals(-1, opts.brightness());
     }
 }

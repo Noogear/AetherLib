@@ -802,7 +802,17 @@ public interface MenuAction {
                     if (hasBrace) {
                         cmd = expandCommandTokens(cmd, player, session);
                     }
-                    Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
+                    String finalCmd = cmd;
+                    org.bukkit.plugin.Plugin owner = registry != null ? registry.plugin() : null;
+                    if (owner == null || !owner.isEnabled()) {
+                        owner = Bukkit.getPluginManager().getPlugin("AetherLib");
+                    }
+                    if (owner != null && owner.isEnabled()) {
+                        Bukkit.getGlobalRegionScheduler().execute(owner, () ->
+                                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), finalCmd));
+                    } else if (Bukkit.isGlobalTickThread()) {
+                        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), finalCmd);
+                    }
                 }
             }
         };

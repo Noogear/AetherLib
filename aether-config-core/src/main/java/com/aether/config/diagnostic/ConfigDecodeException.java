@@ -12,4 +12,9 @@ public final class ConfigDecodeException extends RuntimeException {
     public ConfigDecodeException(String message, Throwable cause) {
         super(message, cause);
     }
+
+    @Override
+    public Throwable fillInStackTrace() {
+        return this;
+    }
 }

@@ -1,5 +1,8 @@
 package com.aether.database;
 
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
+
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -7,10 +10,9 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 abstract class NamedSql<Q extends NamedSql<Q>> {
-    private static final Map<String, List<Token>> TEMPLATES = new ConcurrentHashMap<>();
+    private static final Cache<String, List<Token>> TEMPLATES = Caffeine.newBuilder().maximumSize(512).build();
 
     final SqlSession session;
     private final List<Token> template;
@@ -20,7 +22,7 @@ abstract class NamedSql<Q extends NamedSql<Q>> {
 
     NamedSql(SqlSession session, String template) {
         this.session = session;
-        this.template = TEMPLATES.computeIfAbsent(template, NamedSql::parse);
+        this.template = TEMPLATES.get(template, NamedSql::parse);
     }
 
     abstract Q self();

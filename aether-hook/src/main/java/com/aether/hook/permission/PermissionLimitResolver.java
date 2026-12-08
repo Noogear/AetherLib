@@ -1,15 +1,13 @@
 package com.aether.hook.permission;
 
-import com.github.benmanes.caffeine.cache.Cache;
-import com.github.benmanes.caffeine.cache.Caffeine;
 import org.bukkit.entity.Player;
 import org.bukkit.permissions.PermissionAttachmentInfo;
 import org.jetbrains.annotations.Nullable;
 
-import java.time.Duration;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Pure Bukkit cached permission and numeric limit resolver supporting both prefix nodes
@@ -18,11 +16,11 @@ import java.util.UUID;
 public final class PermissionLimitResolver {
 
     public static final long DEFAULT_TTL_MS = 3_000L;
-    private static final int MAX_ENTRIES = 16_384;
+    private static final int MAX_PLAYERS = 4_096;
 
     private final long cacheTtlMs;
-    private final Cache<CacheKey, Integer> cache;
-    private final Cache<CacheKey, Double> doubleCache;
+    private final long cacheTtlNanos;
+    private final ConcurrentHashMap<UUID, PlayerLimits> players = new ConcurrentHashMap<>();
 
     public PermissionLimitResolver() {
         this(DEFAULT_TTL_MS);
@@ -30,9 +28,7 @@ public final class PermissionLimitResolver {
 
     public PermissionLimitResolver(long cacheTtlMs) {
         this.cacheTtlMs = Math.max(250L, cacheTtlMs);
-        Duration ttl = Duration.ofMillis(this.cacheTtlMs);
-        this.cache = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterWrite(ttl).build();
-        this.doubleCache = Caffeine.newBuilder().maximumSize(MAX_ENTRIES).expireAfterWrite(ttl).build();
+        this.cacheTtlNanos = this.cacheTtlMs * 1_000_000L;
     }
 
     public long cacheTtlMs() {
@@ -69,17 +65,21 @@ public final class PermissionLimitResolver {
             return Integer.MAX_VALUE;
         }
 
-        CacheKey key = new CacheKey(player.getUniqueId(), cacheNamespace);
-        Integer cached = cache.getIfPresent(key);
-        if (cached != null) {
-            return cached;
+        UUID uuid = player.getUniqueId();
+        long now = uuid != null ? System.nanoTime() : 0L;
+        PlayerLimits entry = uuid != null ? players.get(uuid) : null;
+        if (entry != null) {
+            TimedInt cached = entry.ints.get(cacheNamespace);
+            if (cached != null && now - cached.expiresAtNanos < 0L) {
+                return cached.value;
+            }
         }
 
         int best = defaultLimit;
         if (groupLimits != null) {
-            for (Map.Entry<String, Integer> entry : groupLimits.entrySet()) {
-                if (entry.getValue() != null && entry.getValue() > best && hasPermission(player, entry.getKey())) {
-                    best = entry.getValue();
+            for (Map.Entry<String, Integer> e : groupLimits.entrySet()) {
+                if (e.getValue() != null && e.getValue() > best && hasPermission(player, e.getKey())) {
+                    best = e.getValue();
                 }
             }
         }
@@ -87,7 +87,9 @@ public final class PermissionLimitResolver {
             best = Math.max(best, parseHighestPrefixLimit(player, numericPrefix, best));
         }
 
-        cache.put(key, best);
+        if (uuid != null) {
+            entry(uuid).ints.put(cacheNamespace, new TimedInt(best, now + cacheTtlNanos));
+        }
         return best;
     }
 
@@ -141,16 +143,20 @@ public final class PermissionLimitResolver {
         if (allowUnlimited && bypassPermission != null && !bypassPermission.isBlank() && hasPermission(player, bypassPermission)) {
             return Double.POSITIVE_INFINITY;
         }
-        CacheKey key = new CacheKey(player.getUniqueId(), cacheNamespace);
-        Double cached = doubleCache.getIfPresent(key);
-        if (cached != null) {
-            return cached;
+        UUID uuid = player.getUniqueId();
+        long now = uuid != null ? System.nanoTime() : 0L;
+        PlayerLimits entry = uuid != null ? players.get(uuid) : null;
+        if (entry != null) {
+            TimedDouble cached = entry.doubles.get(cacheNamespace);
+            if (cached != null && now - cached.expiresAtNanos < 0L) {
+                return cached.value;
+            }
         }
         double best = defaultLimit;
         if (groupLimits != null) {
-            for (Map.Entry<String, Double> entry : groupLimits.entrySet()) {
-                Double val = entry.getValue();
-                if (val != null && Double.isFinite(val) && val > best && hasPermission(player, entry.getKey())) {
+            for (Map.Entry<String, Double> e : groupLimits.entrySet()) {
+                Double val = e.getValue();
+                if (val != null && Double.isFinite(val) && val > best && hasPermission(player, e.getKey())) {
                     best = val;
                 }
             }
@@ -158,7 +164,9 @@ public final class PermissionLimitResolver {
         if (numericPrefix != null && !numericPrefix.isBlank()) {
             best = Math.max(best, parseHighestDoublePrefixLimit(player, numericPrefix, best, allowUnlimited));
         }
-        doubleCache.put(key, best);
+        if (uuid != null) {
+            entry(uuid).doubles.put(cacheNamespace, new TimedDouble(best, now + cacheTtlNanos));
+        }
         return best;
     }
 
@@ -199,16 +207,26 @@ public final class PermissionLimitResolver {
 
     public void invalidatePlayer(@Nullable UUID playerId) {
         if (playerId != null) {
-            cache.asMap().keySet().removeIf(k -> k.playerId.equals(playerId));
-            doubleCache.asMap().keySet().removeIf(k -> k.playerId.equals(playerId));
+            players.remove(playerId);
         }
     }
 
     public void invalidateAll() {
-        cache.invalidateAll();
-        doubleCache.invalidateAll();
+        players.clear();
     }
 
-    private record CacheKey(UUID playerId, String namespace) {
+    private PlayerLimits entry(UUID playerId) {
+        PlayerLimits existing = players.get(playerId);
+        if (existing != null) return existing;
+        if (players.size() >= MAX_PLAYERS) players.clear();
+        return players.computeIfAbsent(playerId, _ -> new PlayerLimits());
+    }
+
+    private record TimedInt(int value, long expiresAtNanos) {}
+    private record TimedDouble(double value, long expiresAtNanos) {}
+
+    private static final class PlayerLimits {
+        final ConcurrentHashMap<String, TimedInt> ints = new ConcurrentHashMap<>(4);
+        final ConcurrentHashMap<String, TimedDouble> doubles = new ConcurrentHashMap<>(4);
     }
 }

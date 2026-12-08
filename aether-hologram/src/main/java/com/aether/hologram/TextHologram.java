@@ -39,6 +39,7 @@ public final class TextHologram extends AetherHologram {
 
     private volatile Component staticText = Component.empty();
     private volatile @Nullable Function<Player, Component> textProvider;
+    private volatile boolean asyncSafeProvider;
     private final ConcurrentHashMap<UUID, Component> lastSentPerViewer = new ConcurrentHashMap<>();
 
     public TextHologram(
@@ -64,9 +65,24 @@ public final class TextHologram extends AetherHologram {
     }
 
     public TextHologram setTextProvider(@Nullable Function<Player, Component> provider) {
+        return setTextProvider(provider, false);
+    }
+
+    public TextHologram setTextProvider(@Nullable Function<Player, Component> provider, boolean asyncSafe) {
         this.textProvider = provider;
+        this.asyncSafeProvider = asyncSafe;
         this.lastSentPerViewer.clear();
         return this;
+    }
+
+    @Override
+    protected boolean requiresEntityThreadForDynamicText() {
+        return textProvider != null && !asyncSafeProvider;
+    }
+
+    @Override
+    protected void onEntityThreadSpawnRefresh(Player viewer, PacketDispatcher dispatcher) {
+        refreshDynamicForViewer(viewer, dispatcher);
     }
 
     public void invalidateViewerCache() {
@@ -111,10 +127,18 @@ public final class TextHologram extends AetherHologram {
             return 0;
         }
         int updated = 0;
+        org.bukkit.plugin.Plugin fallbackPlugin = null;
         for (UUID uuid : viewers()) {
             Player viewer = Bukkit.getPlayer(uuid);
-            if (viewer != null && viewer.isOnline() && refreshDynamicForViewer(viewer, dispatcher)) {
-                updated++;
+            if (viewer == null || !viewer.isOnline()) continue;
+            if (asyncSafeProvider || Bukkit.isOwnedByCurrentRegion(viewer)) {
+                if (refreshDynamicForViewer(viewer, dispatcher)) updated++;
+            } else {
+                if (fallbackPlugin == null) fallbackPlugin = Bukkit.getPluginManager().getPlugin("AetherLib");
+                if (fallbackPlugin != null && fallbackPlugin.isEnabled()) {
+                    viewer.getScheduler().run(fallbackPlugin, _ -> refreshDynamicForViewer(viewer, dispatcher), null);
+                    updated++;
+                }
             }
         }
         return updated;
