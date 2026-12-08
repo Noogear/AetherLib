@@ -617,4 +617,104 @@ class AetherDatabaseTest {
         assertEquals(200, seen.size());
         assertTrue(seen.values().stream().allMatch(mask -> mask == 3));
     }
+
+    @Test
+    void paginatedSelectAndProjectionShareCachedPreparedStatement(@TempDir Path tempDir) throws Exception {
+        DatabaseConfig cfg = DatabaseConfig.sqlite("paging.db", "p_")
+                .withSqliteForeignKeys(false)
+                .withSqliteWalAutocheckpoint(4000);
+        try (AetherDatabase db = new AetherDatabase(tempDir, cfg, "Paging")) {
+            db.initialize();
+            int fk = db.read(s -> s.sql("PRAGMA foreign_keys").scalarInt(-1));
+            int checkpoint = db.write(s -> s.sql("PRAGMA wal_autocheckpoint").scalarInt(-1));
+            assertEquals(0, fk);
+            assertEquals(4000, checkpoint);
+            SchemaMigrator.migrate(db, List.of(SchemaMigration.of(1, tx -> tx.ensureTables(SampleLogRowTable.INSTANCE))));
+            var repo = db.repo(SampleLogRowTable.INSTANCE);
+            UUID owner = UUID.randomUUID();
+            List<TestEntities.SampleLogRow> batch = new ArrayList<>(50);
+            for (int i = 0; i < 50; i++) {
+                batch.add(new TestEntities.SampleLogRow(0, owner, "ACT_" + i, "d", i));
+            }
+            repo.insertBatchAsyncOwned(batch).join();
+
+            // Paginate across 10 different OFFSET/LIMIT pairs on a single reader slot; SQL template stays constant!
+            db.read(s -> {
+                long missesBefore = db.statementCacheMisses();
+                for (int page = 1; page <= 10; page++) {
+                    var rows = s.select(SampleLogRowTable.INSTANCE)
+                            .orderBy(SampleLogRowTable.SEQ_ID, false)
+                            .limit(5)
+                            .offset(page * 3)
+                            .list();
+                    assertFalse(rows.isEmpty());
+                }
+                assertEquals(missesBefore + 1, db.statementCacheMisses(),
+                        "LIMIT ? OFFSET ? must compile once regardless of offset value");
+
+                long projMisses = db.statementCacheMisses();
+                for (int lim = 1; lim <= 8; lim++) {
+                    var ids = s.select(SampleLogRowTable.SEQ_ID)
+                            .from(SampleLogRowTable.INSTANCE)
+                            .orderBy(SampleLogRowTable.SEQ_ID, false)
+                            .limit(lim)
+                            .list();
+                    assertEquals(lim, ids.size());
+                }
+                assertEquals(projMisses + 1, db.statementCacheMisses(),
+                        "Projection LIMIT ? must compile once regardless of limit value");
+                return null;
+            });
+        }
+    }
+
+    @Test
+    void sqliteGroupCommitCoalescesIsolatesFailuresAndDrainsOnClose(@TempDir Path tempDir) throws Exception {
+        DatabaseConfig cfg = DatabaseConfig.sqlite("grouped.db", "g_")
+                .withSqliteGroupCommit(15L, 256);
+        UUID owner = UUID.randomUUID();
+        List<UUID> goodIds = new ArrayList<>();
+        try (AetherDatabase db = new AetherDatabase(tempDir, cfg, "Grouped")) {
+            db.initialize();
+            SchemaMigrator.migrate(db, List.of(SchemaMigration.of(1, tx -> tx.ensureTables(SampleWarpRowTable.INSTANCE))));
+            var repo = db.repo(SampleWarpRowTable.INSTANCE);
+            Instant now = Instant.now();
+
+            UUID dupId = UUID.randomUUID();
+            var dupRow = new TestEntities.SampleWarpRow(
+                    dupId, owner, "Dup", "dup", "general", "d",
+                    new TestEntities.Point("sky", 0, 64, 0, 0, 0), true, 0, null, now, now);
+            repo.insert(dupRow);
+
+            List<java.util.concurrent.CompletableFuture<Integer>> okFutures = new ArrayList<>();
+            for (int i = 0; i < 40; i++) {
+                UUID id = UUID.randomUUID();
+                goodIds.add(id);
+                var row = new TestEntities.SampleWarpRow(
+                        id, owner, "W-" + i, "w-" + i, "general", "d",
+                        new TestEntities.Point("sky", i, 64, 0, 0, 0), true, i, null, now, now);
+                okFutures.add(repo.insertGroupedAsync(row));
+            }
+            // Inject a duplicate primary key inside the SAME group-commit window; healthy ops must still commit!
+            var badFuture = repo.insertGroupedAsync(dupRow);
+            db.flushGroupedAsync().join();
+
+            for (var f : okFutures) {
+                assertEquals(1, f.join());
+            }
+            assertTrue(badFuture.isCompletedExceptionally());
+            assertEquals(41L, repo.count());
+
+            // Enqueue one more grouped write and rely on close() to drain it cleanly
+            UUID tailId = UUID.randomUUID();
+            goodIds.add(tailId);
+            repo.upsertGroupedAsync(new TestEntities.SampleWarpRow(
+                    tailId, owner, "Tail", "tail", "general", "d",
+                    new TestEntities.Point("sky", 99, 64, 0, 0, 0), true, 1, null, now, now));
+        }
+        try (AetherDatabase reopened = new AetherDatabase(tempDir, cfg, "GroupedReopen")) {
+            reopened.initialize();
+            assertEquals(42L, reopened.repo(SampleWarpRowTable.INSTANCE).count());
+        }
+    }
 }

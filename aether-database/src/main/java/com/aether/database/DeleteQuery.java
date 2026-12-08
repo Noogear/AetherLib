@@ -44,12 +44,24 @@ public final class DeleteQuery<R extends Record> {
         if (values.isEmpty()) {
             return;
         }
-        int chunk = Math.max(1, batchSize);
         String sql = "DELETE FROM " + session.table(table.name()) + " WHERE " + column.name() + " = ?";
+        var codecs = session.codecs();
+        if (session.dialect() == SqlDialect.SQLITE) {
+            try (var lease = session.prepare(sql)) {
+                if (column.type() != byte[].class) lease.markFullBind();
+                var ps = lease.statement();
+                for (T value : values) {
+                    column.bind(ps, 1, value, codecs);
+                    ps.executeUpdate();
+                }
+            }
+            return;
+        }
+        int chunk = Math.max(1, batchSize);
         try (var lease = session.prepare(sql)) {
             lease.markBatched();
+            if (column.type() != byte[].class) lease.markFullBind();
             var ps = lease.statement();
-            var codecs = session.codecs();
             int buffered = 0;
             for (T value : values) {
                 column.bind(ps, 1, value, codecs);

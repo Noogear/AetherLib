@@ -49,7 +49,9 @@ public final class AppendBatcher<T> implements AutoCloseable {
     private final AtomicLong flushedBatches = new AtomicLong();
     private final AtomicLong deadLetterBatches = new AtomicLong();
     private int pendingItems;
+    private int lastFlushedSize;
     private ScheduledFuture<?> timer;
+    private boolean immediateScheduled;
     private boolean writing;
     private boolean closed;
     private CompletableFuture<Void> drain;
@@ -80,7 +82,9 @@ public final class AppendBatcher<T> implements AutoCloseable {
     private Bucket<T> tailForAdd() {
         Bucket<T> tail = queue.peekLast();
         if (tail == null || tail.values.size() >= capacity) {
-            tail = new Bucket<>(Math.min(capacity, 16));
+            int baseline = Math.min(capacity, 128);
+            int adaptive = Math.min(capacity, Math.max(baseline, lastFlushedSize));
+            tail = new Bucket<>(adaptive);
             queue.addLast(tail);
         }
         return tail;
@@ -92,6 +96,19 @@ public final class AppendBatcher<T> implements AutoCloseable {
         if (closed) return false;
         tailForAdd().values.add(value);
         pendingItems++;
+        schedule();
+        return true;
+    }
+
+    /** Zero-future fire-and-forget batch enqueue without intermediate copy. */
+    public synchronized boolean offerAll(Collection<T> values) {
+        if (closed) return false;
+        if (values.isEmpty()) return true;
+        for (T value : values) {
+            Objects.requireNonNull(value, "value");
+            tailForAdd().values.add(value);
+            pendingItems++;
+        }
         schedule();
         return true;
     }
@@ -110,10 +127,13 @@ public final class AppendBatcher<T> implements AutoCloseable {
     public synchronized CompletableFuture<Void> appendAll(Collection<T> values) {
         if (closed) return CompletableFuture.failedFuture(new IllegalStateException("Append batcher has closed"));
         if (values.isEmpty()) return CompletableFuture.completedFuture(null);
-        var batch = List.copyOf(values);
+        // Validate inline without List.copyOf() double-copying large collections.
+        for (T value : values) {
+            Objects.requireNonNull(value, "value");
+        }
         CompletableFuture<Void> single = null;
         List<CompletableFuture<Void>> multi = null;
-        for (T value : batch) {
+        for (T value : values) {
             Bucket<T> tail = tailForAdd();
             tail.values.add(value);
             pendingItems++;
@@ -142,8 +162,12 @@ public final class AppendBatcher<T> implements AutoCloseable {
     private void schedule() {
         if (pendingItems == 0 || writing) return;
         boolean immediate = drain != null || pendingItems >= capacity;
-        if (timer != null && !immediate) return;
-        if (timer != null) timer.cancel(false);
+        if (timer != null) {
+            // Avoid cancelling & rescheduling an already-queued immediate flush on every burst offer().
+            if (!immediate || immediateScheduled) return;
+            timer.cancel(false);
+        }
+        immediateScheduled = immediate;
         timer = TIMER.schedule(this::flush, immediate ? 0 : delayMillis, TimeUnit.MILLISECONDS);
     }
 
@@ -151,10 +175,13 @@ public final class AppendBatcher<T> implements AutoCloseable {
         Bucket<T> bucket;
         synchronized (this) {
             timer = null;
+            immediateScheduled = false;
             if (writing || queue.isEmpty()) return;
             writing = true;
             bucket = queue.removeFirst();
-            pendingItems -= bucket.values.size();
+            int size = bucket.values.size();
+            pendingItems -= size;
+            lastFlushedSize = size;
         }
         flushedBatches.incrementAndGet();
         attemptWrite(bucket, 0);

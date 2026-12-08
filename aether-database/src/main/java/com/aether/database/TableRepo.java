@@ -1,5 +1,10 @@
 package com.aether.database;
 
+import org.jetbrains.annotations.Nullable;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.Reader;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -14,8 +19,8 @@ import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
-    static final int DEFAULT_BATCH_SIZE = 256;
-    static final int DEFAULT_FETCH_SIZE = 256;
+    public static final int DEFAULT_BATCH_SIZE = 1_024;
+    public static final int DEFAULT_FETCH_SIZE = 2_048;
 
     private final AetherDatabase database;
     private final TableMeta<R, ID> table;
@@ -23,6 +28,8 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
     private final List<String> insertNames;
     private final List<String> keyNames;
     private final List<String> updateNames;
+    private final boolean hasBlobColumn;
+    private final boolean hasBlobId;
     private final Col<R, ?> generatedKey;
     private final Col<R, ?> version;
     private final String select;
@@ -33,10 +40,9 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
     private final String insertReturning;
     private final String ignore;
     private volatile String upsert;
-    private final int sqliteMultiRows;
-    private volatile String insertMulti;
-    private volatile String ignoreMulti;
-    private volatile String upsertMulti;
+    private final @Nullable PgBulkSupport.UnnestPlan<R> pgInsertUnnest;
+    private final @Nullable PgBulkSupport.UnnestPlan<R> pgIgnoreUnnest;
+    private final @Nullable PgBulkSupport.UnnestPlan<R> pgUpsertUnnest;
     private final String delete;
     private final String optimistic;
     private final Binder<R> rowBinder;
@@ -59,6 +65,8 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
         this.insertNames = inserts.stream().map(Col::name).toList();
         this.keyNames = keys.stream().map(Col::name).toList();
         this.updateNames = updates.stream().map(Col::name).toList();
+        this.hasBlobColumn = inserts.stream().anyMatch(c -> c.type() == byte[].class || "LONG_BLOB".equals(c.ddlType()));
+        this.hasBlobId = keys.stream().anyMatch(c -> c.type() == byte[].class);
 
         String where = " WHERE " + keys.stream().map(c -> c.name() + " = ?").collect(Collectors.joining(" AND "));
         this.select = "SELECT " + table.allColumnsSql() + " FROM " + tableName;
@@ -84,8 +92,17 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
         this.optimistic = version == null ? null : "UPDATE " + tableName + " SET "
                 + updates.stream().map(c -> c.name() + " = ?").collect(Collectors.joining(", "))
                 + where + " AND " + version.name() + " = ?";
-        this.sqliteMultiRows = database.dialect() == SqlDialect.SQLITE && !inserts.isEmpty()
-                ? Math.min(32, Math.max(1, 900 / inserts.size())) : 1;
+        if (database.dialect() == SqlDialect.POSTGRESQL && !inserts.isEmpty()) {
+            this.pgInsertUnnest = PgBulkSupport.tryBuildUnnestPlan(tableName, inserts, keyNames, updateNames, 0);
+            this.pgIgnoreUnnest = generatedKey == null
+                    ? PgBulkSupport.tryBuildUnnestPlan(tableName, inserts, keyNames, updateNames, 1) : null;
+            this.pgUpsertUnnest = generatedKey == null
+                    ? PgBulkSupport.tryBuildUnnestPlan(tableName, inserts, keyNames, updateNames, 2) : null;
+        } else {
+            this.pgInsertUnnest = null;
+            this.pgIgnoreUnnest = null;
+            this.pgUpsertUnnest = null;
+        }
     }
 
     void refreshDialectSql() {
@@ -158,36 +175,134 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
     }
     public CompletableFuture<Integer> deleteByIdAsync(ID id) { return database.writeAsync(s -> deleteByIdOn((SqlSession) s, id)); }
 
+    // --- SQLite cross-call Group Commit async helpers (remote dialects delegate to transactionAsync) ---
+
+    public CompletableFuture<Integer> insertGroupedAsync(R row) {
+        return database.writeGroupedAsync(s -> executeOn((SqlSession) s, insert, row));
+    }
+
+    public CompletableFuture<Integer> insertIgnoreGroupedAsync(R row) {
+        return database.writeGroupedAsync(s -> executeOn((SqlSession) s, require(ignore), row));
+    }
+
+    public CompletableFuture<Integer> upsertGroupedAsync(R row) {
+        return database.writeGroupedAsync(s -> executeOn((SqlSession) s, require(upsert), row));
+    }
+
+    public CompletableFuture<Integer> deleteByIdGroupedAsync(ID id) {
+        return database.writeGroupedAsync(s -> deleteByIdOn((SqlSession) s, id));
+    }
+
     public CompletableFuture<Void> insertBatchAsync(Collection<R> rows) { return insertBatchAsync(rows, DEFAULT_BATCH_SIZE); }
     public CompletableFuture<Void> insertBatchAsync(Collection<R> rows, int batchSize) {
-        var snapshot = List.copyOf(rows);
-        if (snapshot.isEmpty()) return CompletableFuture.completedFuture(null);
-        return database.transactionAsync(s -> { rowBatchOn((SqlSession) s, insert, 0, snapshot, batchSize); return null; });
+        return insertBatchAsyncOwned(List.copyOf(rows), batchSize);
+    }
+
+    /** Zero-copy variant for caller-owned, unshared lists (e.g. drained from {@link AppendBatcher}). */
+    public CompletableFuture<Void> insertBatchAsyncOwned(List<R> ownedRows) {
+        return insertBatchAsyncOwned(ownedRows, DEFAULT_BATCH_SIZE);
+    }
+
+    /** Zero-copy variant for caller-owned, unshared lists (e.g. drained from {@link AppendBatcher}). */
+    public CompletableFuture<Void> insertBatchAsyncOwned(List<R> ownedRows, int batchSize) {
+        if (ownedRows.isEmpty()) return CompletableFuture.completedFuture(null);
+        return database.transactionAsync(s -> { rowBatchOn((SqlSession) s, insert, 0, ownedRows, batchSize); return null; });
     }
 
     public CompletableFuture<Void> insertIgnoreBatchAsync(Collection<R> rows) { return insertIgnoreBatchAsync(rows, DEFAULT_BATCH_SIZE); }
     public CompletableFuture<Void> insertIgnoreBatchAsync(Collection<R> rows, int batchSize) {
-        var snapshot = List.copyOf(rows);
-        if (snapshot.isEmpty()) return CompletableFuture.completedFuture(null);
-        return database.transactionAsync(s -> { rowBatchOn((SqlSession) s, require(ignore), 1, snapshot, batchSize); return null; });
+        return insertIgnoreBatchAsyncOwned(List.copyOf(rows), batchSize);
+    }
+
+    /** Zero-copy variant for caller-owned, unshared lists. */
+    public CompletableFuture<Void> insertIgnoreBatchAsyncOwned(List<R> ownedRows) {
+        return insertIgnoreBatchAsyncOwned(ownedRows, DEFAULT_BATCH_SIZE);
+    }
+
+    /** Zero-copy variant for caller-owned, unshared lists. */
+    public CompletableFuture<Void> insertIgnoreBatchAsyncOwned(List<R> ownedRows, int batchSize) {
+        if (ownedRows.isEmpty()) return CompletableFuture.completedFuture(null);
+        return database.transactionAsync(s -> { rowBatchOn((SqlSession) s, require(ignore), 1, ownedRows, batchSize); return null; });
     }
 
     public CompletableFuture<Void> upsertBatchAsync(Collection<R> rows) { return upsertBatchAsync(rows, DEFAULT_BATCH_SIZE); }
     public CompletableFuture<Void> upsertBatchAsync(Collection<R> rows, int batchSize) {
-        var snapshot = List.copyOf(rows);
-        if (snapshot.isEmpty()) return CompletableFuture.completedFuture(null);
-        return database.transactionAsync(s -> { rowBatchOn((SqlSession) s, require(upsert), 2, snapshot, batchSize); return null; });
+        return upsertBatchAsyncOwned(List.copyOf(rows), batchSize);
+    }
+
+    /** Zero-copy variant for caller-owned, unshared lists (e.g. drained from {@link WriteBehindBatcher}). */
+    public CompletableFuture<Void> upsertBatchAsyncOwned(List<R> ownedRows) {
+        return upsertBatchAsyncOwned(ownedRows, DEFAULT_BATCH_SIZE);
+    }
+
+    /** Zero-copy variant for caller-owned, unshared lists (e.g. drained from {@link WriteBehindBatcher}). */
+    public CompletableFuture<Void> upsertBatchAsyncOwned(List<R> ownedRows, int batchSize) {
+        if (ownedRows.isEmpty()) return CompletableFuture.completedFuture(null);
+        return database.transactionAsync(s -> { rowBatchOn((SqlSession) s, require(upsert), 2, ownedRows, batchSize); return null; });
     }
 
     public CompletableFuture<Void> deleteBatchByIdsAsync(Collection<ID> ids) { return deleteBatchByIdsAsync(ids, DEFAULT_BATCH_SIZE); }
     public CompletableFuture<Void> deleteBatchByIdsAsync(Collection<ID> ids, int batchSize) {
-        var snapshot = List.copyOf(ids);
-        if (snapshot.isEmpty()) return CompletableFuture.completedFuture(null);
-        return database.transactionAsync(s -> { batchOn((SqlSession) s, delete, snapshot, batchSize, idBinder); return null; });
+        return deleteBatchByIdsAsyncOwned(List.copyOf(ids), batchSize);
+    }
+
+    /** Zero-copy variant for caller-owned, unshared ID lists. */
+    public CompletableFuture<Void> deleteBatchByIdsAsyncOwned(List<ID> ownedIds) {
+        return deleteBatchByIdsAsyncOwned(ownedIds, DEFAULT_BATCH_SIZE);
+    }
+
+    /** Zero-copy variant for caller-owned, unshared ID lists. */
+    public CompletableFuture<Void> deleteBatchByIdsAsyncOwned(List<ID> ownedIds, int batchSize) {
+        if (ownedIds.isEmpty()) return CompletableFuture.completedFuture(null);
+        return database.transactionAsync(s -> { batchOn((SqlSession) s, delete, ownedIds, batchSize, idBinder, !hasBlobId); return null; });
+    }
+
+    /**
+     * Streams CSV rows straight into PostgreSQL via {@code COPY ... FROM STDIN (FORMAT CSV)}.
+     * Throws {@link UnsupportedOperationException} on non-PostgreSQL dialects.
+     */
+    public long pgCopyInsertCsv(Reader csvReader) throws SQLException, IOException {
+        if (database.dialect() != SqlDialect.POSTGRESQL) {
+            throw new UnsupportedOperationException("pgCopyInsertCsv requires POSTGRESQL dialect");
+        }
+        String copySql = "COPY " + tableName + " (" + table.insertColumnsSql() + ") FROM STDIN (FORMAT CSV)";
+        IOException[] ioErr = new IOException[1];
+        long inserted = database.transaction(session -> {
+            try {
+                return PgBulkSupport.copyIn(session.rawConnection(), copySql, csvReader);
+            } catch (IOException ex) {
+                ioErr[0] = ex;
+                throw new SQLException("PostgreSQL COPY I/O error", ex);
+            }
+        });
+        if (ioErr[0] != null) throw ioErr[0];
+        return inserted;
+    }
+
+    /**
+     * Streams raw PostgreSQL {@code COPY ... FROM STDIN} payload (CSV / TEXT / BINARY) via {@code CopyManager}.
+     */
+    public long pgCopyInsert(String formatClause, InputStream data) throws SQLException, IOException {
+        if (database.dialect() != SqlDialect.POSTGRESQL) {
+            throw new UnsupportedOperationException("pgCopyInsert requires POSTGRESQL dialect");
+        }
+        String copySql = "COPY " + tableName + " (" + table.insertColumnsSql() + ") FROM STDIN " + formatClause;
+        IOException[] ioErr = new IOException[1];
+        long inserted = database.transaction(session -> {
+            try {
+                return PgBulkSupport.copyIn(session.rawConnection(), copySql, data);
+            } catch (IOException ex) {
+                ioErr[0] = ex;
+                throw new SQLException("PostgreSQL COPY I/O error", ex);
+            }
+        });
+        if (ioErr[0] != null) throw ioErr[0];
+        return inserted;
     }
 
     private Optional<R> findByIdOn(SqlSession session, ID id) throws SQLException {
         try (var lease = session.prepare(find)) {
+            if (!hasBlobId) lease.markFullBind();
             var ps = lease.statement();
             table.bindId(ps, 0, id, database.codecs());
             try (var rs = ps.executeQuery()) {
@@ -204,21 +319,22 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
 
     private void findAllOn(SqlSession session, Consumer<R> visitor) throws SQLException {
         try (var lease = session.prepare(select)) {
+            lease.markFullBind();
             var ps = lease.statement();
-            if (database.dialect() != SqlDialect.SQLITE) {
-                ps.setFetchSize(DEFAULT_FETCH_SIZE);
-            }
             var codecs = database.codecs();
-            try (var rs = ps.executeQuery()) {
-                while (rs.next()) {
-                    visitor.accept(table.readRow(rs, 0, codecs));
+            session.withStreamingFetch(ps, () -> {
+                try (var rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        visitor.accept(table.readRow(rs, 0, codecs));
+                    }
                 }
-            }
+            });
         }
     }
 
     private boolean existsByIdOn(SqlSession session, ID id) throws SQLException {
         try (var lease = session.prepare(exists)) {
+            if (!hasBlobId) lease.markFullBind();
             table.bindId(lease.statement(), 0, id, database.codecs());
             try (var rs = lease.statement().executeQuery()) {
                 return rs.next();
@@ -227,9 +343,12 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
     }
 
     private long countOn(SqlSession session) throws SQLException {
-        try (var lease = session.prepare(count); var rs = lease.statement().executeQuery()) {
-            rs.next();
-            return rs.getLong(1);
+        try (var lease = session.prepare(count)) {
+            lease.markFullBind();
+            try (var rs = lease.statement().executeQuery()) {
+                rs.next();
+                return rs.getLong(1);
+            }
         }
     }
 
@@ -276,6 +395,7 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
 
     private int deleteByIdOn(SqlSession session, ID id) throws SQLException {
         try (var lease = session.prepare(delete)) {
+            if (!hasBlobId) lease.markFullBind();
             table.bindId(lease.statement(), 0, id, database.codecs());
             return lease.statement().executeUpdate();
         }
@@ -283,6 +403,7 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
 
     private int executeOn(SqlSession session, String sql, R row) throws SQLException {
         try (var lease = session.prepare(sql)) {
+            if (!hasBlobColumn) lease.markFullBind();
             table.bindInsert(lease.statement(), 0, row, database.codecs());
             return lease.statement().executeUpdate();
         }
@@ -290,61 +411,60 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
 
     private void rowBatchOn(SqlSession session, String singleSql, int kind, Collection<R> rows, int batchSize) throws SQLException {
         if (rows.isEmpty()) return;
-        int multi = sqliteMultiRows;
-        if (multi <= 1 || rows.size() < multi) {
-            batchOn(session, singleSql, rows, batchSize, rowBinder);
-            return;
-        }
-        String multiSql = resolveSqliteMultiSql(kind, multi);
-        int cols = insertNames.size();
-        var codecs = database.codecs();
-        List<R> remainder = null;
-        var it = rows.iterator();
-        int remaining = rows.size();
-        try (var lease = session.prepare(multiSql)) {
-            var ps = lease.statement();
-            while (remaining >= multi) {
-                for (int r = 0; r < multi; r++) {
-                    table.bindInsert(ps, r * cols, it.next(), codecs);
-                }
-                ps.executeUpdate();
-                remaining -= multi;
+        SqlDialect dialect = database.dialect();
+        if (dialect == SqlDialect.POSTGRESQL && rows.size() >= PgBulkSupport.UNNEST_MIN_ROWS) {
+            PgBulkSupport.UnnestPlan<R> plan = switch (kind) {
+                case 0 -> pgInsertUnnest;
+                case 1 -> pgIgnoreUnnest;
+                default -> pgUpsertUnnest;
+            };
+            if (plan != null) {
+                plan.execute(session, rows, batchSize);
+                return;
             }
         }
-        if (remaining > 0) {
-            remainder = new ArrayList<>(remaining);
-            while (it.hasNext()) remainder.add(it.next());
-            batchOn(session, singleSql, remainder, batchSize, rowBinder);
+        // On in-process SQLite (zero network RTT), stepping one cached PreparedStatement directly inside
+        // the enclosing transaction avoids BOTH sqlite-jdbc's Object[] addBatch() primitive boxing AND
+        // multi-VALUES VDBE bytecode bloat for wide ON CONFLICT statements.
+        if (dialect == SqlDialect.SQLITE) {
+            var codecs = database.codecs();
+            try (var lease = session.prepare(singleSql)) {
+                if (!hasBlobColumn) lease.markFullBind();
+                var ps = lease.statement();
+                for (R row : rows) {
+                    table.bindInsert(ps, 0, row, codecs);
+                    ps.executeUpdate();
+                }
+            }
+            return;
         }
-    }
-
-    private String resolveSqliteMultiSql(int kind, int multi) {
-        String existing = switch (kind) { case 0 -> insertMulti; case 1 -> ignoreMulti; default -> upsertMulti; };
-        if (existing != null) return existing;
-        String tuple = "(" + String.join(", ", Collections.nCopies(insertNames.size(), "?")) + ")";
-        String values = String.join(", ", Collections.nCopies(multi, tuple));
-        String head = "INSERT INTO " + tableName + " (" + table.insertColumnsSql() + ") VALUES " + values;
-        String built = switch (kind) {
-            case 0 -> head;
-            case 1 -> head + " ON CONFLICT(" + String.join(", ", keyNames) + ") DO NOTHING";
-            default -> updateNames.isEmpty()
-                    ? head + " ON CONFLICT(" + String.join(", ", keyNames) + ") DO NOTHING"
-                    : head + " ON CONFLICT(" + String.join(", ", keyNames) + ") DO UPDATE SET "
-                            + updateNames.stream().map(c -> c + " = excluded." + c).collect(Collectors.joining(", "));
-        };
-        if (kind == 0) insertMulti = built;
-        else if (kind == 1) ignoreMulti = built;
-        else upsertMulti = built;
-        return built;
+        batchOn(session, singleSql, rows, batchSize, rowBinder, !hasBlobColumn);
     }
 
     private <V> void batchOn(SqlSession session, String sql, Collection<V> values, int batchSize, Binder<V> binder) throws SQLException {
+        batchOn(session, sql, values, batchSize, binder, !hasBlobId);
+    }
+
+    private <V> void batchOn(SqlSession session, String sql, Collection<V> values, int batchSize,
+                             Binder<V> binder, boolean fullBind) throws SQLException {
         if (values.isEmpty()) {
+            return;
+        }
+        if (database.dialect() == SqlDialect.SQLITE) {
+            try (var lease = session.prepare(sql)) {
+                if (fullBind) lease.markFullBind();
+                var ps = lease.statement();
+                for (V value : values) {
+                    binder.bind(ps, value);
+                    ps.executeUpdate();
+                }
+            }
             return;
         }
         int chunk = Math.max(1, batchSize);
         try (var lease = session.prepare(sql)) {
             lease.markBatched();
+            if (fullBind) lease.markFullBind();
             var ps = lease.statement();
             int buffered = 0;
             for (V value : values) {

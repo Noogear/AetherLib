@@ -1,16 +1,23 @@
 package com.aether.database;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.Locale;
 import java.util.concurrent.locks.ReentrantLock;
 
 final class SqlSession implements SqlWriteSession {
+    @FunctionalInterface
+    interface SqlRunnable {
+        void run() throws SQLException;
+    }
+
     private final AetherDatabase database;
     private final Connection connection;
     private final PreparedStatementCache cache;
     private final ReentrantLock leaseLock;
     private long schemaVersion;
+    private boolean sqliteInTransaction;
 
     SqlSession(AetherDatabase database, Connection connection, PreparedStatementCache cache, boolean lockable) {
         this.database = database;
@@ -26,6 +33,60 @@ final class SqlSession implements SqlWriteSession {
 
     void releaseLease() {
         leaseLock.unlock();
+    }
+
+    boolean isSqliteInTransaction() {
+        return sqliteInTransaction;
+    }
+
+    void setSqliteInTransaction(boolean inTransaction) {
+        this.sqliteInTransaction = inTransaction;
+    }
+
+    /**
+     * Activates real server-side streaming cursor fetch for unbounded scans across remote dialects:
+     * <ul>
+     *   <li>SQLite: streams natively via {@code sqlite3_step} (no-op).</li>
+     *   <li>PostgreSQL: pgjdbc silently ignores {@code setFetchSize(n)} unless {@code autoCommit == false},
+     *       so a temporary read transaction is opened and cleanly closed when needed.</li>
+     *   <li>MySQL / MariaDB: binds {@code fetchSize} (paired with {@code useCursorFetch=true} on MySQL).</li>
+     * </ul>
+     */
+    void withStreamingFetch(PreparedStatement ps, SqlRunnable action) throws SQLException {
+        SqlDialect d = database.dialect();
+        if (d == SqlDialect.SQLITE) {
+            action.run();
+            return;
+        }
+        boolean toggleAutoCommit = d == SqlDialect.POSTGRESQL && connection.getAutoCommit();
+        if (toggleAutoCommit) {
+            connection.setAutoCommit(false);
+        }
+        boolean completed = false;
+        try {
+            ps.setFetchSize(TableRepo.DEFAULT_FETCH_SIZE);
+            try {
+                action.run();
+                completed = true;
+            } finally {
+                try {
+                    ps.setFetchSize(0);
+                } catch (SQLException ignored) {
+                }
+            }
+        } finally {
+            if (toggleAutoCommit && !connection.isClosed()) {
+                try {
+                    if (completed) {
+                        connection.commit();
+                    } else {
+                        connection.rollback();
+                    }
+                } finally {
+                    connection.setAutoCommit(true);
+                }
+            }
+        }
     }
 
     @Override public Connection rawConnection() { return connection; }

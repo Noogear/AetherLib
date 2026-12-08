@@ -91,16 +91,28 @@ public final class SelectQuery<R extends Record> {
 
     private void scan(int max, Consumer<R> visitor) throws SQLException {
         if (offset != 0 && max == 0) throw new IllegalStateException("Offset requires a limit");
+        // Parameterize LIMIT/OFFSET so paginated queries share one PreparedStatementCache slot.
         String sql = "SELECT " + table.allColumnsSql() + " FROM " + from()
                 + (order.isEmpty() ? "" : " ORDER BY " + String.join(", ", order))
-                + (max == 0 ? "" : " LIMIT " + max + (offset == 0 ? "" : " OFFSET " + offset));
+                + (max == 0 ? "" : (offset == 0 ? " LIMIT ?" : " LIMIT ? OFFSET ?"));
         try (var lease = session.prepare(sql)) {
             var ps = lease.statement();
-            if (max == 0 && session.dialect() != SqlDialect.SQLITE) ps.setFetchSize(TableRepo.DEFAULT_FETCH_SIZE);
             var codecs = session.codecs();
-            if (predicate != null) predicate.bind(ps, 0, codecs);
-            try (var rows = ps.executeQuery()) {
-                while (rows.next()) visitor.accept(table.readRow(rows, 0, codecs));
+            int pos = predicate != null ? predicate.bind(ps, 0, codecs) : 0;
+            if (max > 0) {
+                ps.setInt(++pos, max);
+                if (offset > 0) {
+                    ps.setInt(++pos, offset);
+                }
+                try (var rows = ps.executeQuery()) {
+                    while (rows.next()) visitor.accept(table.readRow(rows, 0, codecs));
+                }
+            } else {
+                session.withStreamingFetch(ps, () -> {
+                    try (var rows = ps.executeQuery()) {
+                        while (rows.next()) visitor.accept(table.readRow(rows, 0, codecs));
+                    }
+                });
             }
         }
     }

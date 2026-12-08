@@ -81,14 +81,28 @@ public final class BatchUpdateQuery<R extends Record, E> {
         if (items.isEmpty()) {
             return;
         }
-        int chunk = Math.max(1, batchSize);
         String sql = "UPDATE " + session.table(table.name()) + " SET "
                 + assignments.values().stream().map(ItemAssignment::sql).collect(Collectors.joining(", "))
                 + " WHERE " + predicate.sql();
+        var codecs = session.codecs();
+        if (session.dialect() == SqlDialect.SQLITE) {
+            try (var lease = session.prepare(sql)) {
+                var ps = lease.statement();
+                for (E item : items) {
+                    int offset = 0;
+                    for (var assignment : assignments.values()) {
+                        offset = assignment.binding().bind(ps, offset, item, codecs);
+                    }
+                    predicate.bind(ps, offset, item, codecs);
+                    ps.executeUpdate();
+                }
+            }
+            return;
+        }
+        int chunk = Math.max(1, batchSize);
         try (var lease = session.prepare(sql)) {
             lease.markBatched();
             var ps = lease.statement();
-            var codecs = session.codecs();
             int buffered = 0;
             for (E item : items) {
                 int offset = 0;

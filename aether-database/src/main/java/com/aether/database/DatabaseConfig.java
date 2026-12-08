@@ -72,7 +72,18 @@ public record DatabaseConfig(
         @Comment("数据库 SSL 验证模式（可选，留空按 use-ssl 决定；如 DISABLED / PREFERRED / REQUIRED / VERIFY_CA / VERIFY_IDENTITY）")
         @Default("") String sslMode,
         @Comment("UUID storage: BINARY_16 or CHAR_36 (PostgreSQL uses native UUID)")
-        @Default("BINARY_16") String uuidStorageMode
+        @Default("BINARY_16") String uuidStorageMode,
+        @Comment("SQLite 是否开启外键约束检查（PRAGMA foreign_keys；无外键表可设为 false 略微提速）")
+        @Default("true") boolean sqliteForeignKeys,
+        @Comment("SQLite WAL 自动 checkpoint 阈值（页数，默认 4000 ≈ 16MB，减少大批量写入毛刺；0 关闭）")
+        @Range(min = 0, max = 100000, clamp = true)
+        @Default("4000") int sqliteWalAutocheckpoint,
+        @Comment("SQLite 跨调用 Group Commit 合并窗口（毫秒，默认 10ms）")
+        @Range(min = 1, max = 500, clamp = true)
+        @Default("10") long sqliteGroupCommitMs,
+        @Comment("SQLite 跨调用 Group Commit 单事务最大合并操作数（默认 2048）")
+        @Range(min = 1, max = 16384, clamp = true)
+        @Default("2048") int sqliteGroupCommitMaxBatch
 ) {
     private static final Set<String> ALLOWED_SQLITE_JOURNAL_MODES =
             Set.of("WAL", "DELETE", "TRUNCATE", "PERSIST", "MEMORY", "OFF");
@@ -133,6 +144,49 @@ public record DatabaseConfig(
         sslMode = sslMode != null ? sslMode.trim() : "";
         uuidStorageMode = uuidStorageMode == null || uuidStorageMode.isBlank() ? "BINARY_16"
                 : UuidStorageMode.valueOf(uuidStorageMode.trim().toUpperCase(Locale.ROOT)).name();
+        if (sqliteWalAutocheckpoint < 0) {
+            sqliteWalAutocheckpoint = 4000;
+        }
+        if (sqliteGroupCommitMs < 1L) {
+            sqliteGroupCommitMs = 10L;
+        }
+        if (sqliteGroupCommitMaxBatch < 1) {
+            sqliteGroupCommitMaxBatch = 2048;
+        }
+    }
+
+    public DatabaseConfig(
+            String type,
+            String file,
+            String host,
+            int port,
+            String database,
+            String username,
+            String password,
+            String tablePrefix,
+            boolean useSsl,
+            boolean allowPublicKeyRetrieval,
+            int maxPoolSize,
+            long autoSaveIntervalTicks,
+            long connectionTimeoutMs,
+            long maxLifetimeMs,
+            long idleTimeoutMs,
+            long keepaliveTimeMs,
+            int minimumIdle,
+            long leakDetectionThresholdMs,
+            String sqliteJournalMode,
+            int sqliteBusyTimeoutMs,
+            Map<String, String> jdbcParams,
+            String sslMode,
+            String uuidStorageMode
+    ) {
+        this(
+                type, file, host, port, database, username, password, tablePrefix,
+                useSsl, allowPublicKeyRetrieval, maxPoolSize, autoSaveIntervalTicks,
+                connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs,
+                minimumIdle, leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs,
+                jdbcParams, sslMode, uuidStorageMode, true, 4000, 10L, 2048
+        );
     }
 
     public DatabaseConfig(
@@ -232,7 +286,8 @@ public record DatabaseConfig(
                 type, file, host, port, database, username, password,
                 defaultPrefix, useSsl, allowPublicKeyRetrieval, maxPoolSize, autoSaveIntervalTicks,
                 connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle,
-                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode
+                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode,
+                sqliteForeignKeys, sqliteWalAutocheckpoint, sqliteGroupCommitMs, sqliteGroupCommitMaxBatch
         );
     }
 
@@ -241,7 +296,8 @@ public record DatabaseConfig(
                 type, newFile, host, port, database, username, password,
                 tablePrefix, useSsl, allowPublicKeyRetrieval, maxPoolSize, autoSaveIntervalTicks,
                 connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle,
-                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode
+                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode,
+                sqliteForeignKeys, sqliteWalAutocheckpoint, sqliteGroupCommitMs, sqliteGroupCommitMaxBatch
         );
     }
 
@@ -253,7 +309,51 @@ public record DatabaseConfig(
                 type, file, host, port, database, username, password,
                 tablePrefix, useSsl, allowPublicKeyRetrieval, minPoolSize, autoSaveIntervalTicks,
                 connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle,
-                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode
+                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode,
+                sqliteForeignKeys, sqliteWalAutocheckpoint, sqliteGroupCommitMs, sqliteGroupCommitMaxBatch
+        );
+    }
+
+    public DatabaseConfig withSqliteForeignKeys(boolean enabled) {
+        if (sqliteForeignKeys == enabled) {
+            return this;
+        }
+        return new DatabaseConfig(
+                type, file, host, port, database, username, password,
+                tablePrefix, useSsl, allowPublicKeyRetrieval, maxPoolSize, autoSaveIntervalTicks,
+                connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle,
+                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode,
+                enabled, sqliteWalAutocheckpoint, sqliteGroupCommitMs, sqliteGroupCommitMaxBatch
+        );
+    }
+
+    public DatabaseConfig withSqliteWalAutocheckpoint(int pages) {
+        return new DatabaseConfig(
+                type, file, host, port, database, username, password,
+                tablePrefix, useSsl, allowPublicKeyRetrieval, maxPoolSize, autoSaveIntervalTicks,
+                connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle,
+                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode,
+                sqliteForeignKeys, pages, sqliteGroupCommitMs, sqliteGroupCommitMaxBatch
+        );
+    }
+
+    public DatabaseConfig withSqliteGroupCommit(long windowMs, int maxBatch) {
+        return new DatabaseConfig(
+                type, file, host, port, database, username, password,
+                tablePrefix, useSsl, allowPublicKeyRetrieval, maxPoolSize, autoSaveIntervalTicks,
+                connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle,
+                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode,
+                sqliteForeignKeys, sqliteWalAutocheckpoint, windowMs, maxBatch
+        );
+    }
+
+    public DatabaseConfig withUuidStorageMode(UuidStorageMode mode) {
+        return new DatabaseConfig(
+                type, file, host, port, database, username, password,
+                tablePrefix, useSsl, allowPublicKeyRetrieval, maxPoolSize, autoSaveIntervalTicks,
+                connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle,
+                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, mode.name(),
+                sqliteForeignKeys, sqliteWalAutocheckpoint, sqliteGroupCommitMs, sqliteGroupCommitMaxBatch
         );
     }
 

@@ -61,6 +61,7 @@ final class HikariPoolSupport {
                 hc.addDataSourceProperty("prepStmtCacheSize", 256);
                 hc.addDataSourceProperty("prepStmtCacheSqlLimit", 4096);
                 hc.addDataSourceProperty("useServerPrepStmts", true);
+                hc.addDataSourceProperty("useCursorFetch", true);
                 hc.addDataSourceProperty("rewriteBatchedStatements", true);
                 hc.addDataSourceProperty("cacheResultSetMetadata", true);
                 hc.addDataSourceProperty("elideSetAutoCommits", true);

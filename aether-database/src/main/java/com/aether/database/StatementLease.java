@@ -8,6 +8,7 @@ final class StatementLease implements AutoCloseable {
     private final PreparedStatementCache cache;
     private final PreparedStatementCache.CacheEntry entry;
     private boolean batched;
+    private boolean skipClearParams;
 
     private StatementLease(PreparedStatement statement,
                            PreparedStatementCache cache,
@@ -33,6 +34,11 @@ final class StatementLease implements AutoCloseable {
         this.batched = true;
     }
 
+    /** Marks a fixed full-bind non-BLOB statement so release skips redundant {@code clearParameters()} JNI calls. */
+    void markFullBind() {
+        this.skipClearParams = true;
+    }
+
     boolean isBatched() {
         return batched;
     }
@@ -40,7 +46,7 @@ final class StatementLease implements AutoCloseable {
     @Override
     public void close() throws SQLException {
         if (cache != null) {
-            cache.release(entry, batched);
+            cache.release(entry, batched, skipClearParams);
         } else {
             statement.close();
         }

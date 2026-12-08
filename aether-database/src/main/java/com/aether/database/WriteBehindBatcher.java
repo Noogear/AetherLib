@@ -1,5 +1,6 @@
 package com.aether.database;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,8 +67,8 @@ public final class WriteBehindBatcher<K, V> {
         if (pending.isEmpty()) {
             return 0;
         }
-        Map<K, V> drained = new LinkedHashMap<>();
         int limit = maxBatchSize > 0 ? maxBatchSize : Integer.MAX_VALUE;
+        Map<K, V> drained = LinkedHashMap.newLinkedHashMap(Math.min(pending.size(), limit));
         for (K key : pending.keySet()) {
             if (drained.size() >= limit) {
                 break;
@@ -93,19 +94,47 @@ public final class WriteBehindBatcher<K, V> {
         return flush(0, batchWriter);
     }
 
+    /**
+     * Drains pending values directly into unshared {@link ArrayList} chunks (avoiding intermediate
+     * {@link LinkedHashMap} nodes and {@code List.copyOf} double-copying). Restores entries on error.
+     */
     public synchronized int flushBatched(int chunkSize, Consumer<List<V>> writer) {
         if (chunkSize < 1) {
             throw new IllegalArgumentException("Chunk size must be positive");
         }
+        Objects.requireNonNull(writer, "writer");
         int remaining = pending.size();
+        if (remaining == 0) {
+            return 0;
+        }
         int flushed = 0;
         while (remaining > 0) {
-            int count = flush(Math.min(remaining, chunkSize), batch -> writer.accept(List.copyOf(batch.values())));
-            if (count == 0) {
+            int limit = Math.min(remaining, chunkSize);
+            ArrayList<K> keys = new ArrayList<>(limit);
+            ArrayList<V> vals = new ArrayList<>(limit);
+            for (K key : pending.keySet()) {
+                if (vals.size() >= limit) {
+                    break;
+                }
+                V value = pending.remove(key);
+                if (value != null) {
+                    keys.add(key);
+                    vals.add(value);
+                }
+            }
+            if (vals.isEmpty()) {
                 break;
             }
-            flushed += count;
-            remaining -= count;
+            try {
+                writer.accept(vals);
+            } catch (RuntimeException | Error failure) {
+                for (int i = 0; i < keys.size(); i++) {
+                    pending.putIfAbsent(keys.get(i), vals.get(i));
+                }
+                throw failure;
+            }
+            flushed += vals.size();
+            remaining -= vals.size();
         }
         return flushed;
     }

@@ -111,4 +111,36 @@ class SqlDialectGoldenTest {
         assertTrue(SqlDialect.MARIADB.supportsReturningOnInsert());
         assertFalse(SqlDialect.MYSQL.supportsReturningOnInsert());
     }
+
+    @Test
+    void pgUnnestPlanGeneratesColumnarSqlForBuiltInTypes() {
+        var plan = PgBulkSupport.tryBuildUnnestPlan(
+                "as_sample_warps",
+                SampleWarpRowTable.INSTANCE.columns(),
+                List.of("warp_id"),
+                List.of("warp_name", "visits"),
+                2
+        );
+        assertNotNull(plan);
+        assertTrue(plan.sql.startsWith("INSERT INTO as_sample_warps ("));
+        assertTrue(plan.sql.contains("SELECT * FROM UNNEST(?::uuid[], ?::uuid[], ?::text[],"));
+        assertTrue(plan.sql.endsWith("ON CONFLICT(warp_id) DO UPDATE SET warp_name = excluded.warp_name, visits = excluded.visits"));
+
+        var ignorePlan = PgBulkSupport.tryBuildUnnestPlan(
+                "as_sample_warps",
+                SampleWarpRowTable.INSTANCE.columns(),
+                List.of("warp_id"),
+                List.of(),
+                1
+        );
+        assertNotNull(ignorePlan);
+        assertTrue(ignorePlan.sql.endsWith("ON CONFLICT(warp_id) DO NOTHING"));
+        assertNull(PgBulkSupport.tryBuildUnnestPlan(
+                "r_rich",
+                SampleRichRowTable.INSTANCE.columns(),
+                List.of("id"),
+                List.of("bio"),
+                2
+        ));
+    }
 }

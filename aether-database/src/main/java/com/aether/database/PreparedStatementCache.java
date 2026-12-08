@@ -26,6 +26,8 @@ final class PreparedStatementCache implements AutoCloseable {
     private final Connection connection;
     private final int capacity;
     private final LinkedHashMap<String, CacheEntry> entries = new LinkedHashMap<>(32, 0.75f, true);
+    /** 1-slot reference-identity fast path avoiding SQL string hash/equals & LRU relink on repeated hot calls. */
+    private CacheEntry lastHit;
     private int generation;
     private long hits;
     private long misses;
@@ -46,10 +48,17 @@ final class PreparedStatementCache implements AutoCloseable {
     int cachedCount() { return entries.size(); }
 
     StatementLease acquire(String sql) throws SQLException {
+        CacheEntry fast = lastHit;
+        if (fast != null && fast.sql == sql && !fast.inUse && fast.generation == generation) {
+            fast.inUse = true;
+            hits++;
+            return StatementLease.pooled(this, fast);
+        }
         CacheEntry existing = entries.get(sql);
         if (existing != null) {
             if (!existing.inUse) {
                 existing.inUse = true;
+                lastHit = existing;
                 hits++;
                 return StatementLease.pooled(this, existing);
             }
@@ -72,18 +81,24 @@ final class PreparedStatementCache implements AutoCloseable {
         CacheEntry created = new CacheEntry(sql, statement, generation);
         created.inUse = true;
         entries.put(sql, created);
+        lastHit = created;
         return StatementLease.pooled(this, created);
     }
 
-    void release(CacheEntry entry, boolean batched) throws SQLException {
+    void release(CacheEntry entry, boolean batched, boolean skipClearParams) throws SQLException {
         PreparedStatement statement = entry.statement;
         try {
             if (batched) {
                 statement.clearBatch();
             }
-            statement.clearParameters();
+            if (!skipClearParams) {
+                statement.clearParameters();
+            }
         } catch (SQLException failure) {
             entry.inUse = false;
+            if (lastHit == entry) {
+                lastHit = null;
+            }
             entries.remove(entry.sql, entry);
             try {
                 statement.close();
@@ -94,6 +109,9 @@ final class PreparedStatementCache implements AutoCloseable {
         }
         entry.inUse = false;
         if (entry.generation != generation) {
+            if (lastHit == entry) {
+                lastHit = null;
+            }
             statement.close();
             return;
         }
@@ -112,6 +130,9 @@ final class PreparedStatementCache implements AutoCloseable {
             CacheEntry candidate = it.next().getValue();
             if (candidate.inUse) {
                 continue;
+            }
+            if (lastHit == candidate) {
+                lastHit = null;
             }
             it.remove();
             try {
@@ -133,6 +154,7 @@ final class PreparedStatementCache implements AutoCloseable {
     public void close() throws SQLException {
         generation++;
         invalidations++;
+        lastHit = null;
         SQLException failure = null;
         for (CacheEntry entry : entries.values()) {
             if (entry.inUse) {

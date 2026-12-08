@@ -38,6 +38,7 @@ public final class NamespacedMetaStore {
     private final String selectAllSql;
     private final String deleteByOwnerSql;
     private final String deleteEntrySql;
+    private final String upsertSql;
     private final WriteBehindBatcher<EntryKey, Mutation> batcher = new WriteBehindBatcher<>();
 
     public NamespacedMetaStore(AetherDatabase database, String baseTableName) {
@@ -48,6 +49,13 @@ public final class NamespacedMetaStore {
         this.selectAllSql = "SELECT owner_id, meta_key, payload FROM " + tableName;
         this.deleteByOwnerSql = "DELETE FROM " + tableName + " WHERE owner_id = ?";
         this.deleteEntrySql = "DELETE FROM " + tableName + " WHERE owner_id = ? AND meta_key = ?";
+        this.upsertSql = database.dialect().upsertSql(
+                tableName,
+                List.of("owner_id", "meta_key", "payload"),
+                List.of("owner_id", "meta_key"),
+                List.of("payload"),
+                database.useMysqlRowAlias()
+        );
     }
 
     public String tableName() {
@@ -129,11 +137,17 @@ public final class NamespacedMetaStore {
         return database.read(session -> {
             SqlSession internal = (SqlSession) session;
             Map<String, Map<String, String>> out = new LinkedHashMap<>();
-            try (var lease = internal.prepare(selectAllSql); ResultSet rs = lease.statement().executeQuery()) {
-                while (rs.next()) {
-                    out.computeIfAbsent(rs.getString(1), k -> new LinkedHashMap<>())
-                            .put(rs.getString(2), rs.getString(3));
-                }
+            try (var lease = internal.prepare(selectAllSql)) {
+                lease.markFullBind();
+                var ps = lease.statement();
+                internal.withStreamingFetch(ps, () -> {
+                    try (ResultSet rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            out.computeIfAbsent(rs.getString(1), k -> new LinkedHashMap<>())
+                                    .put(rs.getString(2), rs.getString(3));
+                        }
+                    }
+                });
             }
             return out;
         });
@@ -151,13 +165,6 @@ public final class NamespacedMetaStore {
     }
 
     private void applyBatch(Map<EntryKey, Mutation> batch) throws SQLException {
-        String upsertSql = database.dialect().upsertSql(
-                tableName,
-                List.of("owner_id", "meta_key", "payload"),
-                List.of("owner_id", "meta_key"),
-                List.of("payload"),
-                database.useMysqlRowAlias()
-        );
         database.transaction(session -> {
             SqlSession internal = (SqlSession) session;
             try (var upsertLease = internal.prepare(upsertSql);

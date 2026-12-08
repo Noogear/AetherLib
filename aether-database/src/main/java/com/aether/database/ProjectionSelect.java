@@ -64,14 +64,26 @@ public final class ProjectionSelect {
             String sql = "SELECT " + c1.name() + " FROM " + session.table(table.name())
                     + (predicate == null ? "" : " WHERE " + predicate.sql())
                     + (order.isEmpty() ? "" : " ORDER BY " + String.join(", ", order))
-                    + (max == 0 ? "" : " LIMIT " + max);
+                    + (max == 0 ? "" : " LIMIT ?");
             try (var lease = session.prepare(sql)) {
+                var ps = lease.statement();
                 var codecs = session.codecs();
-                if (predicate != null) predicate.bind(lease.statement(), 0, codecs);
-                try (var rs = lease.statement().executeQuery()) {
-                    while (rs.next()) {
-                        visitor.accept(c1.read(rs, 1, codecs));
+                int pos = predicate != null ? predicate.bind(ps, 0, codecs) : 0;
+                if (max > 0) {
+                    ps.setInt(++pos, max);
+                    try (var rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            visitor.accept(c1.read(rs, 1, codecs));
+                        }
                     }
+                } else {
+                    session.withStreamingFetch(ps, () -> {
+                        try (var rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                visitor.accept(c1.read(rs, 1, codecs));
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -109,14 +121,26 @@ public final class ProjectionSelect {
             String sql = "SELECT " + c1.name() + ", " + c2.name() + " FROM " + session.table(table.name())
                     + (predicate == null ? "" : " WHERE " + predicate.sql())
                     + (order.isEmpty() ? "" : " ORDER BY " + String.join(", ", order))
-                    + (limit == 0 ? "" : " LIMIT " + limit);
+                    + (limit == 0 ? "" : " LIMIT ?");
             try (var lease = session.prepare(sql)) {
+                var ps = lease.statement();
                 var codecs = session.codecs();
-                if (predicate != null) predicate.bind(lease.statement(), 0, codecs);
-                try (var rs = lease.statement().executeQuery()) {
-                    while (rs.next()) {
-                        visitor.accept(c1.read(rs, 1, codecs), c2.read(rs, 2, codecs));
+                int pos = predicate != null ? predicate.bind(ps, 0, codecs) : 0;
+                if (limit > 0) {
+                    ps.setInt(++pos, limit);
+                    try (var rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            visitor.accept(c1.read(rs, 1, codecs), c2.read(rs, 2, codecs));
+                        }
                     }
+                } else {
+                    session.withStreamingFetch(ps, () -> {
+                        try (var rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                visitor.accept(c1.read(rs, 1, codecs), c2.read(rs, 2, codecs));
+                            }
+                        }
+                    });
                 }
             }
         }
@@ -157,14 +181,26 @@ public final class ProjectionSelect {
                     + " FROM " + session.table(table.name())
                     + (predicate == null ? "" : " WHERE " + predicate.sql())
                     + (order.isEmpty() ? "" : " ORDER BY " + String.join(", ", order))
-                    + (limit == 0 ? "" : " LIMIT " + limit);
+                    + (limit == 0 ? "" : " LIMIT ?");
             try (var lease = session.prepare(sql)) {
+                var ps = lease.statement();
                 var codecs = session.codecs();
-                if (predicate != null) predicate.bind(lease.statement(), 0, codecs);
-                try (var rs = lease.statement().executeQuery()) {
-                    while (rs.next()) {
-                        visitor.accept(c1.read(rs, 1, codecs), c2.read(rs, 2, codecs), c3.read(rs, 3, codecs));
+                int pos = predicate != null ? predicate.bind(ps, 0, codecs) : 0;
+                if (limit > 0) {
+                    ps.setInt(++pos, limit);
+                    try (var rs = ps.executeQuery()) {
+                        while (rs.next()) {
+                            visitor.accept(c1.read(rs, 1, codecs), c2.read(rs, 2, codecs), c3.read(rs, 3, codecs));
+                        }
                     }
+                } else {
+                    session.withStreamingFetch(ps, () -> {
+                        try (var rs = ps.executeQuery()) {
+                            while (rs.next()) {
+                                visitor.accept(c1.read(rs, 1, codecs), c2.read(rs, 2, codecs), c3.read(rs, 3, codecs));
+                            }
+                        }
+                    });
                 }
             }
         }

@@ -12,6 +12,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Properties;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -19,9 +20,11 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
@@ -71,8 +74,16 @@ public final class AetherDatabase implements AutoCloseable {
     private final ReentrantLock writerLock = new ReentrantLock(false);
     private final ScopedValue<Scope> scope = ScopedValue.newInstance();
     private final List<SqlSession> readers = new ArrayList<>();
+    private final AtomicInteger readerCursor = new AtomicInteger();
     private final Map<TableMeta<?, ?>, TableRepo<?, ?>> repos = new ConcurrentHashMap<>();
     private final AtomicLong schemaVersion = new AtomicLong();
+    private final LinkedBlockingQueue<GroupedItem> groupedQueue = new LinkedBlockingQueue<>();
+    private final AtomicBoolean groupedScheduled = new AtomicBoolean();
+    private final AtomicBoolean acceptingGrouped = new AtomicBoolean();
+
+    private sealed interface GroupedItem permits GroupedWrite, GroupedFlush {}
+    private record GroupedWrite<T>(SqlWriteWork<T> work, CompletableFuture<T> future) implements GroupedItem {}
+    private record GroupedFlush(CompletableFuture<Void> done) implements GroupedItem {}
 
     private volatile boolean initialized;
     private volatile boolean mysqlRowAlias;
@@ -180,6 +191,7 @@ public final class AetherDatabase implements AutoCloseable {
                 writeExecutor = virtualExecutor;
             }
             initialized = true;
+            acceptingGrouped.set(dialect == SqlDialect.SQLITE);
             activeOps.set(0);
         } catch (IOException ex) {
             throw new SQLException("Failed to create SQLite directory", ex);
@@ -226,10 +238,18 @@ public final class AetherDatabase implements AutoCloseable {
     }
 
     private SqlSession openSqlite(String url, boolean readOnly) throws SQLException {
-        Connection connection = DriverManager.getConnection(url);
+        Connection connection;
+        if (readOnly) {
+            connection = DriverManager.getConnection(url);
+        } else {
+            // Use BEGIN IMMEDIATE on write transactions to prevent deferred read->write upgrade SQLITE_BUSY storms.
+            Properties props = new Properties();
+            props.setProperty("transaction_mode", "IMMEDIATE");
+            connection = DriverManager.getConnection(url, props);
+        }
         try (var statement = connection.createStatement()) {
             statement.execute("PRAGMA busy_timeout=" + config.sqliteBusyTimeoutMs());
-            statement.execute("PRAGMA foreign_keys=ON");
+            statement.execute("PRAGMA foreign_keys=" + (config.sqliteForeignKeys() ? "ON" : "OFF"));
             statement.execute("PRAGMA cache_size=" + (readOnly ? -32768 : -65536));
             statement.execute("PRAGMA temp_store=MEMORY");
             statement.execute("PRAGMA mmap_size=268435456");
@@ -237,7 +257,8 @@ public final class AetherDatabase implements AutoCloseable {
                 statement.execute("PRAGMA query_only=ON");
             } else {
                 statement.execute("PRAGMA synchronous=NORMAL");
-                statement.execute("PRAGMA wal_autocheckpoint=1000");
+                statement.execute("PRAGMA wal_autocheckpoint=" + config.sqliteWalAutocheckpoint());
+                statement.execute("PRAGMA journal_size_limit=67108864");
             }
             return new SqlSession(this, connection, new PreparedStatementCache(connection), readOnly);
         } catch (SQLException ex) {
@@ -350,9 +371,10 @@ public final class AetherDatabase implements AutoCloseable {
 
     private SqlSession claimAnyIdleReader() {
         int size = readers.size();
+        int start = (readerCursor.getAndIncrement() & 0x7FFF_FFFF) % size;
         for (;;) {
             for (int i = 0; i < size; i++) {
-                SqlSession candidate = readers.get(i);
+                SqlSession candidate = readers.get((start + i) % size);
                 if (candidate.tryAcquireLease()) {
                     return candidate;
                 }
@@ -386,8 +408,11 @@ public final class AetherDatabase implements AutoCloseable {
 
     public <T> T transaction(IsolationLevel isolation, SqlWriteWork<T> work) throws SQLException {
         return write(session -> {
+            SqlSession internal = (SqlSession) session;
             Connection connection = session.rawConnection();
-            if (!connection.getAutoCommit()) {
+            boolean localSqliteWriter = pool == null && internal == writer;
+            boolean alreadyInTx = localSqliteWriter ? internal.isSqliteInTransaction() : !connection.getAutoCommit();
+            if (alreadyInTx) {
                 if (isolation != null) {
                     throw new SQLException("Cannot change isolation inside a transaction");
                 }
@@ -412,6 +437,9 @@ public final class AetherDatabase implements AutoCloseable {
             }
             try {
                 connection.setAutoCommit(false);
+                if (localSqliteWriter) {
+                    internal.setSqliteInTransaction(true);
+                }
                 try {
                     T result = work.apply(session);
                     connection.commit();
@@ -429,7 +457,7 @@ public final class AetherDatabase implements AutoCloseable {
                             }
                         } else {
                             try {
-                                ((SqlSession) session).invalidateStatements();
+                                internal.invalidateStatements();
                             } catch (SQLException cacheFailure) {
                                 failure.addSuppressed(cacheFailure);
                             }
@@ -437,6 +465,9 @@ public final class AetherDatabase implements AutoCloseable {
                     }
                     throw failure;
                 } finally {
+                    if (localSqliteWriter) {
+                        internal.setSqliteInTransaction(false);
+                    }
                     if (!connection.isClosed()) {
                         connection.setAutoCommit(true);
                     }
@@ -472,6 +503,180 @@ public final class AetherDatabase implements AutoCloseable {
         return submit(writeExecutor, () -> transaction(isolation, work));
     }
 
+    /**
+     * Cross-call Group Commit write: on SQLite, coalesces concurrent independent writes arriving within
+     * {@link DatabaseConfig#sqliteGroupCommitMs()} (up to {@link DatabaseConfig#sqliteGroupCommitMaxBatch()})
+     * into a single {@code BEGIN IMMEDIATE ... COMMIT} transaction on {@code writeExecutor} (zero extra threads).
+     * If any single operation throws, the group rolls back and replays individually so healthy callers still commit.
+     * On MySQL / MariaDB / PostgreSQL, delegates directly to {@link #transactionAsync(SqlWriteWork)}.
+     */
+    public <T> CompletableFuture<T> writeGroupedAsync(SqlWriteWork<T> work) {
+        Objects.requireNonNull(work, "work");
+        if (dialect != SqlDialect.SQLITE) {
+            return transactionAsync(work);
+        }
+        if (!acceptingGrouped.get()) {
+            return CompletableFuture.failedFuture(new SQLException("Database executor is closed"));
+        }
+        CompletableFuture<T> future = new CompletableFuture<>();
+        groupedQueue.offer(new GroupedWrite<>(work, future));
+        scheduleGroupedDrain();
+        return future;
+    }
+
+    /** Fire-and-forget / void variant of {@link #writeGroupedAsync(SqlWriteWork)}. */
+    public CompletableFuture<Void> writeGroupedVoidAsync(SqlWriteConsumer work) {
+        Objects.requireNonNull(work, "work");
+        return writeGroupedAsync(session -> {
+            work.accept(session);
+            return null;
+        });
+    }
+
+    /** Wakes any active SQLite group-commit window immediately and completes once all prior grouped writes commit. */
+    public CompletableFuture<Void> flushGroupedAsync() {
+        if (dialect != SqlDialect.SQLITE) {
+            return CompletableFuture.completedFuture(null);
+        }
+        if (groupedQueue.isEmpty() && !groupedScheduled.get()) {
+            return CompletableFuture.completedFuture(null);
+        }
+        CompletableFuture<Void> done = new CompletableFuture<>();
+        groupedQueue.offer(new GroupedFlush(done));
+        scheduleGroupedDrain();
+        return done;
+    }
+
+    private void scheduleGroupedDrain() {
+        ExecutorService exec = writeExecutor;
+        if (exec == null) {
+            failRemainingGrouped(new SQLException("Database executor is closed"));
+            return;
+        }
+        if (groupedScheduled.compareAndSet(false, true)) {
+            try {
+                exec.execute(this::drainGroupedWrites);
+            } catch (RejectedExecutionException ex) {
+                groupedScheduled.set(false);
+                failRemainingGrouped(ex);
+            }
+        }
+    }
+
+    private void drainGroupedWrites() {
+        int maxBatch = config.sqliteGroupCommitMaxBatch();
+        long windowNanos = TimeUnit.MILLISECONDS.toNanos(config.sqliteGroupCommitMs());
+        List<GroupedWrite<?>> ops = new ArrayList<>(Math.min(maxBatch, 64));
+        List<GroupedFlush> flushes = null;
+        try {
+            GroupedItem first = groupedQueue.poll();
+            if (first == null) {
+                return;
+            }
+            boolean flushNow = false;
+            if (first instanceof GroupedWrite<?> gw) {
+                ops.add(gw);
+            } else if (first instanceof GroupedFlush gf) {
+                flushes = new ArrayList<>(2);
+                flushes.add(gf);
+                flushNow = true;
+            }
+            if (!flushNow && acceptingGrouped.get() && ops.size() < maxBatch) {
+                long deadline = System.nanoTime() + windowNanos;
+                while (ops.size() < maxBatch && acceptingGrouped.get()) {
+                    long rem = deadline - System.nanoTime();
+                    if (rem <= 0L) break;
+                    GroupedItem next;
+                    try {
+                        next = groupedQueue.poll(rem, TimeUnit.NANOSECONDS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                    if (next == null) break;
+                    if (next instanceof GroupedWrite<?> gw) {
+                        ops.add(gw);
+                    } else if (next instanceof GroupedFlush gf) {
+                        if (flushes == null) flushes = new ArrayList<>(2);
+                        flushes.add(gf);
+                        break;
+                    }
+                }
+            } else {
+                while (ops.size() < maxBatch) {
+                    GroupedItem next = groupedQueue.poll();
+                    if (next == null) break;
+                    if (next instanceof GroupedWrite<?> gw) {
+                        ops.add(gw);
+                    } else if (next instanceof GroupedFlush gf) {
+                        if (flushes == null) flushes = new ArrayList<>(2);
+                        flushes.add(gf);
+                    }
+                }
+            }
+            executeGroupedBatch(ops);
+            if (flushes != null) {
+                for (GroupedFlush gf : flushes) {
+                    gf.done().complete(null);
+                }
+            }
+        } finally {
+            groupedScheduled.set(false);
+            if (!groupedQueue.isEmpty() && writeExecutor != null && !writeExecutor.isShutdown()) {
+                scheduleGroupedDrain();
+            }
+        }
+    }
+
+    private void executeGroupedBatch(List<GroupedWrite<?>> ops) {
+        int count = ops.size();
+        if (count == 0) {
+            return;
+        }
+        Object[] results = new Object[count];
+        try {
+            transaction(session -> {
+                for (int i = 0; i < count; i++) {
+                    results[i] = ops.get(i).work().apply(session);
+                }
+                return null;
+            });
+            for (int i = 0; i < count; i++) {
+                completeGrouped(ops.get(i).future(), results[i]);
+            }
+        } catch (Throwable batchFailure) {
+            if (count == 1) {
+                ops.getFirst().future().completeExceptionally(batchFailure);
+                return;
+            }
+            // Isolate faulty writes by replaying each op in its own transaction after group rollback.
+            for (GroupedWrite<?> op : ops) {
+                try {
+                    Object res = transaction(op.work());
+                    completeGrouped(op.future(), res);
+                } catch (Throwable singleFailure) {
+                    op.future().completeExceptionally(singleFailure);
+                }
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <T> void completeGrouped(CompletableFuture<T> future, Object value) {
+        future.complete((T) value);
+    }
+
+    private void failRemainingGrouped(Throwable cause) {
+        GroupedItem item;
+        while ((item = groupedQueue.poll()) != null) {
+            if (item instanceof GroupedWrite<?> gw) {
+                gw.future().completeExceptionally(cause);
+            } else if (item instanceof GroupedFlush gf) {
+                gf.done().complete(null);
+            }
+        }
+    }
+
     private static <T> CompletableFuture<T> submit(Executor executor, Callable<T> job) {
         if (executor == null) {
             return CompletableFuture.failedFuture(new SQLException("Database executor is closed"));
@@ -494,6 +699,19 @@ public final class AetherDatabase implements AutoCloseable {
         if (scope.isBound()) {
             throw new IllegalStateException("Cannot close the database inside a SQL scope");
         }
+        acceptingGrouped.set(false);
+        if (dialect == SqlDialect.SQLITE && writeExecutor != null) {
+            CompletableFuture<Void> drainFlush = new CompletableFuture<>();
+            groupedQueue.offer(new GroupedFlush(drainFlush));
+            scheduleGroupedDrain();
+            try {
+                drainFlush.get(10, TimeUnit.SECONDS);
+            } catch (Exception ignored) {
+                if (Thread.currentThread().isInterrupted()) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        }
         ExecutorService writes = writeExecutor;
         ExecutorService reads = readExecutor;
         writeExecutor = null;
@@ -509,6 +727,18 @@ public final class AetherDatabase implements AutoCloseable {
         }
         if (writes != null) {
             writes.close();
+        }
+        if (!groupedQueue.isEmpty() && writer != null) {
+            // Flush any straggler enqueued right as acceptingGrouped flipped false.
+            List<GroupedWrite<?>> stragglers = new ArrayList<>();
+            List<GroupedFlush> flushes = new ArrayList<>();
+            GroupedItem item;
+            while ((item = groupedQueue.poll()) != null) {
+                if (item instanceof GroupedWrite<?> gw) stragglers.add(gw);
+                else if (item instanceof GroupedFlush gf) flushes.add(gf);
+            }
+            executeGroupedBatch(stragglers);
+            for (GroupedFlush gf : flushes) gf.done().complete(null);
         }
         initialized = false;
         if ((activeOps.getAndUpdate(s -> s | CLOSING_BIT) & ~CLOSING_BIT) != 0) {
