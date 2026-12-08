@@ -48,6 +48,20 @@ public final class DirtyMaskBatcher<K> {
         return drain(Integer.MAX_VALUE);
     }
 
+    public synchronized int drainAndApply(int maxBatchSize, java.util.function.Consumer<Map<K, Integer>> writer) {
+        var batch = drain(maxBatchSize);
+        if (batch.isEmpty()) {
+            return 0;
+        }
+        try {
+            writer.accept(batch);
+        } catch (RuntimeException | Error failure) {
+            batch.forEach(this::markDirty);
+            throw failure;
+        }
+        return batch.size();
+    }
+
     public void clear() {
         pending.clear();
     }

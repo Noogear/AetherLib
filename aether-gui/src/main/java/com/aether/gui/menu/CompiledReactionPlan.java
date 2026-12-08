@@ -1,5 +1,6 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ReactionSpec;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.ClickType;
@@ -15,9 +16,9 @@ final class CompiledReactionPlan {
     private final CompiledReaction[] all;
     private final CompiledReaction[][] byClick = new CompiledReaction[CLICKS.length][];
 
-    CompiledReactionPlan(Map<String, List<MenuReactionSpec>> actions, MenuRegistry registry) {
-        List<MenuReactionSpec> common = new ArrayList<>();
-        Map<ClickType, List<MenuReactionSpec>> specific = new java.util.EnumMap<>(ClickType.class);
+    CompiledReactionPlan(Map<String, List<ReactionSpec>> actions, MenuRegistry registry) {
+        List<ReactionSpec> common = new ArrayList<>();
+        Map<ClickType, List<ReactionSpec>> specific = new java.util.EnumMap<>(ClickType.class);
         actions.forEach((key, reactions) -> {
             if ("all".equalsIgnoreCase(key)) common.addAll(reactions);
             else for (ClickType type : MenuAction.mapClickTypes(key)) {
@@ -26,7 +27,7 @@ final class CompiledReactionPlan {
         });
         all = compile(common, registry);
         for (ClickType type : CLICKS) {
-            List<MenuReactionSpec> extra = specific.get(type);
+            List<ReactionSpec> extra = specific.get(type);
             if (extra == null) {
                 byClick[type.ordinal()] = all;
             } else {
@@ -41,20 +42,20 @@ final class CompiledReactionPlan {
         return click == null ? all : byClick[click.ordinal()];
     }
 
-    static CompiledReaction[] compile(List<MenuReactionSpec> specs, MenuRegistry registry) {
+    static CompiledReaction[] compile(List<ReactionSpec> specs, MenuRegistry registry) {
         List<CompiledReaction> code = new ArrayList<>(specs.size());
         append(specs, registry, code);
         return code.toArray(CompiledReaction[]::new);
     }
 
-    private static void append(List<MenuReactionSpec> specs, MenuRegistry registry, List<CompiledReaction> code) {
-        for (MenuReactionSpec spec : specs) {
+    private static void append(List<ReactionSpec> specs, MenuRegistry registry, List<CompiledReaction> code) {
+        for (ReactionSpec spec : specs) {
             switch (spec) {
-                case MenuReactionSpec.ActionLine line -> {
+                case ReactionSpec.ActionLine line -> {
                     MenuAction action = MenuAction.compile(line.raw(), registry);
                     if (action != MenuAction.NOOP) code.add(new CompiledReaction.Execute(action));
                 }
-                case MenuReactionSpec.Conditional branch -> {
+                case ReactionSpec.Conditional branch -> {
                     int test = code.size();
                     code.add(null);
                     append(branch.actions(), registry, code);

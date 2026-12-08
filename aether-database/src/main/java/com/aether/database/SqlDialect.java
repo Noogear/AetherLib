@@ -1,10 +1,12 @@
 package com.aether.database;
 
+import org.jetbrains.annotations.Nullable;
+
 import java.util.List;
 import java.util.stream.Collectors;
 
 /**
- * Cross-dialect SQL type mapping and upsert helpers covering SQLite, MySQL, MariaDB, and PostgreSQL.
+ * Cross-dialect SQL type mapping and portable DML helpers covering SQLite, MySQL 8+, MariaDB 10.6+, and PostgreSQL 14+.
  */
 public enum SqlDialect {
     SQLITE,
@@ -18,6 +20,37 @@ public enum SqlDialect {
             case MYSQL -> MYSQL;
             case MARIADB -> MARIADB;
             case POSTGRESQL -> POSTGRESQL;
+        };
+    }
+
+    public String uuidType(UuidStorageMode mode) {
+        if (this == POSTGRESQL) {
+            return "UUID";
+        }
+        if (mode == UuidStorageMode.CHAR_36) {
+            return this == SQLITE ? "TEXT" : "CHAR(36)";
+        }
+        return this == SQLITE ? "BLOB" : "BINARY(16)";
+    }
+
+    public String varcharType(int length) {
+        if (length <= 0) {
+            throw new IllegalArgumentException("VARCHAR length must be positive: " + length);
+        }
+        return this == SQLITE ? "TEXT" : "VARCHAR(" + length + ")";
+    }
+
+    public String textType() {
+        return switch (this) {
+            case SQLITE, POSTGRESQL -> "TEXT";
+            case MYSQL, MARIADB -> "MEDIUMTEXT";
+        };
+    }
+
+    public String longTextType() {
+        return switch (this) {
+            case SQLITE, POSTGRESQL -> "TEXT";
+            case MYSQL, MARIADB -> "LONGTEXT";
         };
     }
 
@@ -36,26 +69,25 @@ public enum SqlDialect {
         };
     }
 
-    public String textType() {
+    public String booleanType() {
         return switch (this) {
-            case SQLITE, POSTGRESQL -> "TEXT";
-            case MYSQL, MARIADB -> "MEDIUMTEXT";
+            case SQLITE -> "INTEGER";
+            case MYSQL, MARIADB -> "TINYINT(1)";
+            case POSTGRESQL -> "BOOLEAN";
         };
     }
 
-    public String uuidType() {
-        return "VARCHAR(36)";
+    public String intType() {
+        return switch (this) {
+            case SQLITE, POSTGRESQL -> "INTEGER";
+            case MYSQL, MARIADB -> "INT";
+        };
     }
 
     public String bigIntType() {
-        return "BIGINT";
-    }
-
-    public String doubleType() {
         return switch (this) {
-            case SQLITE -> "REAL";
-            case MYSQL, MARIADB -> "DOUBLE";
-            case POSTGRESQL -> "DOUBLE PRECISION";
+            case SQLITE -> "INTEGER";
+            case MYSQL, MARIADB, POSTGRESQL -> "BIGINT";
         };
     }
 
@@ -63,6 +95,14 @@ public enum SqlDialect {
         return switch (this) {
             case SQLITE, POSTGRESQL -> "REAL";
             case MYSQL, MARIADB -> "FLOAT";
+        };
+    }
+
+    public String doubleType() {
+        return switch (this) {
+            case SQLITE -> "REAL";
+            case MYSQL, MARIADB -> "DOUBLE";
+            case POSTGRESQL -> "DOUBLE PRECISION";
         };
     }
 
@@ -74,19 +114,35 @@ public enum SqlDialect {
         };
     }
 
+    public boolean supportsReturningOnInsert() {
+        return this != MYSQL;
+    }
+
+    public String forUpdateClause() {
+        return this == SQLITE ? "" : " FOR UPDATE";
+    }
+
     /**
-     * Generates a portable UPSERT statement across SQLite, PostgreSQL, MySQL, and MariaDB.
-     *
-     * @param table         target table name
-     * @param allColumns    ordered list of all columns being inserted
-     * @param conflictKeys  primary/unique key columns for conflict resolution
-     * @param updateColumns non-key columns updated on conflict
+     * Generates a portable UPSERT statement across SQLite, PostgreSQL, MySQL 8.0.19+ ({@code AS _v}), and MariaDB.
      */
     public String upsertSql(
             String table,
             List<String> allColumns,
             List<String> conflictKeys,
             List<String> updateColumns
+    ) {
+        return upsertSql(table, allColumns, conflictKeys, updateColumns, this == MYSQL);
+    }
+
+    /**
+     * Generates a portable UPSERT statement with explicit control over MySQL 8.0.19+ row-alias syntax.
+     */
+    public String upsertSql(
+            String table,
+            List<String> allColumns,
+            List<String> conflictKeys,
+            List<String> updateColumns,
+            boolean mysqlRowAlias
     ) {
         String cols = String.join(", ", allColumns);
         String placeholders = allColumns.stream().map(c -> "?").collect(Collectors.joining(", "));
@@ -102,14 +158,51 @@ public enum SqlDialect {
             return "INSERT INTO " + table + " (" + cols + ") VALUES (" + placeholders + ") "
                     + "ON CONFLICT(" + keys + ") DO UPDATE SET " + sets;
         }
-        // MySQL / MariaDB
         if (updateColumns.isEmpty()) {
             return "INSERT IGNORE INTO " + table + " (" + cols + ") VALUES (" + placeholders + ")";
         }
+        boolean useAlias = this == MYSQL && mysqlRowAlias;
         String sets = updateColumns.stream()
-                .map(c -> c + " = VALUES(" + c + ")")
+                .map(c -> c + (useAlias ? " = _v." + c : " = VALUES(" + c + ")"))
                 .collect(Collectors.joining(", "));
         return "INSERT INTO " + table + " (" + cols + ") VALUES (" + placeholders + ") "
-                + "ON DUPLICATE KEY UPDATE " + sets;
+                + (useAlias ? "AS _v " : "") + "ON DUPLICATE KEY UPDATE " + sets;
+    }
+
+    /**
+     * Determines whether a MySQL server version supports {@code INSERT ... VALUES (...) AS _v ON DUPLICATE KEY UPDATE}
+     * (introduced in MySQL 8.0.19).
+     */
+    public static boolean supportsMysqlRowAlias(int major, int minor, @Nullable String productVersion) {
+        if (major > 8) {
+            return true;
+        }
+        if (major < 8) {
+            return false;
+        }
+        if (minor > 0) {
+            return true;
+        }
+        if (productVersion == null || productVersion.isBlank()) {
+            return true;
+        }
+        int firstDot = productVersion.indexOf('.');
+        int secondDot = firstDot >= 0 ? productVersion.indexOf('.', firstDot + 1) : -1;
+        if (secondDot < 0) {
+            return false;
+        }
+        int patch = 0;
+        int i = secondDot + 1;
+        boolean found = false;
+        while (i < productVersion.length()) {
+            char c = productVersion.charAt(i);
+            if (c < '0' || c > '9') {
+                break;
+            }
+            found = true;
+            patch = patch * 10 + (c - '0');
+            i++;
+        }
+        return found && patch >= 19;
     }
 }

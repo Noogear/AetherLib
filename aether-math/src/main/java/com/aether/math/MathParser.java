@@ -223,39 +223,65 @@ public final class MathParser {
                 }
                 yield changed ? new MathNode.CustomFunctionNode(cf.name(), newArgs, cf.foldable()) : cf;
             }
+
+            case MathNode.SumNode s -> {
+                MathNode start = foldNode(s.startExpr(), safeMath);
+                MathNode end = foldNode(s.endExpr(), safeMath);
+                MathNode body = foldNode(s.body(), safeMath);
+                yield (start == s.startExpr() && end == s.endExpr() && body == s.body())
+                        ? s : new MathNode.SumNode(s.loopVar(), s.depth(), start, end, body);
+            }
         };
     }
 
     private static MathNode bindIndex(MathNode node, Map<String, Integer> varIndex, String rawExpression) {
+        return bindIndex(node, varIndex, Map.of(), 0, rawExpression);
+    }
+
+    private static MathNode bindIndex(MathNode node, Map<String, Integer> varIndex,
+                                      Map<String, Integer> loopVars, int sumDepth, String rawExpression) {
         return switch (node) {
             case MathNode.LiteralNode lit -> lit;
             case MathNode.VariableNode v -> {
+                Integer loopIdx = loopVars.get(v.name());
+                if (loopIdx != null) {
+                    yield new MathNode.VariableNode(v.name(), loopIdx, v.defaultVal());
+                }
                 Integer idx = varIndex.get(v.name());
                 if (idx == null || idx < 0) {
                     throw new MathParseException(rawExpression, 0, "Unknown variable in expression: " + v.name());
                 }
                 yield new MathNode.VariableNode(v.name(), idx, v.defaultVal());
             }
-            case MathNode.UnaryNode u -> new MathNode.UnaryNode(bindIndex(u.operand(), varIndex, rawExpression), u.isNegation());
+            case MathNode.UnaryNode u -> new MathNode.UnaryNode(
+                    bindIndex(u.operand(), varIndex, loopVars, sumDepth, rawExpression), u.isNegation());
             case MathNode.BinaryNode b -> new MathNode.BinaryNode(
-                    bindIndex(b.left(), varIndex, rawExpression),
-                    bindIndex(b.right(), varIndex, rawExpression),
+                    bindIndex(b.left(), varIndex, loopVars, sumDepth, rawExpression),
+                    bindIndex(b.right(), varIndex, loopVars, sumDepth, rawExpression),
                     b.op()
             );
             case MathNode.FunctionNode f -> {
                 List<MathNode> newArgs = new ArrayList<>(f.arguments().size());
-                for (MathNode arg : f.arguments()) newArgs.add(bindIndex(arg, varIndex, rawExpression));
+                for (MathNode arg : f.arguments()) newArgs.add(bindIndex(arg, varIndex, loopVars, sumDepth, rawExpression));
                 yield new MathNode.FunctionNode(f.function(), newArgs);
             }
             case MathNode.TernaryNode t -> new MathNode.TernaryNode(
-                    bindIndex(t.condition(), varIndex, rawExpression),
-                    bindIndex(t.trueExpr(), varIndex, rawExpression),
-                    bindIndex(t.falseExpr(), varIndex, rawExpression)
+                    bindIndex(t.condition(), varIndex, loopVars, sumDepth, rawExpression),
+                    bindIndex(t.trueExpr(), varIndex, loopVars, sumDepth, rawExpression),
+                    bindIndex(t.falseExpr(), varIndex, loopVars, sumDepth, rawExpression)
             );
             case MathNode.CustomFunctionNode cf -> {
                 List<MathNode> newArgs = new ArrayList<>(cf.arguments().size());
-                for (MathNode arg : cf.arguments()) newArgs.add(bindIndex(arg, varIndex, rawExpression));
+                for (MathNode arg : cf.arguments()) newArgs.add(bindIndex(arg, varIndex, loopVars, sumDepth, rawExpression));
                 yield new MathNode.CustomFunctionNode(cf.name(), newArgs, cf.foldable());
+            }
+            case MathNode.SumNode s -> {
+                MathNode start = bindIndex(s.startExpr(), varIndex, loopVars, sumDepth, rawExpression);
+                MathNode end = bindIndex(s.endExpr(), varIndex, loopVars, sumDepth, rawExpression);
+                Map<String, Integer> innerLoops = new java.util.HashMap<>(loopVars);
+                innerLoops.put(s.loopVar(), MathNode.LOOP_VAR_INDEX_BASE - sumDepth);
+                MathNode body = bindIndex(s.body(), varIndex, innerLoops, sumDepth + 1, rawExpression);
+                yield new MathNode.SumNode(s.loopVar(), sumDepth, start, end, body);
             }
         };
     }
@@ -398,6 +424,9 @@ public final class MathParser {
                     if (namedConst != null) {
                         nodes.push(new MathNode.LiteralNode(namedConst));
                         prevToken = new Token(TokenType.NUMBER, namedConst);
+                    } else if (identifier.equalsIgnoreCase("sum") && peekNextNonWhitespace() == '(') {
+                        nodes.push(parseSumArgs());
+                        prevToken = new Token(TokenType.RPAREN, ')');
                     } else {
                         MathFunction func = MathFunction.fromName(identifier);
                         if (func != null) {
@@ -485,6 +514,50 @@ public final class MathParser {
             throw parseError("Function " + name + " expects " + reg.argCount() + " args, got " + args.size(), funcPos);
         }
         return new MathNode.CustomFunctionNode(name, args, reg.foldable());
+    }
+
+    private char peekNextNonWhitespace() {
+        int i = pos;
+        while (i < input.length() && Character.isWhitespace(input.charAt(i))) i++;
+        return i < input.length() ? input.charAt(i) : '\0';
+    }
+
+    private MathNode parseSumArgs() {
+        skipWhitespace();
+        if (pos >= input.length() || input.charAt(pos) != '(') {
+            throw parseError("Expected '(' after sum");
+        }
+        pos++;
+        skipWhitespace();
+        int varStart = pos;
+        while (pos < input.length() && (Character.isLetterOrDigit(input.charAt(pos)) || input.charAt(pos) == '_')) {
+            pos++;
+        }
+        if (pos == varStart || (!Character.isLetter(input.charAt(varStart)) && input.charAt(varStart) != '_')) {
+            throw parseError("Expected loop variable identifier as first argument of sum()", varStart);
+        }
+        String loopVar = input.substring(varStart, pos);
+        skipWhitespace();
+        if (pos >= input.length() || input.charAt(pos) != ',') {
+            throw parseError("Expected ',' after sum loop variable");
+        }
+        pos++;
+        MathNode startExpr = parseExpression();
+        if (pos >= input.length() || input.charAt(pos) != ',') {
+            throw parseError("Expected ',' after sum start expression");
+        }
+        pos++;
+        MathNode endExpr = parseExpression();
+        if (pos >= input.length() || input.charAt(pos) != ',') {
+            throw parseError("Expected ',' after sum end expression");
+        }
+        pos++;
+        MathNode bodyExpr = parseExpression();
+        if (pos >= input.length() || input.charAt(pos) != ')') {
+            throw parseError("Expected ')' closing sum()");
+        }
+        pos++;
+        return new MathNode.SumNode(loopVar, 0, startExpr, endExpr, bodyExpr);
     }
 
     private void skipWhitespace() {

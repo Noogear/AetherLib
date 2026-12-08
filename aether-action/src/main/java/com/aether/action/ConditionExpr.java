@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -153,6 +154,9 @@ public interface ConditionExpr {
                 String normTag = arg.toLowerCase(Locale.ROOT);
                 return ctx -> ctx.hasContextTag(normTag);
             }
+            if ("chance".equals(prefix)) {
+                return compileChance(arg);
+            }
             if (custom != null) {
                 BiPredicate<EvalContext, String> pred = custom.get(prefix);
                 if (pred != null) {
@@ -212,8 +216,8 @@ public interface ConditionExpr {
     }
 
     private static ConditionExpr compileComparison(String leftRaw, String op, String rightRaw) {
-        var left = compileValue(stripQuotes(leftRaw));
-        var right = compileValue(stripQuotes(rightRaw));
+        var left = compileOperand(leftRaw);
+        var right = compileOperand(rightRaw);
         return ctx -> {
             String lv = left.apply(ctx);
             String rv = right.apply(ctx);
@@ -246,6 +250,24 @@ public interface ConditionExpr {
         };
     }
 
+    private static Function<EvalContext, String> compileOperand(String raw) {
+        String trimmed = raw.trim();
+        if (trimmed.length() >= 2 && ((trimmed.startsWith("\"") && trimmed.endsWith("\""))
+                || (trimmed.startsWith("'") && trimmed.endsWith("'")))) {
+            String literal = trimmed.substring(1, trimmed.length() - 1);
+            if (literal.indexOf('{') >= 0) return ctx -> ctx.expand(literal);
+            if (literal.indexOf('%') >= 0) {
+                var template = com.aether.text.placeholder.CompiledPlaceholderTemplate.compile(literal);
+                return ctx -> {
+                    var player = ctx.player();
+                    return template.evaluatePlain(com.aether.text.AetherText.externalPlaceholderBackend(), player, player);
+                };
+            }
+            return ctx -> literal;
+        }
+        return compileValue(trimmed);
+    }
+
     private static Function<EvalContext, String> compileValue(String token) {
         if (token.startsWith("{") && token.endsWith("}") && token.length() > 2) {
             String key = token.substring(1, token.length() - 1).trim();
@@ -259,14 +281,132 @@ public interface ConditionExpr {
         if (token.indexOf('{') >= 0) {
             return ctx -> ctx.expand(token);
         }
-        if (token.indexOf('%') < 0) {
-            return ctx -> token;
+        if (token.indexOf('%') >= 0) {
+            var template = com.aether.text.placeholder.CompiledPlaceholderTemplate.compile(token);
+            return ctx -> {
+                var player = ctx.player();
+                return template.evaluatePlain(com.aether.text.AetherText.externalPlaceholderBackend(), player, player);
+            };
         }
-        var template = com.aether.text.placeholder.CompiledPlaceholderTemplate.compile(token);
+        // Bare identifier (e.g. oneblock_phase_order, daily_sell_income): resolve from EvalContext variables if present!
+        if (isBareIdentifier(token) && !isLiteralKeyword(token)) {
+            return ctx -> {
+                String direct = ctx.variable(token);
+                return direct != null ? direct : token;
+            };
+        }
+        // Arithmetic expression with bare variable identifiers (e.g. "50000 * oneblock_quota_mult"): compile once via MathEngine!
+        var mathEval = tryCompileVarArithmetic(token);
+        if (mathEval != null) {
+            return mathEval;
+        }
+        return ctx -> token;
+    }
+
+    private static boolean isLiteralKeyword(String token) {
+        return "true".equalsIgnoreCase(token) || "false".equalsIgnoreCase(token) || "null".equalsIgnoreCase(token);
+    }
+
+    private static boolean isBareIdentifier(String s) {
+        if (s.isEmpty()) return false;
+        char first = s.charAt(0);
+        if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_')) return false;
+        for (int i = 1; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '.')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static ConditionExpr compileChance(String rawArg) {
+        String arg = rawArg.trim();
+        if (arg.isEmpty()) return ALWAYS_FALSE;
+        boolean dynamic = arg.indexOf('{') >= 0 || arg.indexOf('%') >= 0 || isBareIdentifier(arg);
+        if (!dynamic) {
+            double prob = parseChanceProbability(arg);
+            if (prob <= 0.0) return ALWAYS_FALSE;
+            if (prob >= 1.0) return ALWAYS_TRUE;
+            return ctx -> ThreadLocalRandom.current().nextDouble() < prob;
+        }
+        var operand = compileValue(arg);
         return ctx -> {
-            var player = ctx.player();
-            return template.evaluatePlain(com.aether.text.AetherText.externalPlaceholderBackend(), player, player);
+            String resolved = operand.apply(ctx);
+            double prob = parseChanceProbability(resolved != null ? resolved : "");
+            return prob > 0.0 && (prob >= 1.0 || ThreadLocalRandom.current().nextDouble() < prob);
         };
+    }
+
+    private static double parseChanceProbability(String raw) {
+        if (raw == null) return 0.0;
+        String s = raw.trim();
+        if (s.isEmpty()) return 0.0;
+        boolean percent = s.endsWith("%");
+        if (percent) s = s.substring(0, s.length() - 1).trim();
+        Double n = tryParseDouble(s);
+        if (n == null || !Double.isFinite(n) || n <= 0.0) return 0.0;
+        double prob = (percent || n > 1.0) ? (n / 100.0) : n;
+        return Math.clamp(prob, 0.0, 1.0);
+    }
+
+    private static boolean isMathReserved(String ident) {
+        return switch (ident.toLowerCase(Locale.ROOT)) {
+            case "min", "max", "abs", "floor", "ceil", "round", "pow", "sqrt",
+                    "exp", "log", "ln", "sin", "cos", "tan", "clamp", "pi", "e" -> true;
+            default -> false;
+        };
+    }
+
+    private static @Nullable Function<EvalContext, String> tryCompileVarArithmetic(String expr) {
+        boolean hasOp = false;
+        List<String> varNames = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        int len = expr.length();
+        for (int i = 0; i < len; ) {
+            char c = expr.charAt(i);
+            if (c == '+' || c == '-' || c == '*' || c == '/' || c == '^') {
+                hasOp = true;
+                i++;
+            } else if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
+                int start = i;
+                i++;
+                while (i < len) {
+                    char n = expr.charAt(i);
+                    if ((n >= 'a' && n <= 'z') || (n >= 'A' && n <= 'Z') || (n >= '0' && n <= '9') || n == '_') i++;
+                    else break;
+                }
+                String ident = expr.substring(start, i);
+                if (!isMathReserved(ident) && seen.add(ident)) {
+                    varNames.add(ident);
+                }
+            } else if ((c >= '0' && c <= '9') || c == '.' || c == '(' || c == ')' || c == ',' || Character.isWhitespace(c)) {
+                i++;
+            } else {
+                return null;
+            }
+        }
+        if (!hasOp || varNames.isEmpty()) return null;
+        try {
+            String[] names = varNames.toArray(String[]::new);
+            var compiled = com.aether.math.MathEngine.compileSafe(expr, names);
+            return ctx -> {
+                double[] args = new double[names.length];
+                for (int i = 0; i < names.length; i++) {
+                    String raw = ctx.variable(names[i]);
+                    if (raw == null) return expr;
+                    try {
+                        args[i] = Double.parseDouble(raw.trim());
+                    } catch (NumberFormatException ex) {
+                        return expr;
+                    }
+                }
+                double val = compiled.evaluate(args);
+                return Double.isFinite(val) ? Double.toString(val) : expr;
+            };
+        } catch (RuntimeException ex) {
+            return null;
+        }
     }
 
     private static boolean isTruthy(@Nullable String val) {
@@ -281,11 +421,36 @@ public interface ConditionExpr {
         if (s.isEmpty()) {
             return null;
         }
+        String trimmed = s.trim();
         try {
-            return Double.parseDouble(s.trim());
+            return Double.parseDouble(trimmed);
         } catch (NumberFormatException ex) {
+            if (looksLikeArithmetic(trimmed)) {
+                try {
+                    double v = com.aether.math.MathEngine.compileSafe(trimmed).evaluate();
+                    return Double.isFinite(v) ? v : null;
+                } catch (RuntimeException ignored) {
+                    return null;
+                }
+            }
             return null;
         }
+    }
+
+    private static boolean looksLikeArithmetic(String s) {
+        boolean hasOp = false;
+        boolean hasDigit = false;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '0' && c <= '9') {
+                hasDigit = true;
+            } else if (c == '+' || c == '-' || c == '*' || c == '/' || c == '%' || c == '^') {
+                hasOp = true;
+            } else if (c != '.' && c != '(' && c != ')' && !Character.isWhitespace(c)) {
+                return false;
+            }
+        }
+        return hasOp && hasDigit;
     }
 
     private static String stripQuotes(String s) {

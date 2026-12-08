@@ -9,11 +9,13 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
 import net.kyori.adventure.title.Title;
 import org.bukkit.Bukkit;
+import org.bukkit.Particle;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -24,80 +26,120 @@ import java.util.function.BiPredicate;
 import java.util.function.Function;
 
 /**
- * Unified startup-compiled action interface backed by {@code aether-text}'s {@link CompiledMessage},
- * {@link RichMessageSpec}, and {@link SoundSpec}. Supports colon syntax ({@code tell: ...}),
- * bracket syntax ({@code [MESSAGE] ...}), conditional guards ({@code [IF <expr>] <action>}),
- * Folia-safe {@code delay: <ticks>}, and custom prefix handlers with {@link AutoCloseable} teardown.
+ * Unified startup-compiled action interface using clean {@code prefix: payload} syntax
+ * (zero bracket/inline modifiers; conditional branching is handled structurally via {@link ReactionSpec}
+ * and {@link ReactionPlan}).
+ *
+ * <p>Supports hierarchical scoped {@link Registry} instances ({@link Registry#core()} +
+ * {@link Registry#child()}) so plugin-specific action prefixes stay strictly isolated.</p>
  */
 @FunctionalInterface
 public interface Action {
 
     Action NOOP = ctx -> ActionResult.CONTINUE;
+    Action STOP = ctx -> ActionResult.STOP;
 
     ActionResult execute(EvalContext ctx);
 
     static void executeAll(@Nullable List<Action> actions, EvalContext ctx) {
-        if (actions == null || actions.isEmpty()) {
-            return;
-        }
-        executeSequence(actions, 0, ctx);
+        executeAllResult(actions, ctx);
     }
 
-    static void executeSequence(List<Action> actions, int startIndex, EvalContext ctx) {
+    static ActionResult executeAllResult(@Nullable List<Action> actions, EvalContext ctx) {
+        if (actions == null || actions.isEmpty()) {
+            return ActionResult.CONTINUE;
+        }
+        return executeSequence(actions, 0, ctx);
+    }
+
+    static ActionResult executeSequence(List<Action> actions, int startIndex, EvalContext ctx) {
         for (int i = startIndex; i < actions.size(); i++) {
             Action action = actions.get(i);
-            if (action == null) {
-                continue;
-            }
+            if (action == null) continue;
             ActionResult res = action.execute(ctx);
-            if (res instanceof ActionResult.Stop) {
-                return;
+            if (res instanceof ActionResult.Stop || res instanceof ActionResult.Fail) {
+                return res;
             }
             if (res instanceof ActionResult.Delay delay) {
                 int nextIdx = i + 1;
                 if (nextIdx >= actions.size()) {
-                    return;
+                    return res;
                 }
-                Plugin plugin = ctx.plugin();
-                if (plugin == null || !plugin.isEnabled() || Bukkit.getServer() == null) {
-                    continue;
-                }
-                Player player = ctx.player();
-                if (player != null) {
-                    player.getScheduler().runDelayed(plugin, t -> {
-                        if (player.isOnline()) {
-                            executeSequence(actions, nextIdx, ctx);
-                        }
-                    }, null, delay.ticks());
-                } else {
-                    Bukkit.getGlobalRegionScheduler().runDelayed(plugin, t ->
-                            executeSequence(actions, nextIdx, ctx), delay.ticks());
-                }
-                return;
+                scheduleResume(ctx, delay.ticks(), () -> executeSequence(actions, nextIdx, ctx));
+                return res;
             }
+        }
+        return ActionResult.CONTINUE;
+    }
+
+    static void scheduleResume(EvalContext ctx, long ticks, Runnable resume) {
+        Plugin plugin = ctx.plugin();
+        if (plugin == null || !plugin.isEnabled() || Bukkit.getServer() == null) {
+            return;
+        }
+        Player player = ctx.player();
+        if (player != null) {
+            player.getScheduler().runDelayed(plugin, _ -> {
+                if (player.isOnline()) resume.run();
+            }, null, ticks);
+        } else {
+            Bukkit.getGlobalRegionScheduler().runDelayed(plugin, _ -> resume.run(), ticks);
         }
     }
 
     static Action compile(@Nullable String raw) {
-        return DEFAULT_REGISTRY.compile(raw);
+        return Registry.core().compile(raw);
     }
 
-    Registry DEFAULT_REGISTRY = new Registry();
-
     final class Registry {
+        private static final Registry CORE = new Registry(null, true);
+
+        private final @Nullable Registry parent;
+        private final boolean immutable;
         private final Map<String, Function<String, Action>> prefixes = new ConcurrentHashMap<>();
         private final Map<String, BiPredicate<EvalContext, String>> conditionEvaluators = new ConcurrentHashMap<>();
+
+        /** Returns the immutable core registry containing only universal built-in primitives. */
+        public static Registry core() {
+            return CORE;
+        }
+
+        /** Creates a standalone mutable registry inheriting only built-in core primitives. */
+        public Registry() {
+            this(CORE, false);
+        }
+
+        private Registry(@Nullable Registry parent, boolean immutable) {
+            this.parent = parent;
+            this.immutable = immutable;
+        }
+
+        /** Creates an isolated child registry that inherits prefixes/conditions from this registry. */
+        public Registry child() {
+            return new Registry(this, false);
+        }
 
         public AutoCloseable registerPrefix(String prefix, BiConsumer<EvalContext, String> handler) {
             Objects.requireNonNull(prefix, "prefix");
             Objects.requireNonNull(handler, "handler");
-            return registerPrefixCompiler(prefix, payload -> ctx -> {
-                handler.accept(ctx, ctx.expand(payload));
-                return ActionResult.CONTINUE;
+            return registerPrefixCompiler(prefix, payload -> {
+                if (!hasDynamicToken(payload)) {
+                    return ctx -> {
+                        handler.accept(ctx, payload);
+                        return ActionResult.CONTINUE;
+                    };
+                }
+                return ctx -> {
+                    handler.accept(ctx, ctx.expand(payload));
+                    return ActionResult.CONTINUE;
+                };
             });
         }
 
         public AutoCloseable registerPrefixCompiler(String prefix, Function<String, Action> compiler) {
+            if (immutable) {
+                throw new UnsupportedOperationException("Cannot mutate Action.Registry.core(); use core().child() for scoped bindings");
+            }
             String key = prefix.trim().toLowerCase(Locale.ROOT);
             Objects.requireNonNull(compiler, "compiler");
             prefixes.put(key, compiler);
@@ -105,6 +147,9 @@ public interface Action {
         }
 
         public AutoCloseable registerCondition(String prefix, BiPredicate<EvalContext, String> evaluator) {
+            if (immutable) {
+                throw new UnsupportedOperationException("Cannot mutate Action.Registry.core(); use core().child() for scoped bindings");
+            }
             String key = prefix.trim().toLowerCase(Locale.ROOT);
             Objects.requireNonNull(evaluator, "evaluator");
             conditionEvaluators.put(key, evaluator);
@@ -112,11 +157,20 @@ public interface Action {
         }
 
         public Map<String, BiPredicate<EvalContext, String>> conditionEvaluators() {
-            return conditionEvaluators;
+            if (parent == null) {
+                return conditionEvaluators;
+            }
+            Map<String, BiPredicate<EvalContext, String>> merged = new LinkedHashMap<>(parent.conditionEvaluators());
+            merged.putAll(conditionEvaluators);
+            return merged;
         }
 
         public ConditionExpr compileCondition(@Nullable String expression) {
-            return ConditionExpr.compile(expression, conditionEvaluators);
+            return ConditionExpr.compile(expression, conditionEvaluators());
+        }
+
+        public ReactionPlan compilePlan(@Nullable List<ReactionSpec> specs) {
+            return ReactionPlan.compile(specs, this);
         }
 
         public Action compile(@Nullable String raw) {
@@ -124,24 +178,9 @@ public interface Action {
                 return NOOP;
             }
             String trimmed = raw.trim();
-            if (trimmed.regionMatches(true, 0, "[IF ", 0, 4)) {
-                int close = trimmed.indexOf(']');
-                if (close > 4 && close + 1 < trimmed.length()) {
-                    String condText = trimmed.substring(4, close).trim();
-                    String innerRaw = trimmed.substring(close + 1).trim();
-                    ConditionExpr cond = compileCondition(condText);
-                    Action inner = compile(innerRaw);
-                    return ctx -> cond.test(ctx) ? inner.execute(ctx) : ActionResult.CONTINUE;
-                }
-            }
-
-            if (trimmed.startsWith("[")) {
-                int close = trimmed.indexOf(']');
-                if (close > 1) {
-                    String tag = trimmed.substring(1, close).trim().toLowerCase(Locale.ROOT);
-                    String payload = trimmed.substring(close + 1).trim();
-                    return compileTyped(tag, payload);
-                }
+            String lower = trimmed.toLowerCase(Locale.ROOT);
+            if ("return".equals(lower) || "break".equals(lower)) {
+                return STOP;
             }
 
             int colon = trimmed.indexOf(':');
@@ -151,10 +190,13 @@ public interface Action {
                 return compileTyped(prefix, payload);
             }
 
-            Function<String, Action> bareCustom = prefixes.get(trimmed.toLowerCase(Locale.ROOT));
+            Function<String, Action> bareCustom = findPrefixCompiler(lower);
             if (bareCustom != null) {
                 Action compiled = bareCustom.apply("");
                 return compiled != null ? compiled : NOOP;
+            }
+            if ("close".equals(lower) || "close-inv".equals(lower)) {
+                return compileTyped("close", "");
             }
             return compileTyped("command", trimmed);
         }
@@ -164,6 +206,14 @@ public interface Action {
                 return List.of();
             }
             return lines.stream().map(this::compile).toList();
+        }
+
+        private @Nullable Function<String, Action> findPrefixCompiler(String key) {
+            for (Registry cur = this; cur != null; cur = cur.parent) {
+                Function<String, Action> found = cur.prefixes.get(key);
+                if (found != null) return found;
+            }
+            return null;
         }
 
         private Action compileTyped(String prefix, String payload) {
@@ -176,14 +226,20 @@ public interface Action {
                 case "title" -> "title";
                 case "bossbar" -> "bossbar";
                 case "delay", "wait" -> "delay";
+                case "close", "close-inv" -> "close";
+                case "broadcast", "bc" -> "broadcast";
+                case "give-exp", "give_exp", "exp" -> "give-exp";
+                case "particle" -> "particle";
+                case "return", "break" -> "return";
                 default -> prefix;
             };
-            Function<String, Action> custom = prefixes.get(norm);
+            Function<String, Action> custom = findPrefixCompiler(norm);
             if (custom != null) {
                 Action compiled = custom.apply(payload);
                 return compiled != null ? compiled : NOOP;
             }
             return switch (norm) {
+                case "return" -> STOP;
                 case "sound" -> {
                     SoundSpec spec = SoundSpec.parse(payload);
                     yield ctx -> {
@@ -265,32 +321,128 @@ public interface Action {
                 }
                 case "delay" -> {
                     long ticks = Math.max(1L, parseLong(payload, 20L));
-                    yield ctx -> ActionResult.delay(ticks);
+                    ActionResult delayResult = ActionResult.delay(ticks);
+                    yield ctx -> delayResult;
                 }
-                case "command" -> ctx -> {
+                case "close" -> ctx -> {
                     Player p = ctx.player();
-                    if (p == null || Bukkit.getServer() == null) return ActionResult.CONTINUE;
-                    String cmd = stripLeadingSlash(ctx.expand(payload));
-                    if (!cmd.isEmpty()) {
-                        p.performCommand(cmd);
-                    }
+                    if (p != null) p.closeInventory();
                     return ActionResult.CONTINUE;
                 };
-                case "console" -> ctx -> {
-                    if (Bukkit.getServer() == null) return ActionResult.CONTINUE;
-                    String cmd = stripLeadingSlash(ctx.expand(payload));
-                    if (cmd.isEmpty()) return ActionResult.CONTINUE;
-                    Plugin plugin = ctx.plugin();
-                    if (plugin != null && plugin.isEnabled()) {
-                        Bukkit.getGlobalRegionScheduler().execute(plugin, () ->
-                                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd));
-                    } else {
-                        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
+                case "broadcast" -> {
+                    CompiledMessage compiled = CompiledMessage.compile(payload);
+                    yield ctx -> {
+                        if (Bukkit.getServer() == null) return ActionResult.CONTINUE;
+                        Player p = ctx.player();
+                        Component msg = compiled.renderWithPrefix(ctx.locale(), null, null, p, p, ctx.tagResolver());
+                        if (!msg.equals(Component.empty())) {
+                            for (Player online : Bukkit.getOnlinePlayers()) {
+                                online.sendMessage(msg);
+                            }
+                        }
+                        return ActionResult.CONTINUE;
+                    };
+                }
+                case "give-exp" -> {
+                    if (!hasDynamicToken(payload)) {
+                        int exp = (int) parseLong(payload, 0L);
+                        yield exp == 0 ? NOOP : ctx -> {
+                            Player p = ctx.player();
+                            if (p != null) p.giveExp(exp);
+                            return ActionResult.CONTINUE;
+                        };
                     }
-                    return ActionResult.CONTINUE;
-                };
+                    yield ctx -> {
+                        Player p = ctx.player();
+                        if (p != null) {
+                            int exp = (int) parseLong(ctx.expand(payload), 0L);
+                            if (exp != 0) p.giveExp(exp);
+                        }
+                        return ActionResult.CONTINUE;
+                    };
+                }
+                case "particle" -> {
+                    if (!hasDynamicToken(payload)) {
+                        String[] parts = payload.split("[: ,]+");
+                        Particle resolved = null;
+                        int count = 8;
+                        if (parts.length > 0) {
+                            try {
+                                resolved = Particle.valueOf(parts[0].trim().toUpperCase(Locale.ROOT));
+                                count = parts.length >= 2 ? (int) Math.max(1, parseLong(parts[1], 8)) : 8;
+                            } catch (IllegalArgumentException ignored) {}
+                        }
+                        if (resolved == null) yield NOOP;
+                        Particle finalParticle = resolved;
+                        int finalCount = count;
+                        yield ctx -> {
+                            Player p = ctx.player();
+                            if (p != null) {
+                                p.getWorld().spawnParticle(finalParticle, p.getLocation().add(0, 1.0, 0), finalCount, 0.35, 0.35, 0.35, 0.02);
+                            }
+                            return ActionResult.CONTINUE;
+                        };
+                    }
+                    yield ctx -> {
+                        Player p = ctx.player();
+                        if (p == null) return ActionResult.CONTINUE;
+                        String[] parts = ctx.expand(payload).split("[: ,]+");
+                        if (parts.length > 0) {
+                            try {
+                                Particle particle = Particle.valueOf(parts[0].trim().toUpperCase(Locale.ROOT));
+                                int count = parts.length >= 2 ? (int) Math.max(1, parseLong(parts[1], 8)) : 8;
+                                p.getWorld().spawnParticle(particle, p.getLocation().add(0, 1.0, 0), count, 0.35, 0.35, 0.35, 0.02);
+                            } catch (IllegalArgumentException ignored) {}
+                        }
+                        return ActionResult.CONTINUE;
+                    };
+                }
+                case "command" -> {
+                    if (!hasDynamicToken(payload)) {
+                        String cmd = stripLeadingSlash(payload);
+                        yield cmd.isEmpty() ? NOOP : ctx -> {
+                            Player p = ctx.player();
+                            if (p != null && Bukkit.getServer() != null) p.performCommand(cmd);
+                            return ActionResult.CONTINUE;
+                        };
+                    }
+                    yield ctx -> {
+                        Player p = ctx.player();
+                        if (p == null || Bukkit.getServer() == null) return ActionResult.CONTINUE;
+                        String cmd = stripLeadingSlash(ctx.expand(payload));
+                        if (!cmd.isEmpty()) p.performCommand(cmd);
+                        return ActionResult.CONTINUE;
+                    };
+                }
+                case "console" -> {
+                    if (!hasDynamicToken(payload)) {
+                        String cmd = stripLeadingSlash(payload);
+                        yield cmd.isEmpty() ? NOOP : ctx -> dispatchConsole(ctx, cmd);
+                    }
+                    yield ctx -> {
+                        if (Bukkit.getServer() == null) return ActionResult.CONTINUE;
+                        String cmd = stripLeadingSlash(ctx.expand(payload));
+                        return cmd.isEmpty() ? ActionResult.CONTINUE : dispatchConsole(ctx, cmd);
+                    };
+                }
                 default -> NOOP;
             };
+        }
+
+        private static ActionResult dispatchConsole(EvalContext ctx, String cmd) {
+            if (Bukkit.getServer() == null) return ActionResult.CONTINUE;
+            Plugin plugin = ctx.plugin();
+            if (plugin != null && plugin.isEnabled()) {
+                Bukkit.getGlobalRegionScheduler().execute(plugin, () ->
+                        Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd));
+            } else {
+                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), cmd);
+            }
+            return ActionResult.CONTINUE;
+        }
+
+        private static boolean hasDynamicToken(String s) {
+            return s != null && (s.indexOf('{') >= 0 || s.indexOf('%') >= 0);
         }
 
         private static long parseLong(String s, long fallback) {

@@ -1,0 +1,924 @@
+package com.aether.database.apt;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
+import javax.annotation.processing.AbstractProcessor;
+import javax.annotation.processing.RoundEnvironment;
+import javax.annotation.processing.SupportedAnnotationTypes;
+import javax.annotation.processing.SupportedSourceVersion;
+import javax.lang.model.SourceVersion;
+import javax.lang.model.element.AnnotationMirror;
+import javax.lang.model.element.AnnotationValue;
+import javax.lang.model.element.Element;
+import javax.lang.model.element.ElementKind;
+import javax.lang.model.element.RecordComponentElement;
+import javax.lang.model.element.TypeElement;
+import javax.lang.model.type.ArrayType;
+import javax.lang.model.type.DeclaredType;
+import javax.lang.model.type.TypeMirror;
+import javax.tools.Diagnostic;
+
+@SupportedAnnotationTypes("com.aether.database.annotation.Table")
+@SupportedSourceVersion(SourceVersion.RELEASE_25)
+public final class AetherTableProcessor extends AbstractProcessor {
+    private static final String ANNOTATIONS = "com.aether.database.annotation.";
+    private static final String REGISTRY_CODEC = "com.aether.database.annotation.Codec.RegistryCodec";
+
+    private static final Map<String, String> BOXED = Map.of(
+            "boolean", "Boolean", "int", "Integer", "long", "Long", "double", "Double", "float", "Float");
+
+    private static final Set<String> BUILTIN_TYPES = Set.of(
+            "boolean", "int", "long", "double", "float",
+            "java.lang.Boolean", "java.lang.Integer", "java.lang.Long", "java.lang.Double", "java.lang.Float",
+            "java.lang.String", "byte[]",
+            "java.util.UUID", "java.time.Instant", "java.time.LocalDate", "java.math.BigInteger", "java.math.BigDecimal"
+    );
+
+    private static final Set<String> NUMERIC_BOXED = Set.of(
+            "Integer", "Long", "Double", "Float",
+            "java.lang.Integer", "java.lang.Long", "java.lang.Double", "java.lang.Float",
+            "java.math.BigInteger", "java.math.BigDecimal"
+    );
+
+    @Override
+    public boolean process(Set<? extends TypeElement> annotations, RoundEnvironment round) {
+        for (TypeElement annotation : annotations) {
+            for (Element element : round.getElementsAnnotatedWith(annotation)) {
+                try {
+                    require(element.getKind() == ElementKind.RECORD, "@Table requires a record");
+                    generate((TypeElement) element);
+                } catch (IOException | IllegalArgumentException ex) {
+                    processingEnv.getMessager().printMessage(Diagnostic.Kind.ERROR, ex.getMessage(), element);
+                }
+            }
+        }
+        return true;
+    }
+
+    private void generate(TypeElement row) throws IOException {
+        require(row.getTypeParameters().isEmpty(), "@Table does not support generic records");
+        String pkg = processingEnv.getElementUtils().getPackageOf(row).getQualifiedName().toString();
+        require(!pkg.isEmpty(), "@Table requires a named package");
+        String simple = row.getSimpleName().toString();
+        String rowType = row.getQualifiedName().toString();
+        String tableType = simple + "Table";
+
+        AnnotationMirror table = annotation(row, "Table");
+        String tableName = identifier(value(table, "value", ""));
+        String charset = identifier(value(table, "charset", "utf8mb4"));
+        boolean withoutRowId = flag(table, "withoutRowId", false);
+
+        List<Field> fields = new ArrayList<>();
+        Node root = expand(row, "", "", false, "", new HashSet<>(), fields);
+        List<Field> ids = fields.stream().filter(Field::key).toList();
+        require(!ids.isEmpty(), "@Table requires at least one @Id");
+        long generated = fields.stream().filter(Field::generated).count();
+        require(generated == 0 || (ids.size() == 1 && !withoutRowId),
+                "Generated primary keys require a single @Id and a rowid table");
+        List<Field> versions = fields.stream().filter(Field::version).toList();
+        require(versions.size() <= 1, "Only one @Version is allowed");
+
+        var byName = new LinkedHashMap<String, Field>();
+        for (var field : fields) {
+            require(byName.put(field.name(), field) == null, "Duplicate SQL column: " + field.name());
+        }
+        Set<String> names = byName.keySet();
+
+        String idType = ids.size() == 1 ? ids.getFirst().colValueType() : tableType + ".Key";
+        List<Field> inserts = fields.stream().filter(f -> !f.generated()).toList();
+        List<Field> updates = inserts.stream().filter(f -> !f.key() && f.updatable()).toList();
+
+        StringBuilder source = new StringBuilder(4096)
+                .append("// Auto-generated by aether-database-apt — DO NOT EDIT\n")
+                .append("package ").append(pkg).append(";\n\n")
+                .append("import com.aether.database.*;\n")
+                .append("import java.sql.*;\n")
+                .append("import java.util.List;\n\n")
+                .append("public final class ").append(tableType).append(" implements TableMeta<")
+                .append(rowType).append(", ").append(idType).append("> {\n")
+                .append("    public static final ").append(tableType).append(" INSTANCE = new ")
+                .append(tableType).append("();\n")
+                .append("    private ").append(tableType).append("() {}\n\n");
+
+        if (ids.size() > 1) {
+            source.append("    public record Key(").append(ids.stream()
+                    .map(f -> f.colValueType() + " " + f.name()).collect(Collectors.joining(", "))).append(") {}\n\n");
+        }
+
+        // Static codec constants for zero-lookup custom & enum codecs
+        for (Field field : fields) {
+            if (field.codecExpr() != null) {
+                source.append("    private static final SqlCodec<").append(field.colValueType()).append("> ")
+                        .append(field.codecConst()).append(" = ").append(field.codecExpr()).append(";\n");
+            }
+        }
+        if (fields.stream().anyMatch(f -> f.codecExpr() != null)) {
+            source.append('\n');
+        }
+
+        // Typed column metadata constants
+        for (Field field : fields) {
+            appendColConstant(source, rowType, field);
+        }
+
+        source.append("\n    private static final List<Col<").append(rowType).append(", ?>> COLUMNS = List.of(")
+                .append(fields.stream().map(Field::constant).collect(Collectors.joining(", "))).append(");\n")
+                .append("    public static final String ALL_COLUMNS_SQL = ")
+                .append(literal(String.join(", ", names))).append(";\n")
+                .append("    public static final String INSERT_COLUMNS_SQL = ")
+                .append(literal(inserts.stream().map(Field::name).collect(Collectors.joining(", ")))).append(";\n\n")
+                .append("    @Override public String name() { return ").append(literal(tableName)).append("; }\n")
+                .append("    @Override public String charset() { return ").append(literal(charset)).append("; }\n")
+                .append("    @Override public boolean withoutRowId() { return ").append(withoutRowId).append("; }\n")
+                .append("    @Override public List<Col<").append(rowType).append(", ?>> columns() { return COLUMNS; }\n")
+                .append("    @Override public String allColumnsSql() { return ALL_COLUMNS_SQL; }\n")
+                .append("    @Override public String insertColumnsSql() { return INSERT_COLUMNS_SQL; }\n");
+
+        appendConstraints(source, row, fields, names);
+
+        // Zero-reflection, zero-boxing readRow with short-circuit @Nullable @Embedded
+        source.append("\n    @Override\n    public ").append(rowType)
+                .append(" readRow(ResultSet rows, int offset, SqlCodecRegistry codecs) throws SQLException {\n");
+        int[] counter = {0};
+        String rootExpr = emitReadNode(source, root, "        ", counter);
+        source.append("        return ").append(rootExpr).append(";\n    }\n");
+
+        // Zero-reflection, zero-boxing bindId
+        source.append("\n    @Override\n    public void bindId(PreparedStatement ps, int offset, ")
+                .append(idType).append(" id, SqlCodecRegistry codecs) throws SQLException {\n");
+        for (int i = 0; i < ids.size(); i++) {
+            Field id = ids.get(i);
+            String expr = ids.size() == 1 ? "id" : "id." + id.name() + "()";
+            emitBindValue(source, "        ", id, "offset + " + (i + 1), expr, false);
+        }
+        source.append("    }\n");
+
+        // Zero-reflection, zero-boxing bindInsert
+        source.append("\n    @Override\n    public int bindInsert(PreparedStatement ps, int offset, ")
+                .append(rowType).append(" row, SqlCodecRegistry codecs) throws SQLException {\n");
+        int[] bindIdx = {0};
+        emitBindNode(source, root, "row", "        ", bindIdx, false, false, counter);
+        source.append("        return offset + ").append(bindIdx[0]).append(";\n    }\n");
+
+        // Zero-reflection bindOptimisticUpdate when @Version is present
+        if (!versions.isEmpty()) {
+            Field ver = versions.getFirst();
+            source.append("\n    @Override\n    public void bindOptimisticUpdate(PreparedStatement ps, ")
+                    .append(rowType).append(" before, ").append(rowType)
+                    .append(" after, SqlCodecRegistry codecs) throws SQLException {\n");
+            int idx = 0;
+            for (Field f : updates) {
+                idx++;
+                emitBindColumnFromRow(source, "        ", f, Integer.toString(idx), "after");
+            }
+            for (Field id : ids) {
+                idx++;
+                emitBindColumnFromRow(source, "        ", id, Integer.toString(idx), "before");
+            }
+            idx++;
+            emitBindColumnFromRow(source, "        ", ver, Integer.toString(idx), "before");
+            source.append("    }\n");
+        }
+
+        source.append("}\n");
+
+        try (var out = processingEnv.getFiler().createSourceFile(pkg + "." + tableType, row).openWriter()) {
+            out.append(source);
+        }
+    }
+
+    private void appendColConstant(StringBuilder source, String rowType, Field field) {
+        String codecRef = field.codecExpr() != null ? field.codecConst() : "null";
+        String getter = "row -> " + field.getter("row");
+        String commonTail = getter + ", " + codecRef + ", " + literal(field.ddl()) + ", "
+                + field.nullable() + ", " + field.key() + ", " + field.generated() + ", "
+                + field.updatable() + ", " + field.version() + ", " + literal(field.defaultSql()) + ");\n";
+
+        if (field.codecExpr() == null && !field.registryCodec()) {
+            String valueType = field.colValueType();
+            if (valueType.equals("java.lang.String")) {
+                source.append("    public static final StringCol<").append(rowType).append("> ")
+                        .append(field.constant()).append(" = new StringCol<>(").append(literal(field.name())).append(", ")
+                        .append(commonTail);
+                return;
+            }
+            if (valueType.equals("Boolean") || valueType.equals("java.lang.Boolean")) {
+                source.append("    public static final BoolCol<").append(rowType).append("> ")
+                        .append(field.constant()).append(" = new BoolCol<>(").append(literal(field.name())).append(", ")
+                        .append(commonTail);
+                return;
+            }
+            if (valueType.equals("java.util.UUID")) {
+                source.append("    public static final UuidCol<").append(rowType).append("> ")
+                        .append(field.constant()).append(" = new UuidCol<>(").append(literal(field.name())).append(", ")
+                        .append(commonTail);
+                return;
+            }
+            if (valueType.equals("java.time.Instant")) {
+                source.append("    public static final InstantCol<").append(rowType).append("> ")
+                        .append(field.constant()).append(" = new InstantCol<>(").append(literal(field.name())).append(", ")
+                        .append(commonTail);
+                return;
+            }
+            if (NUMERIC_BOXED.contains(valueType)) {
+                source.append("    public static final NumericCol<").append(rowType).append(", ").append(valueType)
+                        .append("> ").append(field.constant()).append(" = new NumericCol<>(")
+                        .append(literal(field.name())).append(", ").append(field.classType()).append(".class, ")
+                        .append(commonTail);
+                return;
+            }
+        }
+        source.append("    public static final Col<").append(rowType).append(", ").append(field.colValueType())
+                .append("> ").append(field.constant()).append(" = new Col<>(")
+                .append(literal(field.name())).append(", ").append(field.classType()).append(".class, ")
+                .append(commonTail);
+    }
+
+    private String emitReadNode(StringBuilder source, Node node, String indent, int[] counter) {
+        if (node.field() != null) {
+            return emitReadField(source, indent, node.field(), counter);
+        }
+        if (!node.optional()) {
+            List<String> args = new ArrayList<>(node.children().size());
+            for (Node child : node.children()) {
+                args.add(emitReadNode(source, child, indent, counter));
+            }
+            return "new " + node.type() + "(" + String.join(", ", args) + ")";
+        }
+        // Short-circuit @Nullable @Embedded: probe first leaf before reading remaining columns or allocating object
+        Field probe = node.firstLeaf();
+        String varName = "_emb" + (++counter[0]);
+        String probeVar = "_p" + (++counter[0]);
+        boolean primitiveProbe = probe.primitiveInRecord();
+        if (primitiveProbe) {
+            emitRawPrimitiveRead(source, indent, probe, probeVar);
+            source.append(indent).append(node.type()).append(' ').append(varName).append(";\n")
+                    .append(indent).append("if (rows.wasNull()) {\n")
+                    .append(indent).append("    ").append(varName).append(" = null;\n")
+                    .append(indent).append("} else {\n");
+        } else {
+            emitReadLeafIntoVar(source, indent, probe, probeVar, true);
+            source.append(indent).append(node.type()).append(' ').append(varName).append(";\n")
+                    .append(indent).append("if (").append(probeVar).append(" == null) {\n")
+                    .append(indent).append("    ").append(varName).append(" = null;\n")
+                    .append(indent).append("} else {\n");
+        }
+        String innerIndent = indent + "    ";
+        List<String> args = new ArrayList<>(node.children().size());
+        for (Node child : node.children()) {
+            if (child.field() == probe) {
+                args.add(probe.optionalWrapped() ? "java.util.Optional.of(" + probeVar + ")" : probeVar);
+            } else {
+                args.add(emitReadNodeWithKnownProbe(source, child, innerIndent, counter, probe, probeVar));
+            }
+        }
+        source.append(innerIndent).append(varName).append(" = new ").append(node.type())
+                .append('(').append(String.join(", ", args)).append(");\n")
+                .append(indent).append("}\n");
+        return varName;
+    }
+
+    private String emitReadNodeWithKnownProbe(
+            StringBuilder source, Node node, String indent, int[] counter, Field probe, String probeVar
+    ) {
+        if (node.field() != null) {
+            if (node.field() == probe) {
+                return probe.optionalWrapped() ? "java.util.Optional.of(" + probeVar + ")" : probeVar;
+            }
+            return emitReadField(source, indent, node.field(), counter);
+        }
+        if (!node.optional() && node.containsField(probe)) {
+            List<String> args = new ArrayList<>(node.children().size());
+            for (Node child : node.children()) {
+                args.add(emitReadNodeWithKnownProbe(source, child, indent, counter, probe, probeVar));
+            }
+            return "new " + node.type() + "(" + String.join(", ", args) + ")";
+        }
+        return emitReadNode(source, node, indent, counter);
+    }
+
+    private String emitReadField(StringBuilder source, String indent, Field field, int[] counter) {
+        String varName = "v" + field.colIndex();
+        emitReadLeafIntoVar(source, indent, field, varName, false);
+        return varName;
+    }
+
+    private void emitRawPrimitiveRead(StringBuilder source, String indent, Field field, String varName) {
+        String idx = "offset + " + field.colIndex();
+        String type = field.erasedValueType();
+        String call = switch (type) {
+            case "int" -> "rows.getInt(" + idx + ")";
+            case "long" -> "rows.getLong(" + idx + ")";
+            case "double" -> "rows.getDouble(" + idx + ")";
+            case "float" -> "rows.getFloat(" + idx + ")";
+            case "boolean" -> "codecs.readBoolean(rows, " + idx + ")";
+            default -> throw new IllegalStateException("Expected primitive type: " + type);
+        };
+        source.append(indent).append(type).append(' ').append(varName).append(" = ").append(call).append(";\n");
+    }
+
+    private void emitReadLeafIntoVar(
+            StringBuilder source, String indent, Field field, String varName, boolean unwrapOptional
+    ) {
+        String idx = "offset + " + field.colIndex();
+        String valueType = field.erasedValueType();
+
+        // Non-null primitive component directly into primitive local (ZERO boxing!)
+        if (field.primitiveInRecord()) {
+            emitRawPrimitiveRead(source, indent, field, varName);
+            return;
+        }
+
+        String rawExpr;
+        if (field.codecExpr() != null) {
+            rawExpr = field.codecConst() + ".read(rows, " + idx + ")";
+        } else if (field.registryCodec()) {
+            rawExpr = "codecs.get(" + field.classType() + ".class).read(rows, " + idx + ")";
+        } else {
+            rawExpr = switch (valueType) {
+                case "java.lang.String" -> "rows.getString(" + idx + ")";
+                case "byte[]" -> "rows.getBytes(" + idx + ")";
+                case "java.util.UUID" -> "codecs.readUuid(rows, " + idx + ")";
+                case "java.time.Instant" -> field.nullable()
+                        ? "codecs.readInstant(rows, " + idx + ")"
+                        : "codecs.readInstantNotNull(rows, " + idx + ")";
+                case "java.time.LocalDate" -> "codecs.readLocalDate(rows, " + idx + ")";
+                case "java.math.BigInteger" -> "codecs.readBigInteger(rows, " + idx + ")";
+                case "java.math.BigDecimal" -> "codecs.readBigDecimal(rows, " + idx + ")";
+                case "java.lang.Integer" -> {
+                    String tmp = "_r" + field.colIndex();
+                    source.append(indent).append("int ").append(tmp).append(" = rows.getInt(").append(idx).append(");\n");
+                    yield "rows.wasNull() ? null : Integer.valueOf(" + tmp + ")";
+                }
+                case "java.lang.Long" -> {
+                    String tmp = "_r" + field.colIndex();
+                    source.append(indent).append("long ").append(tmp).append(" = rows.getLong(").append(idx).append(");\n");
+                    yield "rows.wasNull() ? null : Long.valueOf(" + tmp + ")";
+                }
+                case "java.lang.Double" -> {
+                    String tmp = "_r" + field.colIndex();
+                    source.append(indent).append("double ").append(tmp).append(" = rows.getDouble(").append(idx).append(");\n");
+                    yield "rows.wasNull() ? null : Double.valueOf(" + tmp + ")";
+                }
+                case "java.lang.Float" -> {
+                    String tmp = "_r" + field.colIndex();
+                    source.append(indent).append("float ").append(tmp).append(" = rows.getFloat(").append(idx).append(");\n");
+                    yield "rows.wasNull() ? null : Float.valueOf(" + tmp + ")";
+                }
+                case "java.lang.Boolean" -> "codecs.readBooleanNullable(rows, " + idx + ")";
+                default -> field.constant() + ".read(rows, " + idx + ", codecs)";
+            };
+        }
+
+        if (field.optionalWrapped() && !unwrapOptional) {
+            source.append(indent).append("java.util.Optional<").append(field.colValueType()).append("> ")
+                    .append(varName).append(" = java.util.Optional.ofNullable(").append(rawExpr).append(");\n");
+        } else {
+            source.append(indent).append(field.colValueType()).append(' ').append(varName)
+                    .append(" = ").append(rawExpr).append(";\n");
+        }
+    }
+
+    private void emitBindNode(
+            StringBuilder source, Node node, String holderExpr, String indent,
+            int[] bindIdx, boolean includeGenerated, boolean insideNullCheck, int[] counter
+    ) {
+        if (node.field() != null) {
+            Field field = node.field();
+            if (!includeGenerated && field.generated()) {
+                return;
+            }
+            int pos = ++bindIdx[0];
+            String access = holderExpr + "." + field.componentName() + "()";
+            if (field.optionalWrapped()) {
+                String optVar = "_opt" + (++counter[0]);
+                source.append(indent).append("var ").append(optVar).append(" = ").append(access).append(";\n");
+                access = "(" + optVar + " == null ? null : " + optVar + ".orElse(null))";
+            }
+            emitBindValue(source, indent, field, "offset + " + pos, access, insideNullCheck);
+            return;
+        }
+        if (node.componentName() == null) {
+            // Root record
+            for (Node child : node.children()) {
+                emitBindNode(source, child, holderExpr, indent, bindIdx, includeGenerated, false, counter);
+            }
+            return;
+        }
+        String localVar = "_e" + (++counter[0]);
+        source.append(indent).append(node.type()).append(' ').append(localVar)
+                .append(" = ").append(holderExpr).append('.').append(node.componentName()).append("();\n");
+        if (node.optional()) {
+            List<Field> leaves = new ArrayList<>();
+            node.collectLeaves(leaves);
+            List<Field> activeLeaves = leaves.stream().filter(f -> includeGenerated || !f.generated()).toList();
+            int startIdx = bindIdx[0];
+            source.append(indent).append("if (").append(localVar).append(" == null) {\n");
+            int nullPos = startIdx;
+            for (Field leaf : activeLeaves) {
+                nullPos++;
+                emitSetNull(source, indent + "    ", leaf, "offset + " + nullPos);
+            }
+            source.append(indent).append("} else {\n");
+            for (Node child : node.children()) {
+                emitBindNode(source, child, localVar, indent + "    ", bindIdx, includeGenerated, true, counter);
+            }
+            source.append(indent).append("}\n");
+        } else {
+            for (Node child : node.children()) {
+                emitBindNode(source, child, localVar, indent, bindIdx, includeGenerated, insideNullCheck, counter);
+            }
+        }
+    }
+
+    private void emitBindColumnFromRow(StringBuilder source, String indent, Field field, String idxExpr, String rowVar) {
+        String expr = field.getter(rowVar);
+        emitBindValue(source, indent, field, idxExpr, expr, false);
+    }
+
+    private void emitBindValue(
+            StringBuilder source, String indent, Field field, String idxExpr, String valueExpr, boolean guaranteedNonNullHolder
+    ) {
+        boolean effectivelyPrimitive = field.primitiveInRecord() && (guaranteedNonNullHolder || !field.nullable());
+        if (field.codecExpr() != null) {
+            source.append(indent).append(field.codecConst()).append(".write(ps, ").append(idxExpr)
+                    .append(", ").append(valueExpr).append(");\n");
+            return;
+        }
+        if (field.registryCodec()) {
+            source.append(indent).append("codecs.get(").append(field.classType()).append(".class).write(ps, ")
+                    .append(idxExpr).append(", ").append(valueExpr).append(");\n");
+            return;
+        }
+        String t = field.erasedValueType();
+        if (effectivelyPrimitive) {
+            switch (t) {
+                case "int" -> source.append(indent).append("ps.setInt(").append(idxExpr).append(", ").append(valueExpr).append(");\n");
+                case "long" -> source.append(indent).append("ps.setLong(").append(idxExpr).append(", ").append(valueExpr).append(");\n");
+                case "double" -> source.append(indent).append("ps.setDouble(").append(idxExpr).append(", ").append(valueExpr).append(");\n");
+                case "float" -> source.append(indent).append("ps.setFloat(").append(idxExpr).append(", ").append(valueExpr).append(");\n");
+                case "boolean" -> source.append(indent).append("codecs.writeBoolean(ps, ").append(idxExpr).append(", ").append(valueExpr).append(");\n");
+                default -> throw new IllegalStateException("Unexpected primitive: " + t);
+            }
+            return;
+        }
+        switch (t) {
+            case "java.util.UUID" -> source.append(indent).append("codecs.writeUuid(ps, ").append(idxExpr)
+                    .append(", ").append(valueExpr).append(");\n");
+            case "java.time.Instant" -> source.append(indent).append("codecs.writeInstant(ps, ").append(idxExpr)
+                    .append(", ").append(valueExpr).append(");\n");
+            case "java.time.LocalDate" -> source.append(indent).append("codecs.writeLocalDate(ps, ").append(idxExpr)
+                    .append(", ").append(valueExpr).append(");\n");
+            case "java.math.BigInteger" -> source.append(indent).append("codecs.writeBigInteger(ps, ").append(idxExpr)
+                    .append(", ").append(valueExpr).append(");\n");
+            case "java.math.BigDecimal" -> source.append(indent).append("codecs.writeBigDecimal(ps, ").append(idxExpr)
+                    .append(", ").append(valueExpr).append(");\n");
+            case "java.lang.Boolean", "boolean" -> source.append(indent).append("codecs.writeBooleanNullable(ps, ")
+                    .append(idxExpr).append(", ").append(valueExpr).append(");\n");
+            case "java.lang.String" -> {
+                if (field.nullable()) {
+                    String v = "_s" + field.colIndex();
+                    source.append(indent).append("String ").append(v).append(" = ").append(valueExpr).append(";\n")
+                            .append(indent).append("if (").append(v).append(" == null) ps.setNull(").append(idxExpr)
+                            .append(", Types.VARCHAR); else ps.setString(").append(idxExpr).append(", ").append(v).append(");\n");
+                } else {
+                    source.append(indent).append("ps.setString(").append(idxExpr).append(", ").append(valueExpr).append(");\n");
+                }
+            }
+            case "byte[]" -> {
+                if (field.nullable()) {
+                    String v = "_b" + field.colIndex();
+                    source.append(indent).append("byte[] ").append(v).append(" = ").append(valueExpr).append(";\n")
+                            .append(indent).append("if (").append(v).append(" == null) ps.setNull(").append(idxExpr)
+                            .append(", Types.BINARY); else ps.setBytes(").append(idxExpr).append(", ").append(v).append(");\n");
+                } else {
+                    source.append(indent).append("ps.setBytes(").append(idxExpr).append(", ").append(valueExpr).append(");\n");
+                }
+            }
+            case "java.lang.Integer", "int" -> {
+                String v = "_i" + field.colIndex();
+                source.append(indent).append("Integer ").append(v).append(" = ").append(valueExpr).append(";\n")
+                        .append(indent).append("if (").append(v).append(" == null) ps.setNull(").append(idxExpr)
+                        .append(", Types.INTEGER); else ps.setInt(").append(idxExpr).append(", ").append(v).append(");\n");
+            }
+            case "java.lang.Long", "long" -> {
+                String v = "_l" + field.colIndex();
+                source.append(indent).append("Long ").append(v).append(" = ").append(valueExpr).append(";\n")
+                        .append(indent).append("if (").append(v).append(" == null) ps.setNull(").append(idxExpr)
+                        .append(", Types.BIGINT); else ps.setLong(").append(idxExpr).append(", ").append(v).append(");\n");
+            }
+            case "java.lang.Double", "double" -> {
+                String v = "_d" + field.colIndex();
+                source.append(indent).append("Double ").append(v).append(" = ").append(valueExpr).append(";\n")
+                        .append(indent).append("if (").append(v).append(" == null) ps.setNull(").append(idxExpr)
+                        .append(", Types.DOUBLE); else ps.setDouble(").append(idxExpr).append(", ").append(v).append(");\n");
+            }
+            case "java.lang.Float", "float" -> {
+                String v = "_f" + field.colIndex();
+                source.append(indent).append("Float ").append(v).append(" = ").append(valueExpr).append(";\n")
+                        .append(indent).append("if (").append(v).append(" == null) ps.setNull(").append(idxExpr)
+                        .append(", Types.FLOAT); else ps.setFloat(").append(idxExpr).append(", ").append(v).append(");\n");
+            }
+            default -> source.append(indent).append(field.constant()).append(".bind(ps, ").append(idxExpr)
+                    .append(", ").append(valueExpr).append(", codecs);\n");
+        }
+    }
+
+    private void emitSetNull(StringBuilder source, String indent, Field field, String idxExpr) {
+        if (field.codecExpr() != null) {
+            source.append(indent).append(field.codecConst()).append(".write(ps, ").append(idxExpr).append(", null);\n");
+            return;
+        }
+        if (field.registryCodec()) {
+            source.append(indent).append("codecs.get(").append(field.classType()).append(".class).write(ps, ")
+                    .append(idxExpr).append(", null);\n");
+            return;
+        }
+        String t = field.erasedValueType();
+        switch (t) {
+            case "java.util.UUID" -> source.append(indent).append("codecs.writeUuid(ps, ").append(idxExpr).append(", null);\n");
+            case "java.lang.Boolean", "boolean" -> source.append(indent).append("codecs.writeBooleanNullable(ps, ").append(idxExpr).append(", null);\n");
+            default -> {
+                String sqlType = switch (t) {
+                    case "int", "java.lang.Integer" -> "Types.INTEGER";
+                    case "long", "java.lang.Long", "java.time.Instant" -> "Types.BIGINT";
+                    case "double", "java.lang.Double" -> "Types.DOUBLE";
+                    case "float", "java.lang.Float" -> "Types.FLOAT";
+                    case "byte[]" -> "Types.BINARY";
+                    default -> "Types.VARCHAR";
+                };
+                source.append(indent).append("ps.setNull(").append(idxExpr).append(", ").append(sqlType).append(");\n");
+            }
+        }
+    }
+
+    private Node expand(
+            TypeElement record, String prefix, String path, boolean optional, String nullCheck,
+            Set<TypeElement> stack, List<Field> fields
+    ) {
+        return expand(record, null, prefix, path, optional, nullCheck, stack, fields);
+    }
+
+    private Node expand(
+            TypeElement record, String componentName, String prefix, String path, boolean optional,
+            String nullCheck, Set<TypeElement> stack, List<Field> fields
+    ) {
+        require(stack.add(record), "Recursive @Embedded type: " + record);
+        List<Node> children = new ArrayList<>();
+        for (RecordComponentElement component : record.getRecordComponents()) {
+            String compName = component.getSimpleName().toString();
+            String access = path + "." + compName + "()";
+            boolean nullable = nullable(component);
+            AnnotationMirror embedded = annotation(component, "Embedded");
+            if (embedded != null) {
+                Element type = processingEnv.getTypeUtils().asElement(component.asType());
+                require(type instanceof TypeElement && type.getKind() == ElementKind.RECORD,
+                        "@Embedded requires a record: " + component);
+                require(annotation(component, "Id") == null && annotation(component, "Codec") == null
+                                && annotation(component, "Version") == null,
+                        "@Embedded must declare column annotations on its leaf components");
+                String check = nullCheck + (nullable ? "{ROW}" + access + " == null || " : "");
+                children.add(expand((TypeElement) type, compName, prefix + value(embedded, "prefix", ""),
+                        access, nullable, check, stack, fields));
+            } else {
+                Field field = field(component, prefix, access, nullCheck, nullable, fields.size() + 1);
+                fields.add(field);
+                children.add(new Node(null, compName, List.of(), false, field));
+            }
+        }
+        stack.remove(record);
+        require(!children.isEmpty(), "Persistent records must contain at least one component");
+        return new Node(record.getQualifiedName().toString(), componentName, children, optional, null);
+    }
+
+    private Field field(
+            RecordComponentElement component, String prefix, String access, String nullCheck,
+            boolean nullable, int colIndex
+    ) {
+        AnnotationMirror column = annotation(component, "Column");
+        AnnotationMirror id = annotation(component, "Id");
+        AnnotationMirror custom = annotation(component, "Codec");
+        boolean generated = flag(id, "autoIncrement", false);
+        boolean version = annotation(component, "Version") != null;
+
+        String compName = component.getSimpleName().toString();
+        String name = value(column, "value", "");
+        name = identifier(prefix + (name.isEmpty() ? snake(compName) : name));
+
+        int length = Integer.parseInt(value(column, "length", "255"));
+        require(length > 0, "Column length must be positive: " + name);
+
+        TypeMirror rawType = component.asType();
+        String rawErased = processingEnv.getTypeUtils().erasure(rawType).toString();
+        boolean optionalWrapped = rawErased.equals("java.util.Optional");
+        TypeMirror valueMirror = rawType;
+        if (optionalWrapped) {
+            require(rawType instanceof DeclaredType dt && dt.getTypeArguments().size() == 1,
+                    "Optional column must declare a type argument: " + name);
+            valueMirror = ((DeclaredType) rawType).getTypeArguments().getFirst();
+            nullable = true;
+        }
+
+        String erased = processingEnv.getTypeUtils().erasure(valueMirror).toString();
+        boolean primitiveInRecord = !optionalWrapped && valueMirror.getKind().isPrimitive();
+        String colValueType = BOXED.getOrDefault(erased, valueMirror.toString().replaceAll("@[\\w.]+\\s+", ""));
+        String classType = BOXED.getOrDefault(erased, erased);
+
+        boolean inheritedNull = !nullCheck.isEmpty();
+        boolean sqlNullable = nullable || inheritedNull;
+        require(id == null || !sqlNullable, "@Id cannot be nullable: " + name);
+        require(!generated || erased.equals("long") || erased.equals("java.lang.Long"),
+                "Generated @Id must be long: " + name);
+
+        boolean updatable = flag(column, "updatable", true);
+        require(!version || (!sqlNullable && id == null && updatable
+                        && List.of("long", "int", "java.lang.Long", "java.lang.Integer", "java.time.Instant").contains(erased)),
+                "@Version must be an updatable non-key int, long or Instant: " + name);
+        require(!primitiveInRecord || BOXED.containsKey(erased), "Unsupported primitive SQL type: " + valueMirror);
+        require(!primitiveInRecord || !nullable(component), "Primitive cannot be explicitly nullable: " + name);
+
+        String codecExpr = null;
+        boolean registryCodec = false;
+        Element valueElement = processingEnv.getTypeUtils().asElement(valueMirror);
+        if (custom != null) {
+            String codecClass = value(custom, "value", REGISTRY_CODEC);
+            if (codecClass.equals(REGISTRY_CODEC)) {
+                registryCodec = true;
+            } else {
+                codecExpr = "new " + codecClass + "()";
+            }
+        } else if (valueElement != null && valueElement.getKind() == ElementKind.ENUM) {
+            codecExpr = "SqlCodecRegistry.enumCodec(" + erased + ".values(), "
+                    + value(column, "enumMode", "NAME").equals("ORDINAL") + ")";
+        } else {
+            require(BUILTIN_TYPES.contains(erased),
+                    "Unsupported SQL column type " + valueMirror + " on '" + name
+                            + "'; annotate with @Embedded or @Codec");
+        }
+
+        String ddl = "";
+        if (codecExpr == null && !registryCodec && erased.equals("java.lang.String")) {
+            ddl = switch (value(column, "text", "VARCHAR")) {
+                case "NORMAL" -> "TEXT";
+                case "LONG" -> "LONG_TEXT";
+                default -> "VARCHAR(" + length + ")";
+            };
+        } else if (erased.equals("byte[]") && value(column, "blob", "NORMAL").equals("LONG")) {
+            ddl = "LONG_BLOB";
+        }
+
+        return new Field(
+                component, compName, colIndex, name, erased, colValueType, classType,
+                access, nullCheck, primitiveInRecord, optionalWrapped,
+                codecExpr, registryCodec, ddl, sqlNullable, id != null, generated,
+                updatable, version, value(column, "defaultSql", "")
+        );
+    }
+
+    private void appendConstraints(StringBuilder src, TypeElement row, List<Field> fields, Set<String> names) {
+        List<String> indexes = new ArrayList<>();
+        List<String> unique = new ArrayList<>();
+        List<String> foreign = new ArrayList<>();
+        addIndexes(indexes, row, "", names);
+        for (AnnotationMirror annotation : repeated(row, "Unique")) {
+            unique.add(columns(strings(annotation, "value"), names, false));
+        }
+        for (var field : fields) {
+            addIndexes(indexes, field.element(), field.name(), names);
+            AnnotationMirror fk = annotation(field.element(), "ForeignKey");
+            if (fk != null) {
+                var type = (TypeMirror) property(fk, "target").getValue();
+                Element targetEl = processingEnv.getTypeUtils().asElement(type);
+                require(targetEl instanceof TypeElement && targetEl.getKind() == ElementKind.RECORD,
+                        "@ForeignKey target must be a @Table record: " + type);
+                var target = (TypeElement) targetEl;
+                AnnotationMirror targetTable = annotation(target, "Table");
+                require(targetTable != null, "@ForeignKey target must declare @Table: " + target);
+
+                List<Field> targetFields = new ArrayList<>();
+                expand(target, "", "", false, "", new HashSet<>(), targetFields);
+                String column = value(fk, "column", "");
+                Field targetField;
+                if (column.isEmpty()) {
+                    var primary = targetFields.stream().filter(Field::key).toList();
+                    require(primary.size() == 1, "@ForeignKey must specify a column for a composite key: " + target);
+                    targetField = primary.getFirst();
+                    column = targetField.name();
+                } else {
+                    String requested = identifier(column);
+                    targetField = targetFields.stream().filter(f -> f.name().equals(requested)).findFirst()
+                            .orElseThrow(() -> new IllegalArgumentException(
+                                    "@ForeignKey target column '" + requested + "' not found on " + target));
+                }
+                require(compatibleKeyTypes(field, targetField),
+                        "@ForeignKey column '" + field.name() + "' (" + field.colValueType()
+                                + ") is incompatible with target " + target.getSimpleName() + "."
+                                + targetField.name() + " (" + targetField.colValueType() + ")");
+
+                foreign.add("new ForeignKeyDef(" + literal(field.name()) + ", "
+                        + literal(identifier(value(targetTable, "value", ""))) + ", " + literal(identifier(column)) + ", "
+                        + literal(value(fk, "onDelete", "NO_ACTION").replace('_', ' ')) + ", "
+                        + literal(value(fk, "onUpdate", "NO_ACTION").replace('_', ' ')) + ")");
+            }
+        }
+        overrideList(src, "IndexDef", "indexes", indexes);
+        overrideList(src, "List<String>", "uniqueKeys", unique);
+        overrideList(src, "ForeignKeyDef", "foreignKeys", foreign);
+    }
+
+    private static boolean compatibleKeyTypes(Field source, Field target) {
+        String a = normalizeKeyType(source.colValueType());
+        String b = normalizeKeyType(target.colValueType());
+        return a.equals(b);
+    }
+
+    private static String normalizeKeyType(String t) {
+        return switch (t) {
+            case "Integer", "java.lang.Integer" -> "int";
+            case "Long", "java.lang.Long" -> "long";
+            case "Double", "java.lang.Double" -> "double";
+            case "Float", "java.lang.Float" -> "float";
+            case "Boolean", "java.lang.Boolean" -> "boolean";
+            default -> t;
+        };
+    }
+
+    private void addIndexes(List<String> indexes, Element element, String field, Set<String> names) {
+        for (AnnotationMirror annotation : repeated(element, "Index")) {
+            List<String> columns = strings(annotation, "columns");
+            if (columns.isEmpty() && !field.isEmpty()) {
+                columns = List.of(field);
+            }
+            String keys = columns(columns, names, true);
+            String name = value(annotation, "name", "");
+            if (name.isEmpty()) {
+                name = columns.stream().map(c -> c.split(" ")[0]).collect(Collectors.joining("_"));
+            }
+            indexes.add("new IndexDef(" + literal(identifier(name)) + ", "
+                    + flag(annotation, "unique", false) + ", " + keys + ")");
+        }
+    }
+
+    private static String columns(List<String> columns, Set<String> names, boolean allowOrder) {
+        require(!columns.isEmpty(), "Index or unique constraint needs columns");
+        for (String column : columns) {
+            String[] parts = column.split(" ", -1);
+            require(names.contains(parts[0]) && (parts.length == 1
+                            || allowOrder && parts.length == 2 && Set.of("ASC", "DESC").contains(parts[1])),
+                    "Unknown or invalid index/unique column: " + column);
+        }
+        return columns.stream().map(AetherTableProcessor::literal).collect(Collectors.joining(", ", "List.of(", ")"));
+    }
+
+    private static void overrideList(StringBuilder src, String type, String method, List<String> values) {
+        if (!values.isEmpty()) {
+            src.append("    @Override public List<").append(type).append("> ").append(method)
+                    .append("() { return List.of(").append(String.join(", ", values)).append("); }\n");
+        }
+    }
+
+    private static boolean nullable(RecordComponentElement element) {
+        if (hasNullable(element.getAnnotationMirrors())
+                || hasNullable(element.getAccessor().getAnnotationMirrors())
+                || hasNullable(element.asType().getAnnotationMirrors())) {
+            return true;
+        }
+        if (element.asType() instanceof ArrayType arrayType) {
+            return hasNullable(arrayType.getComponentType().getAnnotationMirrors());
+        }
+        return false;
+    }
+
+    private static boolean hasNullable(List<? extends AnnotationMirror> mirrors) {
+        for (var a : mirrors) {
+            if (a.getAnnotationType().asElement().getSimpleName().contentEquals("Nullable")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static AnnotationMirror annotation(Element element, String name) {
+        for (var annotation : element.getAnnotationMirrors()) {
+            if (annotation.getAnnotationType().toString().equals(ANNOTATIONS + name)) {
+                return annotation;
+            }
+        }
+        return null;
+    }
+
+    private List<AnnotationMirror> repeated(Element element, String name) {
+        var single = annotation(element, name);
+        if (single != null) {
+            return List.of(single);
+        }
+        var container = annotation(element, name + ".List");
+        return container == null ? List.of() : array(container, "value").stream()
+                .map(v -> (AnnotationMirror) v.getValue()).toList();
+    }
+
+    private AnnotationValue property(AnnotationMirror annotation, String name) {
+        if (annotation != null) {
+            for (var entry : processingEnv.getElementUtils().getElementValuesWithDefaults(annotation).entrySet()) {
+                if (entry.getKey().getSimpleName().contentEquals(name)) {
+                    return entry.getValue();
+                }
+            }
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<? extends AnnotationValue> array(AnnotationMirror annotation, String name) {
+        return (List<? extends AnnotationValue>) property(annotation, name).getValue();
+    }
+
+    private List<String> strings(AnnotationMirror annotation, String name) {
+        return array(annotation, name).stream().map(v -> v.getValue().toString()).toList();
+    }
+
+    private String value(AnnotationMirror annotation, String name, String fallback) {
+        var property = property(annotation, name);
+        return property == null ? fallback : property.getValue().toString();
+    }
+
+    private boolean flag(AnnotationMirror annotation, String name, boolean fallback) {
+        return Boolean.parseBoolean(value(annotation, name, Boolean.toString(fallback)));
+    }
+
+    private static String identifier(String value) {
+        require(value.matches("[a-zA-Z_][a-zA-Z0-9_]*"), "Invalid SQL identifier: " + value);
+        return value;
+    }
+
+    private static String snake(String name) {
+        return name.replaceAll("([a-z0-9])([A-Z])", "$1_$2").toLowerCase(Locale.ROOT);
+    }
+
+    private static String literal(String value) {
+        return "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"")
+                .replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\"";
+    }
+
+    private static void require(boolean condition, String message) {
+        if (!condition) {
+            throw new IllegalArgumentException(message);
+        }
+    }
+
+    private record Field(
+            RecordComponentElement element, String componentName, int colIndex, String name,
+            String erasedValueType, String colValueType, String classType,
+            String access, String nullCheck, boolean primitiveInRecord, boolean optionalWrapped,
+            String codecExpr, boolean registryCodec, String ddl,
+            boolean nullable, boolean key, boolean generated, boolean updatable, boolean version, String defaultSql
+    ) {
+        String constant() { return name.toUpperCase(Locale.ROOT); }
+        String codecConst() { return "CODEC_" + constant(); }
+
+        String getter(String rowVar) {
+            String base = rowVar + access;
+            if (optionalWrapped) {
+                base = "(" + base + " == null ? null : " + base + ".orElse(null))";
+            }
+            if (nullCheck.isEmpty()) {
+                return base;
+            }
+            String cond = nullCheck.substring(0, nullCheck.length() - 4).replace("{ROW}", rowVar);
+            return "(" + cond + " ? null : " + base + ")";
+        }
+    }
+
+    private record Node(String type, String componentName, List<Node> children, boolean optional, Field field) {
+        Field firstLeaf() {
+            if (field != null) return field;
+            return children.getFirst().firstLeaf();
+        }
+
+        boolean containsField(Field target) {
+            if (field != null) return field == target;
+            for (Node c : children) {
+                if (c.containsField(target)) return true;
+            }
+            return false;
+        }
+
+        void collectLeaves(List<Field> out) {
+            if (field != null) {
+                out.add(field);
+                return;
+            }
+            for (Node c : children) {
+                c.collectLeaves(out);
+            }
+        }
+    }
+}

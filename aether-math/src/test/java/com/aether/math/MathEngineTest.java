@@ -18,6 +18,39 @@ class MathEngineTest {
     }
 
     @Test
+    void evaluatesFourToSixInputsWithPrimitiveSignatures() {
+        var four = (MathEngine.Expr4) MathEngine.compile("a + d", "a", "b", "c", "d");
+        var five = (MathEngine.Expr5) MathEngine.compile("b - x", "a", "b", "c", "d", "x");
+        var six = (MathEngine.Expr6) MathEngine.compile("a + b + c + d + x + f", "a", "b", "c", "d", "x", "f");
+        var constant = (MathEngine.Expr6) MathEngine.compile("2", "a", "b", "c", "d", "e", "f");
+        assertEquals(5.0, four.eval(1, 2, 3, 4));
+        assertEquals(-3.0, five.eval(1, 2, 3, 4, 5));
+        assertEquals(21.0, six.eval(1, 2, 3, 4, 5, 6));
+        assertEquals(21.0, six.evaluate(1, 2, 3, 4, 5, 6));
+        assertEquals(2.0, constant.eval(1, 2, 3, 4, 5, 6));
+    }
+
+    @Test
+    void supportsExpPowLog2SignumSumBatchSafeReferencedVarsAndMethodHandleCustomFunc() {
+        var e = (MathEngine.Expr2) MathEngine.compile("exp(a) + pow(2, b) + log2(8) + signum(-5)", "a", "b");
+        assertEquals(Math.exp(1.0) + 8.0 + 3.0 - 1.0, e.eval(1.0, 3.0), 1e-9);
+
+        var summed = (MathEngine.Expr1) MathEngine.compile("sum(i, 1, n, i * 2)", "n");
+        assertEquals(30.0, summed.eval(5.0), 1e-9);
+
+        var safeBatch = MathEngine.compileBatchSafe(new String[]{"a / b", "sqrt(a)"}, "a", "b");
+        assertEquals(0.0, safeBatch.get(0).evaluate(10.0, 0.0), 1e-9);
+        assertEquals(0.0, safeBatch.get(1).evaluate(-4.0, 1.0), 1e-9);
+
+        var spec = FormulaSpec.of("base * exp(-k * (stock - median) / median) + sum(i, 1, 3, i)");
+        assertEquals(java.util.Set.of("base", "k", "stock", "median"), spec.referencedVariables());
+
+        MathFunction.register("double_it", (double x) -> x * 2.0, false);
+        var custom = (MathEngine.Expr1) MathEngine.compile("double_it(x) + 1", "x");
+        assertEquals(11.0, custom.eval(5.0), 1e-9);
+    }
+
+    @Test
     void specializedInterfacesAndArithmetic() {
         var e0 = (MathEngine.Expr0) MathEngine.compile("2 + 3 * 4 - 2^3");
         assertEquals(6.0, e0.eval(), 1e-9);

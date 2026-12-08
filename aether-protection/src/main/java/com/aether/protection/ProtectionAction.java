@@ -15,5 +15,11 @@ public enum ProtectionAction {
     OPEN_CONTAINER,
 
     /** Interacting with a block or interactive object at a target location. */
-    INTERACT
+    INTERACT,
+
+    /** Creating or anchoring a player shop at a target location. */
+    CREATE_SHOP,
+
+    /** Buying from or selling to an existing player shop (visitors allowed even if container access is denied). */
+    TRADE_SHOP
 }

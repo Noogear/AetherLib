@@ -6,6 +6,7 @@ dependencies {
 
     testImplementation(project(":aether-config-core"))
     testImplementation(project(":aether-config-yaml"))
+    testAnnotationProcessor(project(":aether-database-apt"))
     testImplementation(libs.hikaricp) {
         exclude(group = "org.slf4j", module = "slf4j-api")
     }

@@ -1,6 +1,7 @@
 package com.aether.database;
 
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
@@ -24,6 +25,30 @@ public final class WriteBehindBatcher<K, V> {
         pending.put(key, latestValue);
     }
 
+    public boolean remove(K key) {
+        return pending.remove(key) != null;
+    }
+
+    public synchronized Map<K, V> drainAll() {
+        if (pending.isEmpty()) {
+            return Map.of();
+        }
+        Map<K, V> drained = new LinkedHashMap<>(pending.size());
+        for (K key : pending.keySet()) {
+            V value = pending.remove(key);
+            if (value != null) {
+                drained.put(key, value);
+            }
+        }
+        return drained;
+    }
+
+    public void restoreMissing(Map<K, V> entries) {
+        if (entries != null && !entries.isEmpty()) {
+            entries.forEach(pending::putIfAbsent);
+        }
+    }
+
     public boolean isDirty() {
         return !pending.isEmpty();
     }
@@ -36,7 +61,7 @@ public final class WriteBehindBatcher<K, V> {
      * Atomically drains up to {@code maxBatchSize} pending entries (or all entries if &le; 0)
      * and passes them to the batch writer.
      */
-    public int flush(int maxBatchSize, Consumer<Map<K, V>> batchWriter) {
+    public synchronized int flush(int maxBatchSize, Consumer<Map<K, V>> batchWriter) {
         Objects.requireNonNull(batchWriter, "batchWriter");
         if (pending.isEmpty()) {
             return 0;
@@ -55,12 +80,34 @@ public final class WriteBehindBatcher<K, V> {
         if (drained.isEmpty()) {
             return 0;
         }
-        batchWriter.accept(drained);
+        try {
+            batchWriter.accept(drained);
+        } catch (RuntimeException | Error failure) {
+            drained.forEach(pending::putIfAbsent);
+            throw failure;
+        }
         return drained.size();
     }
 
     public int flushAll(Consumer<Map<K, V>> batchWriter) {
         return flush(0, batchWriter);
+    }
+
+    public synchronized int flushBatched(int chunkSize, Consumer<List<V>> writer) {
+        if (chunkSize < 1) {
+            throw new IllegalArgumentException("Chunk size must be positive");
+        }
+        int remaining = pending.size();
+        int flushed = 0;
+        while (remaining > 0) {
+            int count = flush(Math.min(remaining, chunkSize), batch -> writer.accept(List.copyOf(batch.values())));
+            if (count == 0) {
+                break;
+            }
+            flushed += count;
+            remaining -= count;
+        }
+        return flushed;
     }
 
     public void clear() {

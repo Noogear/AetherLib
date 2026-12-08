@@ -1,5 +1,6 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ReactionSpec;
 import com.aether.item.GuiItemSpec;
 import org.bukkit.Material;
 import org.jetbrains.annotations.Nullable;
@@ -21,8 +22,8 @@ public record MenuSpec(
         int titleUpdateTicks,
         long minClickDelayMs,
         boolean backOnClose,
-        List<MenuReactionSpec> openActions,
-        List<MenuReactionSpec> closeActions,
+        List<ReactionSpec> openActions,
+        List<ReactionSpec> closeActions,
         List<String> layout,
         Map<Character, MenuIconSpec> icons,
         Map<String, Object> extra,

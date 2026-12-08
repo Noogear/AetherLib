@@ -1,5 +1,6 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ReactionSpec;
 import com.aether.config.node.ConfigNode;
 import com.aether.config.view.ConfigSection;
 import com.aether.item.GuiItemSpec;
@@ -57,8 +58,8 @@ public final class MenuParser {
             }
         }
 
-        List<MenuReactionSpec> openActions = List.of();
-        List<MenuReactionSpec> closeActions = List.of();
+        List<ReactionSpec> openActions = List.of();
+        List<ReactionSpec> closeActions = List.of();
         if (root.has("events")) {
             ConfigSection events = root.section("events");
             openActions = parseReactions(events, nodeOf(events, "open"));
@@ -144,7 +145,7 @@ public final class MenuParser {
             char symbol,
             ConfigSection sec,
             @Nullable GuiItemSpec parentDisplay,
-            @Nullable Map<String, List<MenuReactionSpec>> parentActions
+            @Nullable Map<String, List<ReactionSpec>> parentActions
     ) {
         if (sec.has("confirm")) {
             throw new IllegalArgumentException("Legacy confirm block at " + sec.basePath()
@@ -165,7 +166,7 @@ public final class MenuParser {
             display = parentDisplay;
         }
 
-        Map<String, List<MenuReactionSpec>> actions;
+        Map<String, List<ReactionSpec>> actions;
         if (sec.has("actions")) {
             actions = parseActions(sec);
         } else if (parentActions != null && !parentActions.isEmpty() && (display == null || !display.hideTooltip())) {
@@ -266,23 +267,23 @@ public final class MenuParser {
                 blankToNull(section.getString("destructive-if", null)));
     }
 
-    private static Map<String, List<MenuReactionSpec>> parseActions(ConfigSection sec) {
+    private static Map<String, List<ReactionSpec>> parseActions(ConfigSection sec) {
         ConfigNode raw = nodeOf(sec, "actions");
         if (raw instanceof ConfigNode.MapNode map && !map.entries().containsKey("condition")) {
-            Map<String, List<MenuReactionSpec>> result = new LinkedHashMap<>();
+            Map<String, List<ReactionSpec>> result = new LinkedHashMap<>();
             for (ConfigNode.MapEntry entry : map.entries().values()) {
                 result.put(entry.key().trim().toLowerCase(Locale.ROOT), parseReactions(sec, entry.value()));
             }
             return result;
         }
-        List<MenuReactionSpec> reactions = parseReactions(sec, raw);
+        List<ReactionSpec> reactions = parseReactions(sec, raw);
         return reactions.isEmpty() ? Map.of() : Map.of("all", reactions);
     }
 
-    private static List<MenuReactionSpec> parseReactions(ConfigSection sec, @Nullable ConfigNode raw) {
+    private static List<ReactionSpec> parseReactions(ConfigSection sec, @Nullable ConfigNode raw) {
         if (raw == null) return List.of();
         if (raw instanceof ConfigNode.ListNode list) {
-            List<MenuReactionSpec> reactions = new ArrayList<>();
+            List<ReactionSpec> reactions = new ArrayList<>();
             for (ConfigNode element : list.elements()) {
                 reactions.addAll(parseReactions(sec, element));
             }
@@ -290,14 +291,14 @@ public final class MenuParser {
         }
         if (raw instanceof ConfigNode.ScalarNode scalar) {
             String line = scalarToString(scalar);
-            return line == null || line.isBlank() ? List.of() : List.of(new MenuReactionSpec.ActionLine(line.trim()));
+            return line == null || line.isBlank() ? List.of() : List.of(new ReactionSpec.ActionLine(line.trim()));
         }
         if (raw instanceof ConfigNode.MapNode map) {
             ConfigSection branch = ConfigSection.ofNode(sec.source(), sec.basePath(), map, sec.diagnostics(), sec.codecs());
             String condition = blankToNull(branch.getString("condition", null));
             if (condition != null && branch.keys().stream().allMatch(
                     key -> key.equals("condition") || key.equals("actions") || key.equals("deny"))) {
-                return List.of(new MenuReactionSpec.Conditional(condition,
+                return List.of(new ReactionSpec.Conditional(condition,
                         parseReactions(branch, nodeOf(branch, "actions")), parseReactions(branch, nodeOf(branch, "deny"))));
             }
         }

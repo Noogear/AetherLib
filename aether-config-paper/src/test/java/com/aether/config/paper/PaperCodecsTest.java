@@ -3,6 +3,8 @@ package com.aether.config.paper;
 import com.aether.action.Action;
 import com.aether.action.ConditionExpr;
 import com.aether.action.EvalContext;
+import com.aether.action.ReactionPlan;
+import com.aether.action.ReactionSpec;
 import com.aether.config.annotation.Default;
 import com.aether.config.core.ConfigHandle;
 import com.aether.config.core.ConfigManager;
@@ -148,10 +150,13 @@ class PaperCodecsTest {
         assertTrue(cond.test(null, java.util.Map.of("level", "6", "mode", "skyblock")));
         assertFalse(cond.test(null, java.util.Map.of("level", "3", "mode", "skyblock")));
 
-        var reg = new Action.Registry();
+        var reg = Action.Registry.core().child();
         var hit = new java.util.concurrent.atomic.AtomicReference<String>();
         reg.registerPrefix("menu", (ctx, payload) -> hit.set(payload));
-        reg.compile("[IF {ok} == true] [MENU] shop_{tier}")
+        ReactionPlan.compile(java.util.List.of(
+                        new ReactionSpec.Conditional("{ok} == true",
+                                java.util.List.of(new ReactionSpec.ActionLine("menu: shop_{tier}")),
+                                java.util.List.of())), reg)
                 .execute(EvalContext.of(null, null, java.util.Map.of("ok", "true", "tier", "vip")));
         assertEquals("shop_vip", hit.get());
     }

@@ -284,7 +284,65 @@ public final class ProtectionService {
             case BREAK -> canBreakDetailed(player, block);
             case OPEN_CONTAINER -> canOpenContainerDetailed(player, block, face);
             case INTERACT -> canInteractAtDetailed(player, block != null ? block.getLocation() : null);
+            case CREATE_SHOP -> canCreateShopDetailed(player, block);
+            case TRADE_SHOP -> canTradeShopDetailed(player, block);
         };
+    }
+
+    public boolean canCreateShop(@Nullable Player player, @Nullable Block block) {
+        return canCreateShopDetailed(player, block).allowed();
+    }
+
+    public Verdict canCreateShopDetailed(@Nullable Player player, @Nullable Block block) {
+        if (player == null || block == null) {
+            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
+        }
+        World world = block.getWorld();
+        Verdict precheck = precheck(player, block, world);
+        if (precheck != null) {
+            return precheck;
+        }
+        CacheKey cacheKey = new CacheKey(cacheScope, ProtectionAction.CREATE_SHOP, player.getUniqueId(),
+                world.getName(), block.getX(), block.getY(), block.getZ(), false, null);
+        Verdict cached = cachedVerdict(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        Location loc = block.getLocation();
+        Verdict providerOutcome = evaluateProviders(ProtectionAction.CREATE_SHOP, player, loc);
+        if (providerOutcome != null) {
+            rememberVerdict(cacheKey, providerOutcome);
+            return providerOutcome;
+        }
+        Verdict fallback = breakProbe(player, block, ProtectionAction.CREATE_SHOP, loc);
+        rememberVerdict(cacheKey, fallback);
+        return fallback;
+    }
+
+    public boolean canTradeShop(@Nullable Player player, @Nullable Block block) {
+        return canTradeShopDetailed(player, block).allowed();
+    }
+
+    public Verdict canTradeShopDetailed(@Nullable Player player, @Nullable Block block) {
+        if (player == null || block == null) {
+            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
+        }
+        World world = block.getWorld();
+        Verdict precheck = precheck(player, block, world);
+        if (precheck != null) {
+            return precheck;
+        }
+        CacheKey cacheKey = new CacheKey(cacheScope, ProtectionAction.TRADE_SHOP, player.getUniqueId(),
+                world.getName(), block.getX(), block.getY(), block.getZ(), false, null);
+        Verdict cached = cachedVerdict(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+        Location loc = block.getLocation();
+        Verdict providerOutcome = evaluateProviders(ProtectionAction.TRADE_SHOP, player, loc);
+        Verdict verdict = providerOutcome != null ? providerOutcome : Verdict.allow(VerdictSource.PROVIDER);
+        rememberVerdict(cacheKey, verdict);
+        return verdict;
     }
 
     public boolean canPlace(@Nullable Player player, @Nullable Block placedBlock, @Nullable Location location) {

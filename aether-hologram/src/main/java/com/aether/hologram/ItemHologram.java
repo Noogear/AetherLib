@@ -94,6 +94,31 @@ public final class ItemHologram extends AetherHologram {
         return true;
     }
 
+    public void spinYaw(float radians, int interpolationTicks, @Nullable PacketDispatcher dispatcher) {
+        HologramDisplayOptions updated = this.options
+                .withInterpolation(Math.max(1, interpolationTicks), this.options.teleportDuration())
+                .withYawSpinRadians(radians);
+        this.options = updated;
+        if (dispatcher == null || destroyed) {
+            return;
+        }
+        Collection<User> users = resolveActiveViewerUsers();
+        if (users.isEmpty()) {
+            return;
+        }
+        WrapperPlayServerEntityMetadata packet = new WrapperPlayServerEntityMetadata(
+                entityId,
+                List.of(
+                        new EntityData<>(IDX_INTERPOLATION_DELAY, EntityDataTypes.INT, 0),
+                        new EntityData<>(IDX_INTERPOLATION_DURATION, EntityDataTypes.INT, Math.max(1, interpolationTicks)),
+                        new EntityData<>(IDX_LEFT_ROTATION, EntityDataTypes.QUATERNION,
+                                new com.github.retrooper.packetevents.util.Quaternion4f(
+                                        updated.leftRotX(), updated.leftRotY(), updated.leftRotZ(), updated.leftRotW()))
+                )
+        );
+        dispatcher.broadcastSharedPacket(users, packet);
+    }
+
     @Override
     protected EntityType entityType() {
         return EntityTypes.ITEM_DISPLAY;

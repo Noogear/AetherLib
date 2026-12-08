@@ -1,5 +1,6 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ReactionSpec;
 import com.aether.prompt.DialogAdapter;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
@@ -1208,10 +1209,10 @@ public final class CompiledMenu {
                 || icon.subIcons().stream().anyMatch(CompiledMenu::hasSlotState);
     }
 
-    private static boolean hasSlotState(List<MenuReactionSpec> reactions) {
+    private static boolean hasSlotState(List<ReactionSpec> reactions) {
         return reactions.stream().anyMatch(reaction -> switch (reaction) {
-            case MenuReactionSpec.ActionLine line -> line.raw().toLowerCase(Locale.ROOT).startsWith("state:");
-            case MenuReactionSpec.Conditional branch -> hasSlotState(branch.actions()) || hasSlotState(branch.deny());
+            case ReactionSpec.ActionLine line -> line.raw().toLowerCase(Locale.ROOT).startsWith("state:");
+            case ReactionSpec.Conditional branch -> hasSlotState(branch.actions()) || hasSlotState(branch.deny());
         });
     }
 

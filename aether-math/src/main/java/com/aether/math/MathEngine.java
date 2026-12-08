@@ -14,8 +14,10 @@ import java.lang.invoke.LambdaMetafactory;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -85,19 +87,22 @@ public final class MathEngine {
         int varCount = varNames.length;
 
         if (root instanceof MathNode.LiteralNode(double value)) {
-            if (varCount <= 3) {
+            if (varCount <= 6) {
                 return switch (varCount) {
                     case 0 -> (Expr0) () -> value;
                     case 1 -> (Expr1) (v0) -> value;
                     case 2 -> (Expr2) (v0, v1) -> value;
                     case 3 -> (Expr3) (v0, v1, v2) -> value;
+                    case 4 -> (Expr4) (v0, v1, v2, v3) -> value;
+                    case 5 -> (Expr5) (v0, v1, v2, v3, v4) -> value;
+                    case 6 -> (Expr6) (v0, v1, v2, v3, v4, v5) -> value;
                     default -> throw new AssertionError();
                 };
             }
             return (double... ignored) -> value;
         }
 
-        if (varCount <= 3) {
+        if (varCount <= 6) {
             return compileSpecialized(root, varCount, safeMath);
         }
         return compileArray(root, varCount, safeMath);
@@ -109,6 +114,9 @@ public final class MathEngine {
             case 1 -> Expr1.class;
             case 2 -> Expr2.class;
             case 3 -> Expr3.class;
+            case 4 -> Expr4.class;
+            case 5 -> Expr5.class;
+            case 6 -> Expr6.class;
             default -> throw new AssertionError();
         };
         ClassDesc specDesc = ClassDesc.of(specInterface.getName());
@@ -119,57 +127,71 @@ public final class MathEngine {
             varSlots[i] = 1 + i * 2;
         }
 
+        List<MethodHandle> boundHandles = new ArrayList<>();
         byte[] bytecode = buildClass("MathExprS", builder -> {
             builder.withInterfaceSymbols(specDesc);
             builder.withMethodBody("eval", MethodTypeDesc.of(CD_double, parameters), ClassFile.ACC_PUBLIC, code -> {
-                MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 1), safeMath);
+                MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 1), safeMath, boundHandles);
                 code.dreturn();
             });
         });
-        return defineHiddenInstance(bytecode);
+        return defineHiddenInstance(bytecode, boundHandles);
     }
 
     private static CompiledMathExpression compileArray(MathNode root, int varCount, boolean safeMath) {
         int[] varSlots = allocateCachedSlots(root, varCount, 2);
+        List<MethodHandle> boundHandles = new ArrayList<>();
         byte[] bytecode = buildClass("MathExprA", builder -> {
             builder.withInterfaceSymbols(EXPR_INTERFACE);
             builder.withMethodBody("evaluate", EVAL_DESC, ClassFile.ACC_PUBLIC, code -> {
                 emitSlotPreloads(code, varSlots, 1);
-                MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 1), safeMath);
+                MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 1), safeMath, boundHandles);
                 code.dreturn();
             });
         });
-        return defineHiddenInstance(bytecode);
+        return defineHiddenInstance(bytecode, boundHandles);
     }
 
     public static BatchResult compileBatch(String[] expressions, String... varNames) {
+        return compileBatchInternal(expressions, false, varNames);
+    }
+
+    public static BatchResult compileBatchSafe(String[] expressions, String... varNames) {
+        return compileBatchInternal(expressions, true, varNames);
+    }
+
+    private static BatchResult compileBatchInternal(String[] expressions, boolean safeMath, String... varNames) {
         if (expressions == null || expressions.length == 0) {
             throw new IllegalArgumentException("expressions must not be empty");
         }
         if (expressions.length == 1) {
-            return new BatchResult(new CompiledMathExpression[]{compile(expressions[0], varNames)});
+            return new BatchResult(new CompiledMathExpression[]{compileInternal(expressions[0], safeMath, varNames)});
         }
 
-        String cacheKey = "batch\0" + String.join("\0", expressions) + "\0" + Arrays.toString(varNames);
-        return BATCH_CACHE.get(cacheKey, _ -> doCompileBatch(expressions, varNames));
+        String cacheKey = (safeMath ? "batch_safe\0" : "batch\0")
+                + String.join("\0", expressions) + "\0" + Arrays.toString(varNames);
+        return BATCH_CACHE.get(cacheKey, _ -> doCompileBatch(expressions, varNames, safeMath));
     }
 
-    private static BatchResult doCompileBatch(String[] expressions, String[] varNames) {
+    private static BatchResult doCompileBatch(String[] expressions, String[] varNames, boolean safeMath) {
         Map<String, Integer> indexMap = buildIndexMap(varNames);
         int varCount = varNames.length;
         MathNode[] roots = new MathNode[expressions.length];
         for (int i = 0; i < expressions.length; i++) {
-            roots[i] = MathParser.parseWithIndex(expressions[i], indexMap);
+            roots[i] = MathParser.parseWithIndex(expressions[i], indexMap, safeMath);
         }
 
+        List<MethodHandle> boundHandles = new ArrayList<>();
         byte[] bytecode = buildClass("MathBatch", builder -> {
             for (int i = 0; i < roots.length; i++) {
-                emitBatchMethod(builder, roots[i], "eval" + i, varCount);
+                emitBatchMethod(builder, roots[i], "eval" + i, varCount, safeMath, boundHandles);
             }
         });
 
         try {
-            MethodHandles.Lookup hiddenLookup = LOOKUP.defineHiddenClass(bytecode, false);
+            MethodHandles.Lookup hiddenLookup = boundHandles.isEmpty()
+                    ? LOOKUP.defineHiddenClass(bytecode, false)
+                    : LOOKUP.defineHiddenClassWithClassData(bytecode, List.copyOf(boundHandles), false);
             Class<?> hiddenClass = hiddenLookup.lookupClass();
             MethodType evalType = MethodType.methodType(double.class, double[].class);
             MethodType invokedType = MethodType.methodType(CompiledMathExpression.class);
@@ -188,14 +210,15 @@ public final class MathEngine {
         }
     }
 
-    private static void emitBatchMethod(ClassBuilder builder, MathNode root, String methodName, int varCount) {
+    private static void emitBatchMethod(ClassBuilder builder, MathNode root, String methodName,
+                                        int varCount, boolean safeMath, List<MethodHandle> boundHandles) {
         builder.withMethodBody(methodName, EVAL_DESC, ClassFile.ACC_PUBLIC | ClassFile.ACC_STATIC, code -> {
             if (root instanceof MathNode.LiteralNode(double value)) {
                 code.loadConstant(value);
             } else {
                 int[] varSlots = allocateCachedSlots(root, varCount, 1);
                 emitSlotPreloads(code, varSlots, 0);
-                MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 0));
+                MathNodeEmitter.emit(root, code, MathNodeEmitter.slotBased(varSlots, 0), safeMath, boundHandles);
             }
             code.dreturn();
         });
@@ -237,12 +260,15 @@ public final class MathEngine {
     static byte[] compileSpecializedBytesForTest(String expression, boolean safeMath, String... varNames) {
         MathNode root = MathParser.parseWithIndex(expression, buildIndexMap(varNames), safeMath);
         int varCount = varNames.length;
-        if (varCount <= 3) {
+        if (varCount <= 6) {
             Class<?> specInterface = switch (varCount) {
                 case 0 -> Expr0.class;
                 case 1 -> Expr1.class;
                 case 2 -> Expr2.class;
                 case 3 -> Expr3.class;
+                case 4 -> Expr4.class;
+                case 5 -> Expr5.class;
+                case 6 -> Expr6.class;
                 default -> throw new AssertionError();
             };
             ClassDesc specDesc = ClassDesc.of(specInterface.getName());
@@ -283,9 +309,11 @@ public final class MathEngine {
         return bytes;
     }
 
-    private static CompiledMathExpression defineHiddenInstance(byte[] bytes) {
+    private static CompiledMathExpression defineHiddenInstance(byte[] bytes, List<MethodHandle> boundHandles) {
         try {
-            MethodHandles.Lookup hiddenLookup = LOOKUP.defineHiddenClass(bytes, false);
+            MethodHandles.Lookup hiddenLookup = boundHandles.isEmpty()
+                    ? LOOKUP.defineHiddenClass(bytes, false)
+                    : LOOKUP.defineHiddenClassWithClassData(bytes, List.copyOf(boundHandles), false);
             MethodHandle ctor = hiddenLookup.findConstructor(hiddenLookup.lookupClass(), MethodType.methodType(void.class));
             return (CompiledMathExpression) ctor.invoke();
         } catch (Throwable ex) {
@@ -331,6 +359,33 @@ public final class MathEngine {
         @Override
         default double evaluate(double... v) {
             return eval(v[0], v[1], v[2]);
+        }
+    }
+
+    public interface Expr4 extends CompiledMathExpression {
+        double eval(double v0, double v1, double v2, double v3);
+
+        @Override
+        default double evaluate(double... v) {
+            return eval(v[0], v[1], v[2], v[3]);
+        }
+    }
+
+    public interface Expr5 extends CompiledMathExpression {
+        double eval(double v0, double v1, double v2, double v3, double v4);
+
+        @Override
+        default double evaluate(double... v) {
+            return eval(v[0], v[1], v[2], v[3], v[4]);
+        }
+    }
+
+    public interface Expr6 extends CompiledMathExpression {
+        double eval(double v0, double v1, double v2, double v3, double v4, double v5);
+
+        @Override
+        default double evaluate(double... v) {
+            return eval(v[0], v[1], v[2], v[3], v[4], v[5]);
         }
     }
 

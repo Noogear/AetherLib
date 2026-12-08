@@ -70,7 +70,9 @@ public record DatabaseConfig(
         @Comment("附加数据库连接参数（键值映射，如超时或字符集选项；一般留空）")
         Map<String, String> jdbcParams,
         @Comment("数据库 SSL 验证模式（可选，留空按 use-ssl 决定；如 DISABLED / PREFERRED / REQUIRED / VERIFY_CA / VERIFY_IDENTITY）")
-        @Default("") String sslMode
+        @Default("") String sslMode,
+        @Comment("UUID storage: BINARY_16 or CHAR_36 (PostgreSQL uses native UUID)")
+        @Default("BINARY_16") String uuidStorageMode
 ) {
     private static final Set<String> ALLOWED_SQLITE_JOURNAL_MODES =
             Set.of("WAL", "DELETE", "TRUNCATE", "PERSIST", "MEMORY", "OFF");
@@ -129,6 +131,8 @@ public record DatabaseConfig(
             jdbcParams = Collections.unmodifiableMap(clean);
         }
         sslMode = sslMode != null ? sslMode.trim() : "";
+        uuidStorageMode = uuidStorageMode == null || uuidStorageMode.isBlank() ? "BINARY_16"
+                : UuidStorageMode.valueOf(uuidStorageMode.trim().toUpperCase(Locale.ROOT)).name();
     }
 
     public DatabaseConfig(
@@ -159,7 +163,7 @@ public record DatabaseConfig(
                 useSsl, allowPublicKeyRetrieval, maxPoolSize, autoSaveIntervalTicks,
                 connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs,
                 minimumIdle, leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs,
-                jdbcParams, ""
+                jdbcParams, "", "BINARY_16"
         );
     }
 
@@ -216,30 +220,8 @@ public record DatabaseConfig(
         return databaseType() == DatabaseType.SQLITE ? 1 : Math.max(1, maxPoolSize);
     }
 
-    public @Nullable String jdbcExtraParams() {
-        return switch (databaseType()) {
-            case SQLITE -> null;
-            case POSTGRESQL -> {
-                StringBuilder sb = new StringBuilder();
-                if (sslMode != null && !sslMode.isBlank()) {
-                    sb.append("sslmode=").append(sslMode.toLowerCase(Locale.ROOT)).append('&');
-                } else if (useSsl) {
-                    sb.append("ssl=true&");
-                }
-                sb.append("reWriteBatchedInserts=true");
-                yield sb.toString();
-            }
-            case MYSQL, MARIADB -> {
-                StringBuilder sb = new StringBuilder();
-                sb.append("useSSL=").append(useSsl);
-                if (sslMode != null && !sslMode.isBlank()) {
-                    sb.append("&sslMode=").append(sslMode);
-                }
-                sb.append("&allowPublicKeyRetrieval=").append(allowPublicKeyRetrieval)
-                        .append("&rewriteBatchedStatements=true&characterEncoding=utf8");
-                yield sb.toString();
-            }
-        };
+    public UuidStorageMode uuidMode() {
+        return UuidStorageMode.valueOf(uuidStorageMode);
     }
 
     public DatabaseConfig withDefaultPrefix(String defaultPrefix) {
@@ -250,7 +232,28 @@ public record DatabaseConfig(
                 type, file, host, port, database, username, password,
                 defaultPrefix, useSsl, allowPublicKeyRetrieval, maxPoolSize, autoSaveIntervalTicks,
                 connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle,
-                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode
+                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode
+        );
+    }
+
+    public DatabaseConfig withFile(String newFile) {
+        return new DatabaseConfig(
+                type, newFile, host, port, database, username, password,
+                tablePrefix, useSsl, allowPublicKeyRetrieval, maxPoolSize, autoSaveIntervalTicks,
+                connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle,
+                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode
+        );
+    }
+
+    public DatabaseConfig withMinPoolSize(int minPoolSize) {
+        if (maxPoolSize >= minPoolSize) {
+            return this;
+        }
+        return new DatabaseConfig(
+                type, file, host, port, database, username, password,
+                tablePrefix, useSsl, allowPublicKeyRetrieval, minPoolSize, autoSaveIntervalTicks,
+                connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle,
+                leakDetectionThresholdMs, sqliteJournalMode, sqliteBusyTimeoutMs, jdbcParams, sslMode, uuidStorageMode
         );
     }
 

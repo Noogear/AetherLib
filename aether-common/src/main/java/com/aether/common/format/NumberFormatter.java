@@ -15,6 +15,10 @@ import java.util.Objects;
  * negative values, and currency symbol placement.
  */
 public final class NumberFormatter {
+    private static final ThreadLocal<StringBuilder> SCRATCH = ThreadLocal.withInitial(() -> new StringBuilder(32));
+    private static final long[] POW10 = {
+            1L, 10L, 100L, 1_000L, 10_000L, 100_000L, 1_000_000L
+    };
 
     private final NumberFormatConfig config;
     private final BigDecimal stepDecimal;
@@ -126,6 +130,73 @@ public final class NumberFormatter {
             output.append(digits.charAt(i));
         }
         return output.append(digits, integerEnd, digits.length()).toString();
+    }
+
+    /** Zero-BigDecimal fast formatter for minor-unit integer currencies. */
+    public String formatMinor(long minor, int scale) {
+        if (scale < 0 || scale >= POW10.length) {
+            return format(BigDecimal.valueOf(minor, scale));
+        }
+        if (config.compact()) {
+            double step = config.compactStep();
+            double val = (double) minor / POW10[scale];
+            boolean negative = minor < 0L;
+            double abs = Math.abs(val);
+            List<String> suffixes = config.compactSuffixes();
+            int idx = 0;
+            while (abs >= step && idx < suffixes.size() - 1) {
+                abs /= step;
+                idx++;
+            }
+            if (idx > 0) {
+                return formatCompact(BigDecimal.valueOf(minor, scale));
+            }
+            String formatted = formatMinorGroupedFast(minor, scale);
+            return formatted + suffixes.getFirst();
+        }
+        if (useAsciiGrouping) {
+            return formatMinorGroupedFast(minor, scale);
+        }
+        return formatGrouped(BigDecimal.valueOf(minor, scale));
+    }
+
+    public String formatMinorCurrency(long minor, int scale) {
+        boolean negative = minor < 0L;
+        long absMinor = minor == Long.MIN_VALUE ? Long.MAX_VALUE : Math.abs(minor);
+        String body = minor == Long.MIN_VALUE
+                ? format(BigDecimal.valueOf(minor, scale).abs())
+                : formatMinor(absMinor, scale);
+        return attachCurrency(body, negative && minor != 0L);
+    }
+
+    private String formatMinorGroupedFast(long minor, int scale) {
+        long factor = POW10[scale];
+        boolean negative = minor < 0L;
+        long absWhole = Math.abs(minor / factor);
+        long absFrac = Math.abs(minor % factor);
+        StringBuilder sb = SCRATCH.get();
+        sb.setLength(0);
+        if (negative) sb.append('-');
+        String wholeStr = Long.toString(absWhole);
+        int len = wholeStr.length();
+        for (int i = 0; i < len; i++) {
+            if (i > 0 && (len - i) % 3 == 0) sb.append(',');
+            sb.append(wholeStr.charAt(i));
+        }
+        int precision = Math.min(scale, config.precision());
+        if (precision > 0 && absFrac > 0L) {
+            int drop = scale - precision;
+            long shown = drop > 0 ? absFrac / POW10[drop] : absFrac;
+            if (shown > 0L) {
+                sb.append('.');
+                String fracStr = Long.toString(shown);
+                for (int pad = precision - fracStr.length(); pad > 0; pad--) sb.append('0');
+                int end = fracStr.length();
+                while (end > 1 && fracStr.charAt(end - 1) == '0') end--;
+                sb.append(fracStr, 0, end);
+            }
+        }
+        return sb.toString();
     }
 
     public String formatCurrency(double value) {

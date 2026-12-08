@@ -444,16 +444,20 @@ public final class MenuSession {
     }
 
     String resolveNormalizedConditionValue(String key, @Nullable Player viewer) {
+        String found = findNormalizedConditionValue(key, viewer);
+        return found != null ? found : "";
+    }
+
+    @Nullable String findNormalizedConditionValue(String key, @Nullable Player viewer) {
         if ("context".equals(key)) {
-            String tag = contextTag();
-            return tag != null ? tag : "";
+            return contextTag();
         }
         if (args != null && isArgumentKey(key)) {
             try {
                 int index = Integer.parseInt(key);
-                return index < args.length ? args[index] : "";
+                return index < args.length ? args[index] : null;
             } catch (NumberFormatException ignored) {
-                return "";
+                return null;
             }
         }
         String pageVal = resolvePageVar(key);
@@ -470,12 +474,12 @@ public final class MenuSession {
 
         Object attr = attributes.get(key);
         if (attr != null) return String.valueOf(attr);
-        if (parent != null) return parent.resolveNormalizedConditionValue(key, viewer);
+        if (parent != null) return parent.findNormalizedConditionValue(key, viewer);
         if (viewer != null) {
             if ("player".equals(key)) return viewer.getName();
             if ("uuid".equals(key)) return viewer.getUniqueId().toString();
         }
-        return "";
+        return null;
     }
 
     <T> T withRenderScope(Player viewer, java.util.function.Supplier<T> action) {

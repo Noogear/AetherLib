@@ -31,9 +31,6 @@ public final class DatabaseBackupHelper {
     private DatabaseBackupHelper() {
     }
 
-    /**
-     * Generates a safe timestamped backup filename (e.g. {@code backup-20261130-075000.json}).
-     */
     public static String resolveBackupFileName(String prefix, String optionalName, String extension) {
         String ext = extension.startsWith(".") ? extension : "." + extension;
         String base = (optionalName != null && !optionalName.isBlank())
@@ -43,8 +40,23 @@ public final class DatabaseBackupHelper {
     }
 
     /**
-     * Executes an online SQLite {@code VACUUM INTO} snapshot backup to {@code targetFile}.
+     * Executes an online SQLite {@code VACUUM INTO} snapshot backup using a managed {@link AetherDatabase} session.
      */
+    public static Path backupSqliteOnline(AetherDatabase database, Path targetFile) throws SQLException, IOException {
+        Path parent = targetFile.toAbsolutePath().getParent();
+        if (parent != null) {
+            Files.createDirectories(parent);
+        }
+        Files.deleteIfExists(targetFile);
+        String escapedPath = targetFile.toAbsolutePath().toString().replace("'", "''");
+        database.writeVoid(session -> {
+            try (Statement st = session.rawConnection().createStatement()) {
+                st.execute("VACUUM INTO '" + escapedPath + "'");
+            }
+        });
+        return targetFile;
+    }
+
     public static Path backupSqliteOnline(Connection connection, Path targetFile) throws SQLException, IOException {
         Path parent = targetFile.toAbsolutePath().getParent();
         if (parent != null) {
@@ -58,9 +70,10 @@ public final class DatabaseBackupHelper {
         return targetFile;
     }
 
-    /**
-     * Queries all rows of a SQL SELECT into JSON-friendly maps (byte[] encoded as Base64 strings).
-     */
+    public static List<Map<String, Object>> queryRowsAsMaps(SqlReadSession session, String sql) throws SQLException {
+        return queryRowsAsMaps(session.rawConnection(), sql);
+    }
+
     public static List<Map<String, Object>> queryRowsAsMaps(Connection connection, String sql) throws SQLException {
         List<Map<String, Object>> rows = new ArrayList<>();
         try (PreparedStatement ps = connection.prepareStatement(sql);
@@ -84,9 +97,6 @@ public final class DatabaseBackupHelper {
         return rows;
     }
 
-    /**
-     * Retains the newest {@code keepCount} backup files matching {@code extension} in {@code backupsDir}.
-     */
     public static int pruneOldBackups(Path backupsDir, String extension, int keepCount) throws IOException {
         if (keepCount <= 0 || !Files.isDirectory(backupsDir)) {
             return 0;

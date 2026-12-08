@@ -39,7 +39,10 @@ public abstract class AetherHologram {
     protected static final int IDX_INTERPOLATION_DELAY = com.aether.packet.MetadataSchemaRegistry.DISPLAY_INTERPOLATION_DELAY;
     protected static final int IDX_INTERPOLATION_DURATION = com.aether.packet.MetadataSchemaRegistry.DISPLAY_TRANSFORM_INTERP_DURATION;
     protected static final int IDX_TELEPORT_DURATION = com.aether.packet.MetadataSchemaRegistry.DISPLAY_POS_ROT_INTERP_DURATION;
+    protected static final int IDX_TRANSLATION = com.aether.packet.MetadataSchemaRegistry.DISPLAY_TRANSLATION;
     protected static final int IDX_SCALE = com.aether.packet.MetadataSchemaRegistry.DISPLAY_SCALE;
+    protected static final int IDX_LEFT_ROTATION = com.aether.packet.MetadataSchemaRegistry.DISPLAY_LEFT_ROTATION;
+    protected static final int IDX_RIGHT_ROTATION = com.aether.packet.MetadataSchemaRegistry.DISPLAY_RIGHT_ROTATION;
     protected static final int IDX_BILLBOARD = com.aether.packet.MetadataSchemaRegistry.DISPLAY_BILLBOARD;
     protected static final int IDX_BRIGHTNESS = com.aether.packet.MetadataSchemaRegistry.DISPLAY_BRIGHTNESS;
     protected static final int IDX_VIEW_RANGE = com.aether.packet.MetadataSchemaRegistry.DISPLAY_VIEW_RANGE;
@@ -314,9 +317,23 @@ public abstract class AetherHologram {
         if (opt.teleportDuration() > 0) {
             meta.add(new EntityData<>(IDX_TELEPORT_DURATION, EntityDataTypes.INT, opt.teleportDuration()));
         }
+        if (opt.hasTranslation()) {
+            meta.add(new EntityData<>(IDX_TRANSLATION, EntityDataTypes.VECTOR3F,
+                    new Vector3f(opt.translationX(), opt.translationY(), opt.translationZ())));
+        }
         if (opt.scaleX() != 1.0f || opt.scaleY() != 1.0f || opt.scaleZ() != 1.0f) {
             meta.add(new EntityData<>(IDX_SCALE, EntityDataTypes.VECTOR3F,
                     new Vector3f(opt.scaleX(), opt.scaleY(), opt.scaleZ())));
+        }
+        if (opt.hasLeftRotation()) {
+            meta.add(new EntityData<>(IDX_LEFT_ROTATION, EntityDataTypes.QUATERNION,
+                    new com.github.retrooper.packetevents.util.Quaternion4f(
+                            opt.leftRotX(), opt.leftRotY(), opt.leftRotZ(), opt.leftRotW())));
+        }
+        if (opt.hasRightRotation()) {
+            meta.add(new EntityData<>(IDX_RIGHT_ROTATION, EntityDataTypes.QUATERNION,
+                    new com.github.retrooper.packetevents.util.Quaternion4f(
+                            opt.rightRotX(), opt.rightRotY(), opt.rightRotZ(), opt.rightRotW())));
         }
         meta.add(new EntityData<>(IDX_BILLBOARD, EntityDataTypes.BYTE, opt.billboard()));
         if (opt.brightness() >= 0) {

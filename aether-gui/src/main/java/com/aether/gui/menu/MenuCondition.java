@@ -77,10 +77,10 @@ public final class MenuCondition {
         @Override
         public @Nullable String variable(String key) {
             return switch (key) {
-                case "click" -> click != null ? click.name() : "";
-                case "state" -> state != null ? state.name() : "";
-                case "state.seconds", "state_seconds" -> state != null ? Integer.toString(state.seconds()) : "";
-                default -> session.resolveNormalizedConditionValue(key, player);
+                case "click" -> click != null ? click.name() : null;
+                case "state" -> state != null ? state.name() : null;
+                case "state.seconds", "state_seconds" -> state != null ? Integer.toString(state.seconds()) : null;
+                default -> session.findNormalizedConditionValue(key, player);
             };
         }
 

@@ -15,7 +15,7 @@ import com.aether.gui.menu.MenuParser;
 import com.aether.gui.menu.MenuRegistry;
 import com.aether.gui.menu.MenuSession;
 import com.aether.gui.menu.MenuSpec;
-import com.aether.gui.menu.MenuReactionSpec;
+import com.aether.action.ReactionSpec;
 import com.aether.item.GuiItems;
 import org.junit.jupiter.api.Test;
 
@@ -333,8 +333,8 @@ class MenuParserTest {
         assertTrue(toggleOn.display().glow());
         assertEquals("<aqua>Toggle", toggleOn.display().name());
         assertEquals(List.of("<gray>Click to toggle"), toggleOn.display().lore());
-        assertEquals(List.of(new MenuReactionSpec.ActionLine("sound: minecraft:ui.button.click"),
-                new MenuReactionSpec.ActionLine("call: toggle")), toggleOn.actions().get("all"));
+        assertEquals(List.of(new ReactionSpec.ActionLine("sound: minecraft:ui.button.click"),
+                new ReactionSpec.ActionLine("call: toggle")), toggleOn.actions().get("all"));
 
         var prevHidden = spec.icon('<').subIcons().get(0);
         assertEquals("GRAY_STAINED_GLASS_PANE", prevHidden.display().material());

@@ -1,7 +1,12 @@
 package com.aether.gui.menu;
 
 import com.aether.config.paper.MessageBundle;
-import com.aether.economy.AetherEconomySPI;
+import com.aether.economy.ledger.AccountId;
+import com.aether.economy.ledger.CurrencySpec;
+import com.aether.economy.ledger.EconomyLedgerService;
+import com.aether.economy.ledger.LedgerLeg;
+import com.aether.economy.ledger.MultiLegTransfer;
+import com.aether.economy.ledger.TxChannel;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.text.placeholder.PlaceholderEvalScope;
 import com.aether.item.GuiItemSpec;
@@ -578,48 +583,57 @@ public interface MenuAction {
     private static MenuAction compileCostAction(String payload) {
         List<String> tokens = splitTokens(payload);
         if (tokens.isEmpty()) return NOOP;
-        long amountScaled;
+        java.math.BigDecimal amount;
         try {
-            amountScaled = Math.round(Double.parseDouble(tokens.getFirst()) * 100.0d);
+            amount = new java.math.BigDecimal(tokens.getFirst());
         } catch (NumberFormatException ex) {
-            return NOOP;
+            return (ResultAwareAction) (click, player, session, reg) -> ActionResult.FAIL;
         }
-        if (amountScaled <= 0L) return NOOP;
-        AetherEconomySPI.FundingPolicy policy = AetherEconomySPI.FundingPolicy.TREASURY_FIRST;
+        if (amount.signum() <= 0) {
+            return (ResultAwareAction) (click, player, session, reg) -> ActionResult.FAIL;
+        }
+        com.aether.economy.ledger.FundingPolicy policy = com.aether.economy.ledger.FundingPolicy.TREASURY_FIRST;
         if (tokens.size() > 1) {
             try {
-                policy = AetherEconomySPI.FundingPolicy.valueOf(tokens.get(1).trim().toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException ignored) {
+                policy = com.aether.economy.ledger.FundingPolicy.valueOf(tokens.get(1).trim().toUpperCase(java.util.Locale.ROOT));
+            } catch (IllegalArgumentException invalidPolicy) {
+                return (ResultAwareAction) (click, player, session, reg) -> ActionResult.FAIL;
             }
         }
-        AetherEconomySPI.FundingPolicy finalPolicy = policy;
-        return new ResultAwareAction() {
-            @Override
-            public ActionResult executeWithResult(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry reg) {
-                if (player == null) return ActionResult.FAIL;
-                AetherEconomySPI economy = reg.economySpi();
-                if (economy == null) return ActionResult.SKIPPED;
-                AetherEconomySPI.TxContext ctx = new AetherEconomySPI.TxContext(
-                        java.util.UUID.randomUUID(),
-                        reg.plugin() != null ? reg.plugin().getName() : "AetherGUI",
-                        AetherEconomySPI.TxCategory.ISLAND_ACTION,
-                        player.getUniqueId(),
-                        player.getUniqueId(),
-                        null,
-                        new AetherEconomySPI.AnchorLocation(
-                                player.getWorld().getName(),
-                                player.getLocation().getBlockX(),
-                                player.getLocation().getBlockY(),
-                                player.getLocation().getBlockZ()
-                        ),
-                        finalPolicy,
-                        true,
-                        false,
-                        "menu-cost"
-                );
-                var handle = economy.beginDebit(ctx, amountScaled).join();
-                return (handle != null && handle.receipt().success()) ? ActionResult.OK : ActionResult.FAIL;
+        final com.aether.economy.ledger.FundingPolicy resolvedPolicy = policy;
+        return (ResultAwareAction) (click, player, session, reg) -> {
+            if (player == null) return ActionResult.FAIL;
+            var ledger = org.bukkit.Bukkit.getServicesManager().load(EconomyLedgerService.class);
+            if (ledger == null) return ActionResult.FAIL;
+            var currency = ledger.currencies().primary();
+            long units;
+            try {
+                units = amount.movePointRight(currency.scale()).longValueExact();
+            } catch (ArithmeticException invalid) {
+                return ActionResult.FAIL;
             }
+            var actor = player.getUniqueId();
+            var loc = player.getLocation();
+            var anchor = loc.getWorld() != null
+                    ? new com.aether.economy.ledger.AnchorLocation(loc.getWorld().getName(), loc.getBlockX(), loc.getBlockY(), loc.getBlockZ())
+                    : null;
+            var req = new com.aether.economy.ledger.ExpenseRequest(
+                    java.util.UUID.randomUUID(),
+                    TxChannel.MANUAL_GUI,
+                    reg.plugin() != null ? reg.plugin().getName() : "AetherGUI",
+                    currency.id(),
+                    actor,
+                    actor,
+                    null,
+                    anchor,
+                    units,
+                    resolvedPolicy,
+                    true,
+                    AccountId.taxSink("menu_cost"),
+                    false,
+                    "menu-cost"
+            );
+            return ledger.routeExpense(req).success() ? ActionResult.OK : ActionResult.FAIL;
         };
     }
 

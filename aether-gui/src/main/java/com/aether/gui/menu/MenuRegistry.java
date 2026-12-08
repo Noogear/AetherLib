@@ -1,8 +1,8 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ReactionSpec;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.view.ConfigSection;
-import com.aether.economy.AetherEconomySPI;
 import com.aether.prompt.DialogAdapter;
 import com.aether.gui.dialog.PromptThemeSpec;
 import com.aether.item.GuiItemSpec;
@@ -60,7 +60,6 @@ public final class MenuRegistry {
     private final Set<String> loggedMissingContextWarnings = ConcurrentHashMap.newKeySet();
     private volatile @Nullable Plugin plugin;
     private volatile @Nullable MessageBundle messages;
-    private volatile @Nullable AetherEconomySPI economySpi;
     private volatile Function<Player, Locale> localeResolver = Player::locale;
     private volatile MenuParser.MenuDefaults menuDefaults = MenuParser.MenuDefaults.DEFAULT;
     private volatile @Nullable BiPredicate<Player, String> soundPresetPlayer;
@@ -81,15 +80,6 @@ public final class MenuRegistry {
 
     public @Nullable Plugin plugin() {
         return plugin;
-    }
-
-    public MenuRegistry bindEconomy(@Nullable AetherEconomySPI economySpi) {
-        this.economySpi = economySpi;
-        return this;
-    }
-
-    public @Nullable AetherEconomySPI economySpi() {
-        return economySpi;
     }
 
     public MenuRegistry bindMessages(@Nullable MessageBundle messages) {
@@ -595,7 +585,7 @@ public final class MenuRegistry {
         if (icon.emptyIcon() != null && !scopeIcons.containsKey(icon.emptyIcon())) {
             warnings.add("Menu '" + menuId + "' (" + pathPrefix + ") references undefined empty-icon '" + icon.emptyIcon() + "'");
         }
-        for (Map.Entry<String, List<MenuReactionSpec>> e : icon.actions().entrySet()) {
+        for (Map.Entry<String, List<ReactionSpec>> e : icon.actions().entrySet()) {
             if (!"all".equalsIgnoreCase(e.getKey()) && MenuAction.mapClickTypes(e.getKey()).isEmpty()) {
                 warnings.add("Menu '" + menuId + "' (" + pathPrefix + ") has invalid click key '" + e.getKey() + "'");
             }
@@ -648,16 +638,16 @@ public final class MenuRegistry {
         }
     }
 
-    private void validateActionLines(String menuId, String location, List<MenuReactionSpec> lines,
+    private void validateActionLines(String menuId, String location, List<ReactionSpec> lines,
                                      Set<String> knownMenuIds, List<String> warnings) {
         String origin = "Menu '" + menuId + "' (" + location + ")";
-        for (MenuReactionSpec reaction : lines) {
-            if (reaction instanceof MenuReactionSpec.Conditional branch) {
+        for (ReactionSpec reaction : lines) {
+            if (reaction instanceof ReactionSpec.Conditional branch) {
                 validateActionLines(menuId, location + ".actions", branch.actions(), knownMenuIds, warnings);
                 validateActionLines(menuId, location + ".deny", branch.deny(), knownMenuIds, warnings);
                 continue;
             }
-            String raw = ((MenuReactionSpec.ActionLine) reaction).raw();
+            String raw = ((ReactionSpec.ActionLine) reaction).raw();
             validateLangTokens(menuId, location, raw, warnings);
             int colon = raw.indexOf(':');
             String prefix = (colon > 0 ? raw.substring(0, colon) : raw).trim().toLowerCase(Locale.ROOT);

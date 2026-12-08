@@ -1,5 +1,6 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ReactionSpec;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.yaml.YamlFormat;
@@ -72,6 +73,9 @@ class MenuStateAndReactionTest {
         assertEquals(ActionResult.OK, CompiledReactionPlan.execute(plan.actions(ClickType.SHIFT_LEFT),
                 null, null, MenuSession.builder().var("flag", true).build(), registry));
         assertEquals(List.of("common", "yes", "after"), trace);
+
+        assertTrue(MenuCondition.compile("chance:100%", Map.of()).test(null, MenuSession.EMPTY));
+        assertFalse(MenuCondition.compile("chance:0%", Map.of()).test(null, MenuSession.EMPTY));
     }
 
     @Test
@@ -91,11 +95,11 @@ class MenuStateAndReactionTest {
         List<String> trace = new ArrayList<>();
         registry.registerAction("trace", ctx -> { trace.add(ctx.arg(0)); });
         CompiledReaction[] code = CompiledReactionPlan.compile(List.of(
-                new MenuReactionSpec.Conditional("true", List.of(
-                        new MenuReactionSpec.ActionLine("call: trace before"),
-                        new MenuReactionSpec.ActionLine("delay: 2"),
-                        new MenuReactionSpec.ActionLine("call: trace after")), List.of()),
-                new MenuReactionSpec.ActionLine("call: trace outer")), registry);
+                new ReactionSpec.Conditional("true", List.of(
+                        new ReactionSpec.ActionLine("call: trace before"),
+                        new ReactionSpec.ActionLine("delay: 2"),
+                        new ReactionSpec.ActionLine("call: trace after")), List.of()),
+                new ReactionSpec.ActionLine("call: trace outer")), registry);
 
         assertEquals(ActionResult.OK, CompiledReactionPlan.execute(code, null, viewer, MenuSession.EMPTY, registry));
         assertEquals(List.of("before"), trace);

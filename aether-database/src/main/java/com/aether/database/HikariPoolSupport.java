@@ -27,10 +27,16 @@ final class HikariPoolSupport {
     private HikariPoolSupport() {
     }
 
-    static PoolHandle open(DatabaseConfig config, String poolName, String jdbcUrl) {
+    static PoolHandle open(DatabaseConfig config, String poolName) {
         HikariConfig hc = new HikariConfig();
         hc.setPoolName(poolName);
-        hc.setJdbcUrl(jdbcUrl);
+        String protocol = switch (config.databaseType()) {
+            case MYSQL -> "mysql";
+            case MARIADB -> "mariadb";
+            case POSTGRESQL -> "postgresql";
+            case SQLITE -> throw new IllegalArgumentException("SQLite does not use HikariCP");
+        };
+        hc.setJdbcUrl("jdbc:" + protocol + "://" + config.host() + ":" + config.effectivePort() + "/" + config.database());
         hc.setUsername(config.username());
         hc.setPassword(config.password());
         hc.setMaximumPoolSize(config.effectivePoolSize());
@@ -46,23 +52,40 @@ final class HikariPoolSupport {
         if (config.leakDetectionThresholdMs() > 0L) {
             hc.setLeakDetectionThreshold(config.leakDetectionThresholdMs());
         }
-        if (config.sslMode() != null && !config.sslMode().isBlank()) {
-            String propName = config.databaseType() == DatabaseType.POSTGRESQL ? "sslmode" : "sslMode";
-            hc.addDataSourceProperty(propName, config.sslMode());
-        }
-        DatabaseType dbType = config.databaseType();
-        if (dbType == DatabaseType.MYSQL || dbType == DatabaseType.MARIADB) {
-            hc.addDataSourceProperty("cachePrepStmts", "true");
-            hc.addDataSourceProperty("prepStmtCacheSize", "250");
-            hc.addDataSourceProperty("prepStmtCacheSqlLimit", "2048");
-            hc.addDataSourceProperty("useServerPrepStmts", "true");
-            hc.addDataSourceProperty("rewriteBatchedStatements", "true");
-            hc.addDataSourceProperty("cacheResultSetMetadata", "true");
-            hc.addDataSourceProperty("elideSetAutoCommits", "true");
-            hc.addDataSourceProperty("maintainTimeStats", "false");
-        } else if (dbType == DatabaseType.POSTGRESQL) {
-            hc.addDataSourceProperty("reWriteBatchedInserts", "true");
-            hc.addDataSourceProperty("prepareThreshold", "3");
+        switch (config.databaseType()) {
+            case MYSQL -> {
+                hc.addDataSourceProperty("sslMode", config.sslMode().isBlank()
+                        ? config.useSsl() ? "REQUIRED" : "DISABLED" : config.sslMode());
+                hc.addDataSourceProperty("allowPublicKeyRetrieval", config.allowPublicKeyRetrieval());
+                hc.addDataSourceProperty("cachePrepStmts", true);
+                hc.addDataSourceProperty("prepStmtCacheSize", 256);
+                hc.addDataSourceProperty("prepStmtCacheSqlLimit", 4096);
+                hc.addDataSourceProperty("useServerPrepStmts", true);
+                hc.addDataSourceProperty("rewriteBatchedStatements", true);
+                hc.addDataSourceProperty("cacheResultSetMetadata", true);
+                hc.addDataSourceProperty("elideSetAutoCommits", true);
+                hc.addDataSourceProperty("maintainTimeStats", false);
+                hc.addDataSourceProperty("useLocalSessionState", true);
+                hc.addDataSourceProperty("characterEncoding", "UTF-8");
+            }
+            case MARIADB -> {
+                hc.addDataSourceProperty("sslMode", config.sslMode().isBlank()
+                        ? config.useSsl() ? "verify-full" : "disable" : config.sslMode());
+                hc.addDataSourceProperty("useBulkStmts", true);
+                hc.addDataSourceProperty("useBulkStmtsForInserts", true);
+                hc.addDataSourceProperty("cachePrepStmts", true);
+                hc.addDataSourceProperty("prepStmtCacheSize", 256);
+                hc.addDataSourceProperty("prepStmtCacheSqlLimit", 4096);
+            }
+            case POSTGRESQL -> {
+                hc.addDataSourceProperty("sslmode", config.sslMode().isBlank()
+                        ? config.useSsl() ? "verify-full" : "disable" : config.sslMode());
+                hc.addDataSourceProperty("reWriteBatchedInserts", true);
+                hc.addDataSourceProperty("prepareThreshold", 3);
+                hc.addDataSourceProperty("tcpKeepAlive", true);
+                hc.addDataSourceProperty("binaryTransfer", true);
+            }
+            case SQLITE -> throw new IllegalArgumentException("SQLite does not use HikariCP");
         }
         for (var entry : config.jdbcParams().entrySet()) {
             hc.addDataSourceProperty(entry.getKey(), entry.getValue());

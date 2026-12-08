@@ -2,6 +2,7 @@ package com.aether.prompt;
 
 import net.kyori.adventure.text.Component;
 import org.bukkit.entity.Player;
+import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
@@ -24,16 +25,30 @@ public interface DialogAdapter {
     record ChoiceOption(String id, Component label) {
     }
 
+    record ItemPreview(ItemStack item, @Nullable Component description, boolean showDecorations, boolean showTooltip) {
+        public ItemPreview {
+            item = item.clone();
+        }
+    }
+
+    record QuickAction(String id, Component label) {
+    }
+
     record DialogOptions(
             int maxLength,
             int columns,
             Duration lifetime,
             boolean canCloseWithEscape,
-            @Nullable Runnable onCancel
+            @Nullable Runnable onCancel,
+            @Nullable ItemPreview itemPreview
     ) {
         public static final DialogOptions DEFAULT = new DialogOptions(
-                128, 0, Duration.ofMinutes(5), true, null
+                128, 0, Duration.ofMinutes(5), true, null, null
         );
+
+        public DialogOptions(int maxLength, int columns, Duration lifetime, boolean canCloseWithEscape, @Nullable Runnable onCancel) {
+            this(maxLength, columns, lifetime, canCloseWithEscape, onCancel, null);
+        }
 
         public DialogOptions {
             maxLength = Math.max(1, maxLength);
@@ -43,23 +58,29 @@ public interface DialogAdapter {
         }
 
         public DialogOptions withMaxLength(int maxLen) {
-            return new DialogOptions(maxLen, columns, lifetime, canCloseWithEscape, onCancel);
+            return new DialogOptions(maxLen, columns, lifetime, canCloseWithEscape, onCancel, itemPreview);
         }
 
         public DialogOptions withColumns(int cols) {
-            return new DialogOptions(maxLength, cols, lifetime, canCloseWithEscape, onCancel);
+            return new DialogOptions(maxLength, cols, lifetime, canCloseWithEscape, onCancel, itemPreview);
         }
 
         public DialogOptions withOnCancel(@Nullable Runnable cancel) {
-            return new DialogOptions(maxLength, columns, lifetime, canCloseWithEscape, cancel);
+            return new DialogOptions(maxLength, columns, lifetime, canCloseWithEscape, cancel, itemPreview);
         }
 
         public DialogOptions withCanCloseWithEscape(boolean allow) {
-            return new DialogOptions(maxLength, columns, lifetime, allow, onCancel);
+            return new DialogOptions(maxLength, columns, lifetime, allow, onCancel, itemPreview);
         }
 
         public DialogOptions withLifetime(Duration newLifetime) {
-            return new DialogOptions(maxLength, columns, newLifetime, canCloseWithEscape, onCancel);
+            return new DialogOptions(maxLength, columns, newLifetime, canCloseWithEscape, onCancel, itemPreview);
+        }
+
+        public DialogOptions withItemPreview(@Nullable ItemStack item, @Nullable Component description) {
+            ItemPreview preview = (item != null && !item.getType().isAir())
+                    ? new ItemPreview(item, description, true, true) : null;
+            return new DialogOptions(maxLength, columns, lifetime, canCloseWithEscape, onCancel, preview);
         }
     }
 
@@ -210,5 +231,22 @@ public interface DialogAdapter {
             Consumer<Map<String, Object>> onSubmit
     ) {
         throw new UnsupportedOperationException("Multi-field dialog forms require Paper 26.3+ Dialog backend.");
+    }
+
+    /** Multi-action form supporting Paper 26.3 DialogBody.item preview + clickable quick-preset buttons alongside form submit. */
+    default void showActionForm(
+            Plugin plugin,
+            Player player,
+            Component title,
+            @Nullable Component body,
+            List<FormField> fields,
+            List<QuickAction> quickActions,
+            Component submitLabel,
+            Component cancelLabel,
+            DialogOptions options,
+            java.util.function.BiConsumer<String, Map<String, Object>> onAction
+    ) {
+        showForm(plugin, player, title, body, fields, submitLabel, cancelLabel, options,
+                values -> onAction.accept("submit", values));
     }
 }

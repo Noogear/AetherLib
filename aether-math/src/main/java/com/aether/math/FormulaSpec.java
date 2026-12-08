@@ -1,6 +1,9 @@
 package com.aether.math;
 
+import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Immutable, config-bindable mathematical formula backed by {@link MathEngine}.
@@ -13,6 +16,7 @@ public final class FormulaSpec {
     private final String expression;
     private final String[] boundVariables;
     private volatile MathEngine.CompiledMathExpression compiled;
+    private volatile Set<String> referencedVariables;
 
     private FormulaSpec(String expression, String[] boundVariables, MathEngine.CompiledMathExpression compiled) {
         this.expression = Objects.requireNonNull(expression, "expression").trim();
@@ -52,6 +56,17 @@ public final class FormulaSpec {
 
     public String expression() {
         return expression;
+    }
+
+    /** Returns an immutable ordered set of variable names referenced by this formula. */
+    public Set<String> referencedVariables() {
+        Set<String> cached = this.referencedVariables;
+        if (cached == null) {
+            MathNode parsed = MathParser.parse(expression);
+            cached = Collections.unmodifiableSet(new LinkedHashSet<>(MathNode.collectVarNames(parsed)));
+            this.referencedVariables = cached;
+        }
+        return cached;
     }
 
     public MathEngine.CompiledMathExpression compileFor(String... varNames) {

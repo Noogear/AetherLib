@@ -6,6 +6,9 @@ import java.lang.constant.MethodTypeDesc;
 
 import static java.lang.constant.ConstantDescs.*;
 
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.MethodType;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -43,6 +46,14 @@ public enum MathFunction {
     TANH(1, a -> Math.tanh(a[0]), "tanh"),
     LOG(1, a -> Math.log10(a[0]), "log10"),
     LN(1, a -> Math.log(a[0]), "log"),
+    LOG2(1, a -> log2(a[0]), null) {
+        @Override
+        public void emit(CodeBuilder mv, int argCount) {
+            mv.invokestatic(CD_FUNCTION, "log2", MethodTypeDesc.of(CD_double, CD_double));
+        }
+    },
+    EXP(1, a -> Math.exp(a[0]), "exp"),
+    POW(2, a -> Math.pow(a[0], a[1]), "pow"),
 
     MIN(2, a -> Math.min(a[0], a[1]), "min"),
     MAX(2, a -> Math.max(a[0], a[1]), "max"),
@@ -111,12 +122,37 @@ public enum MathFunction {
     private static final Map<String, MathFunction> BY_NAME;
     private static final ConcurrentHashMap<String, RegisteredFunction> CUSTOM_REGISTRY = new ConcurrentHashMap<>();
 
+    private static final double LN2 = Math.log(2.0);
+    private static final MethodHandle MH_UNARY;
+    private static final MethodHandle MH_BINARY;
+    private static final MethodHandle MH_ARRAY;
+
     static {
         Map<String, MathFunction> map = new HashMap<>(values().length * 2);
         for (MathFunction f : values()) {
             map.put(f.name().toLowerCase(Locale.ROOT), f);
         }
+        map.put("signum", SIGN);
         BY_NAME = Map.copyOf(map);
+        try {
+            MethodHandles.Lookup lookup = MethodHandles.lookup();
+            MH_UNARY = lookup.findVirtual(DoubleUnaryOperator.class, "applyAsDouble",
+                    MethodType.methodType(double.class, double.class));
+            MH_BINARY = lookup.findVirtual(DoubleBinaryOperator.class, "applyAsDouble",
+                    MethodType.methodType(double.class, double.class, double.class));
+            MH_ARRAY = lookup.findStatic(MathFunction.class, "applyEvaluator",
+                    MethodType.methodType(double.class, Function.class, double[].class));
+        } catch (ReflectiveOperationException ex) {
+            throw new ExceptionInInitializerError(ex);
+        }
+    }
+
+    public static double log2(double x) {
+        return Math.log(x) / LN2;
+    }
+
+    private static double applyEvaluator(Function<double[], Double> evaluator, double[] args) {
+        return evaluator.apply(args);
     }
 
     public static double saturate(double x) {
@@ -190,8 +226,10 @@ public enum MathFunction {
         if (argCount < 1 || argCount > 16) {
             throw new IllegalArgumentException("argCount must be 1-16, got: " + argCount);
         }
+        MethodHandle bound = MH_ARRAY.bindTo(evaluator);
         CUSTOM_REGISTRY.put(name.toLowerCase(Locale.ROOT),
-                new RegisteredFunction(argCount, evaluator, foldable, null, null));
+                new RegisteredFunction(argCount, evaluator, foldable, null, null, bound, false));
+        MathEngine.clearCache();
     }
 
     public static void register(String name, DoubleUnaryOperator op) {
@@ -199,8 +237,10 @@ public enum MathFunction {
     }
 
     public static void register(String name, DoubleUnaryOperator op, boolean foldable) {
+        MethodHandle bound = MH_UNARY.bindTo(op);
         CUSTOM_REGISTRY.put(name.toLowerCase(Locale.ROOT),
-                new RegisteredFunction(1, args -> op.applyAsDouble(args[0]), foldable, op, null));
+                new RegisteredFunction(1, args -> op.applyAsDouble(args[0]), foldable, op, null, bound, true));
+        MathEngine.clearCache();
     }
 
     public static void register(String name, DoubleBinaryOperator op) {
@@ -208,12 +248,16 @@ public enum MathFunction {
     }
 
     public static void register(String name, DoubleBinaryOperator op, boolean foldable) {
+        MethodHandle bound = MH_BINARY.bindTo(op);
         CUSTOM_REGISTRY.put(name.toLowerCase(Locale.ROOT),
-                new RegisteredFunction(2, args -> op.applyAsDouble(args[0], args[1]), foldable, null, op));
+                new RegisteredFunction(2, args -> op.applyAsDouble(args[0], args[1]), foldable, null, op, bound, true));
+        MathEngine.clearCache();
     }
 
     public static void unregister(String name) {
-        CUSTOM_REGISTRY.remove(name.toLowerCase(Locale.ROOT));
+        if (CUSTOM_REGISTRY.remove(name.toLowerCase(Locale.ROOT)) != null) {
+            MathEngine.clearCache();
+        }
     }
 
     public static RegisteredFunction lookupCustom(String name) {
@@ -294,7 +338,9 @@ public enum MathFunction {
             Function<double[], Double> evaluator,
             boolean foldable,
             DoubleUnaryOperator unaryOp,
-            DoubleBinaryOperator binaryOp
+            DoubleBinaryOperator binaryOp,
+            MethodHandle handle,
+            boolean directPrimitiveArgs
     ) {
     }
 }

@@ -14,6 +14,7 @@ include(
     "aether-world",
     "aether-economy",
     "aether-database",
+    "aether-database-apt",
     "aether-text",
     "aether-prompt",
     "aether-action",

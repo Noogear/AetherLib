@@ -2,39 +2,52 @@ package com.aether.database;
 
 import org.jetbrains.annotations.Nullable;
 
-import java.sql.Connection;
-import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.Executor;
 
 /**
- * Reusable write-behind SQL metadata KV store backed by a {@code (owner_id, meta_key, payload)} table.
- * Suitable for island metadata, player metadata, pet/minion metadata, and addon extension data.
+ * Reusable write-behind SQL metadata KV store backed by a {@code WITHOUT ROWID} (on SQLite)
+ * {@code (owner_id, meta_key, payload)} table with statement caching, concurrent WAL reads,
+ * and automatic failure rollback protection via {@link WriteBehindBatcher}.
  */
 public final class NamespacedMetaStore {
 
-    private record EntryKey(String ownerId, String metaKey) {
-    }
+    private record EntryKey(String ownerId, String metaKey) {}
 
     private record Mutation(@Nullable String payload) {
         static final Mutation DELETE = new Mutation(null);
     }
 
+    private static final class FlushSqlException extends RuntimeException {
+        final SQLException cause;
+
+        FlushSqlException(SQLException cause) {
+            super(cause);
+            this.cause = cause;
+        }
+    }
+
     private final AetherDatabase database;
     private final String tableName;
+    private final String selectByOwnerSql;
+    private final String selectAllSql;
+    private final String deleteByOwnerSql;
+    private final String deleteEntrySql;
     private final WriteBehindBatcher<EntryKey, Mutation> batcher = new WriteBehindBatcher<>();
 
     public NamespacedMetaStore(AetherDatabase database, String baseTableName) {
         this.database = Objects.requireNonNull(database, "database");
         Objects.requireNonNull(baseTableName, "baseTableName");
-        this.tableName = database.table(baseTableName);
+        this.tableName = database.table(TableMeta.identifier(baseTableName));
+        this.selectByOwnerSql = "SELECT meta_key, payload FROM " + tableName + " WHERE owner_id = ?";
+        this.selectAllSql = "SELECT owner_id, meta_key, payload FROM " + tableName;
+        this.deleteByOwnerSql = "DELETE FROM " + tableName + " WHERE owner_id = ?";
+        this.deleteEntrySql = "DELETE FROM " + tableName + " WHERE owner_id = ? AND meta_key = ?";
     }
 
     public String tableName() {
@@ -42,19 +55,18 @@ public final class NamespacedMetaStore {
     }
 
     public void ensureTable() throws SQLException {
-        database.execute(this::ensureTable);
+        database.writeVoid(this::ensureTable);
     }
 
-    public void ensureTable(Connection conn) throws SQLException {
+    public void ensureTable(SqlWriteSession session) throws SQLException {
         SqlDialect dialect = database.dialect();
-        try (Statement st = conn.createStatement()) {
-            st.execute("CREATE TABLE IF NOT EXISTS " + tableName + " ("
-                    + "owner_id VARCHAR(64) NOT NULL, "
-                    + "meta_key VARCHAR(128) NOT NULL, "
-                    + "payload " + dialect.textType() + " NOT NULL, "
-                    + "PRIMARY KEY (owner_id, meta_key)"
-                    + ")");
-        }
+        String suffix = dialect == SqlDialect.SQLITE ? " WITHOUT ROWID" : "";
+        ((SqlSession) session).ddl("CREATE TABLE IF NOT EXISTS " + tableName + " ("
+                + "owner_id " + dialect.varcharType(64) + " NOT NULL, "
+                + "meta_key " + dialect.varcharType(128) + " NOT NULL, "
+                + "payload " + dialect.textType() + " NOT NULL, "
+                + "PRIMARY KEY (owner_id, meta_key)"
+                + ")" + suffix);
     }
 
     public void queuePut(String ownerId, String metaKey, String payload) {
@@ -75,36 +87,33 @@ public final class NamespacedMetaStore {
     }
 
     public int flushSync() throws SQLException {
-        SQLException[] failure = {null};
-        int count = batcher.flushAll(batch -> {
-            try {
-                applyBatch(batch);
-            } catch (SQLException ex) {
-                failure[0] = ex;
-            }
-        });
-        if (failure[0] != null) {
-            throw failure[0];
+        try {
+            return batcher.flushAll(batch -> {
+                try {
+                    applyBatch(batch);
+                } catch (SQLException ex) {
+                    throw new FlushSqlException(ex);
+                }
+            });
+        } catch (FlushSqlException wrapped) {
+            throw wrapped.cause;
         }
-        return count;
     }
 
-    public CompletableFuture<Integer> flushAsync(Executor executor) {
-        return CompletableFuture.supplyAsync(() -> {
-            try {
-                return flushSync();
-            } catch (SQLException ex) {
-                throw new java.util.concurrent.CompletionException(ex);
-            }
-        }, executor);
+    public CompletableFuture<Integer> flushAsync() {
+        if (!batcher.isDirty()) {
+            return CompletableFuture.completedFuture(0);
+        }
+        return database.writeAsync(ignored -> flushSync());
     }
 
     public Map<String, String> loadForOwner(String ownerId) throws SQLException {
         Objects.requireNonNull(ownerId, "ownerId");
-        return database.withConnection(conn -> {
+        return database.read(session -> {
+            SqlSession internal = (SqlSession) session;
             Map<String, String> out = new LinkedHashMap<>();
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT meta_key, payload FROM " + tableName + " WHERE owner_id = ?")) {
+            try (var lease = internal.prepare(selectByOwnerSql)) {
+                var ps = lease.statement();
                 ps.setString(1, ownerId);
                 try (ResultSet rs = ps.executeQuery()) {
                     while (rs.next()) {
@@ -117,11 +126,10 @@ public final class NamespacedMetaStore {
     }
 
     public Map<String, Map<String, String>> loadAll() throws SQLException {
-        return database.withConnection(conn -> {
+        return database.read(session -> {
+            SqlSession internal = (SqlSession) session;
             Map<String, Map<String, String>> out = new LinkedHashMap<>();
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT owner_id, meta_key, payload FROM " + tableName);
-                 ResultSet rs = ps.executeQuery()) {
+            try (var lease = internal.prepare(selectAllSql); ResultSet rs = lease.statement().executeQuery()) {
                 while (rs.next()) {
                     out.computeIfAbsent(rs.getString(1), k -> new LinkedHashMap<>())
                             .put(rs.getString(2), rs.getString(3));
@@ -133,11 +141,11 @@ public final class NamespacedMetaStore {
 
     public void deleteAllForOwner(String ownerId) throws SQLException {
         Objects.requireNonNull(ownerId, "ownerId");
-        database.execute(conn -> {
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "DELETE FROM " + tableName + " WHERE owner_id = ?")) {
-                ps.setString(1, ownerId);
-                ps.executeUpdate();
+        database.writeVoid(session -> {
+            SqlSession internal = (SqlSession) session;
+            try (var lease = internal.prepare(deleteByOwnerSql)) {
+                lease.statement().setString(1, ownerId);
+                lease.statement().executeUpdate();
             }
         });
     }
@@ -147,37 +155,49 @@ public final class NamespacedMetaStore {
                 tableName,
                 List.of("owner_id", "meta_key", "payload"),
                 List.of("owner_id", "meta_key"),
-                List.of("payload")
+                List.of("payload"),
+                database.useMysqlRowAlias()
         );
-        String deleteSql = "DELETE FROM " + tableName + " WHERE owner_id = ? AND meta_key = ?";
-        database.executeTransaction(conn -> {
-            try (PreparedStatement upsert = conn.prepareStatement(upsertSql);
-                 PreparedStatement delete = conn.prepareStatement(deleteSql)) {
-                boolean hasUpserts = false;
-                boolean hasDeletes = false;
+        database.transaction(session -> {
+            SqlSession internal = (SqlSession) session;
+            try (var upsertLease = internal.prepare(upsertSql);
+                 var deleteLease = internal.prepare(deleteEntrySql)) {
+                var upsert = upsertLease.statement();
+                var delete = deleteLease.statement();
+                int upserts = 0;
+                int deletes = 0;
                 for (Map.Entry<EntryKey, Mutation> entry : batch.entrySet()) {
                     EntryKey key = entry.getKey();
                     Mutation mut = entry.getValue();
                     if (mut.payload() != null) {
+                        upsertLease.markBatched();
                         upsert.setString(1, key.ownerId());
                         upsert.setString(2, key.metaKey());
                         upsert.setString(3, mut.payload());
                         upsert.addBatch();
-                        hasUpserts = true;
+                        if (++upserts == TableRepo.DEFAULT_BATCH_SIZE) {
+                            upsert.executeBatch();
+                            upserts = 0;
+                        }
                     } else {
+                        deleteLease.markBatched();
                         delete.setString(1, key.ownerId());
                         delete.setString(2, key.metaKey());
                         delete.addBatch();
-                        hasDeletes = true;
+                        if (++deletes == TableRepo.DEFAULT_BATCH_SIZE) {
+                            delete.executeBatch();
+                            deletes = 0;
+                        }
                     }
                 }
-                if (hasUpserts) {
+                if (upserts > 0) {
                     upsert.executeBatch();
                 }
-                if (hasDeletes) {
+                if (deletes > 0) {
                     delete.executeBatch();
                 }
             }
+            return null;
         });
     }
 }

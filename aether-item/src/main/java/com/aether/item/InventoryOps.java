@@ -1,0 +1,226 @@
+package com.aether.item;
+
+import org.bukkit.block.ShulkerBox;
+import org.bukkit.inventory.Inventory;
+import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.PlayerInventory;
+import org.bukkit.inventory.meta.BlockStateMeta;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+
+/**
+ * Atomic, storage-slot-only inventory accounting & transfer helpers.
+ * Excludes player armor and offhand slots to prevent accidental selling of equipped gear,
+ * supports optional recursive ShulkerBox scanning, and provides exact rollback on transaction failure.
+ */
+public final class InventoryOps {
+
+    private InventoryOps() {}
+
+    public record TakenSlot(int slot, int shulkerSlot, ItemStack beforeSnapshot) {}
+
+    public record TakeReceipt(boolean success, int taken, List<TakenSlot> changes) {
+        public TakeReceipt {
+            changes = List.copyOf(changes);
+        }
+
+        /** Restores every mutated slot to its exact pre-take state. */
+        public void rollback(Inventory inventory) {
+            if (changes.isEmpty()) return;
+            ItemStack[] storage = storageArray(inventory);
+            for (int i = changes.size() - 1; i >= 0; i--) {
+                TakenSlot delta = changes.get(i);
+                if (delta.shulkerSlot() < 0) {
+                    storage[delta.slot()] = delta.beforeSnapshot() != null ? delta.beforeSnapshot().clone() : null;
+                } else {
+                    storage[delta.slot()] = delta.beforeSnapshot() != null ? delta.beforeSnapshot().clone() : null;
+                }
+            }
+            writeStorageArray(inventory, storage);
+        }
+    }
+
+    public static int countMatching(Inventory inventory, ItemSignature signature, boolean includeShulkers) {
+        Objects.requireNonNull(inventory, "inventory");
+        Objects.requireNonNull(signature, "signature");
+        ItemStack[] contents = storageArray(inventory);
+        int total = 0;
+        for (ItemStack stack : contents) {
+            if (stack == null || stack.getType().isAir()) continue;
+            if (signature.matches(stack)) {
+                total = Math.addExact(total, stack.getAmount());
+            } else if (includeShulkers && isShulker(stack)) {
+                total = Math.addExact(total, countInShulker(stack, signature));
+            }
+        }
+        return total;
+    }
+
+    public static int countSpaceFor(Inventory inventory, ItemStack prototype) {
+        Objects.requireNonNull(inventory, "inventory");
+        Objects.requireNonNull(prototype, "prototype");
+        if (prototype.getType().isAir()) return 0;
+        int maxStack = Math.max(1, prototype.getMaxStackSize());
+        ItemStack[] contents = storageArray(inventory);
+        int space = 0;
+        for (ItemStack stack : contents) {
+            if (stack == null || stack.getType().isAir()) {
+                space += maxStack;
+            } else if (stack.getAmount() < maxStack && stack.isSimilar(prototype)) {
+                space += (maxStack - stack.getAmount());
+            }
+        }
+        return space;
+    }
+
+    /**
+     * Atomically removes {@code exactAmount} matching items from storage slots (and optionally inside shulkers).
+     * If fewer than {@code exactAmount} exist, leaves the inventory completely untouched and returns {@code success=false}.
+     */
+    public static TakeReceipt takeMatching(Inventory inventory, ItemSignature signature, int exactAmount, boolean includeShulkers) {
+        Objects.requireNonNull(inventory, "inventory");
+        Objects.requireNonNull(signature, "signature");
+        if (exactAmount <= 0) {
+            return new TakeReceipt(true, 0, List.of());
+        }
+        ItemStack[] contents = storageArray(inventory);
+        int remaining = exactAmount;
+        List<TakenSlot> changes = new ArrayList<>(4);
+
+        for (int i = 0; i < contents.length && remaining > 0; i++) {
+            ItemStack stack = contents[i];
+            if (stack == null || stack.getType().isAir()) continue;
+            if (signature.matches(stack)) {
+                changes.add(new TakenSlot(i, -1, stack.clone()));
+                int take = Math.min(remaining, stack.getAmount());
+                if (take >= stack.getAmount()) {
+                    contents[i] = null;
+                } else {
+                    ItemStack updated = stack.clone();
+                    updated.setAmount(stack.getAmount() - take);
+                    contents[i] = updated;
+                }
+                remaining -= take;
+            }
+        }
+
+        if (remaining > 0 && includeShulkers) {
+            for (int i = 0; i < contents.length && remaining > 0; i++) {
+                ItemStack stack = contents[i];
+                if (stack == null || !isShulker(stack)) continue;
+                ItemStack copy = stack.clone();
+                if (!(copy.getItemMeta() instanceof BlockStateMeta meta)
+                        || !(meta.getBlockState() instanceof ShulkerBox box)) {
+                    continue;
+                }
+                Inventory boxInv = box.getInventory();
+                ItemStack[] boxContents = boxInv.getContents();
+                boolean mutated = false;
+                for (int s = 0; s < boxContents.length && remaining > 0; s++) {
+                    ItemStack inner = boxContents[s];
+                    if (inner == null || inner.getType().isAir() || !signature.matches(inner)) continue;
+                    int take = Math.min(remaining, inner.getAmount());
+                    if (take >= inner.getAmount()) {
+                        boxContents[s] = null;
+                    } else {
+                        ItemStack updated = inner.clone();
+                        updated.setAmount(inner.getAmount() - take);
+                        boxContents[s] = updated;
+                    }
+                    remaining -= take;
+                    mutated = true;
+                }
+                if (mutated) {
+                    changes.add(new TakenSlot(i, 0, stack.clone()));
+                    boxInv.setContents(boxContents);
+                    meta.setBlockState(box);
+                    copy.setItemMeta(meta);
+                    contents[i] = copy;
+                }
+            }
+        }
+
+        if (remaining > 0) {
+            return new TakeReceipt(false, 0, List.of());
+        }
+        writeStorageArray(inventory, contents);
+        return new TakeReceipt(true, exactAmount, changes);
+    }
+
+    /**
+     * Inserts up to {@code totalAmount} items split properly into {@code <= maxStackSize} stacks
+     * into storage slots only. Returns exact overflow remainder that did not fit (never drops items).
+     */
+    public static int giveOrOverflow(Inventory inventory, ItemStack prototype, int totalAmount) {
+        Objects.requireNonNull(inventory, "inventory");
+        Objects.requireNonNull(prototype, "prototype");
+        if (totalAmount <= 0 || prototype.getType().isAir()) {
+            return Math.max(0, totalAmount);
+        }
+        int maxStack = Math.max(1, prototype.getMaxStackSize());
+        ItemStack[] contents = storageArray(inventory);
+        int remaining = totalAmount;
+
+        // First merge into partial matching stacks
+        for (int i = 0; i < contents.length && remaining > 0; i++) {
+            ItemStack existing = contents[i];
+            if (existing != null && !existing.getType().isAir()
+                    && existing.getAmount() < maxStack && existing.isSimilar(prototype)) {
+                int add = Math.min(remaining, maxStack - existing.getAmount());
+                ItemStack updated = existing.clone();
+                updated.setAmount(existing.getAmount() + add);
+                contents[i] = updated;
+                remaining -= add;
+            }
+        }
+        // Then fill empty slots
+        for (int i = 0; i < contents.length && remaining > 0; i++) {
+            if (contents[i] == null || contents[i].getType().isAir()) {
+                int add = Math.min(remaining, maxStack);
+                ItemStack placed = prototype.asQuantity(add);
+                contents[i] = placed;
+                remaining -= add;
+            }
+        }
+        if (remaining < totalAmount) {
+            writeStorageArray(inventory, contents);
+        }
+        return remaining;
+    }
+
+    private static ItemStack[] storageArray(Inventory inventory) {
+        if (inventory instanceof PlayerInventory pi) {
+            return pi.getStorageContents();
+        }
+        return inventory.getContents();
+    }
+
+    private static void writeStorageArray(Inventory inventory, ItemStack[] contents) {
+        if (inventory instanceof PlayerInventory pi) {
+            pi.setStorageContents(contents);
+        } else {
+            inventory.setContents(contents);
+        }
+    }
+
+    private static boolean isShulker(@Nullable ItemStack stack) {
+        return stack != null && stack.getType().name().endsWith("SHULKER_BOX");
+    }
+
+    private static int countInShulker(ItemStack stack, ItemSignature signature) {
+        if (!(stack.getItemMeta() instanceof BlockStateMeta meta)
+                || !(meta.getBlockState() instanceof ShulkerBox box)) {
+            return 0;
+        }
+        int sum = 0;
+        for (ItemStack inner : box.getInventory().getContents()) {
+            if (inner != null && !inner.getType().isAir() && signature.matches(inner)) {
+                sum = Math.addExact(sum, inner.getAmount());
+            }
+        }
+        return sum;
+    }
+}

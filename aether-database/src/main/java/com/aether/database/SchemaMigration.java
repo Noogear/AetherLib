@@ -1,10 +1,10 @@
 package com.aether.database;
 
-import java.sql.Connection;
 import java.sql.SQLException;
+import java.util.Objects;
 
 /**
- * Single versioned DDL schema migration step.
+ * Single versioned DDL schema migration step operating on a transactional {@link SqlWriteSession}.
  */
 public interface SchemaMigration {
 
@@ -13,5 +13,19 @@ public interface SchemaMigration {
      */
     int version();
 
-    void apply(Connection connection, SqlDialect dialect, String tablePrefix) throws SQLException;
+    void apply(SqlWriteSession session) throws SQLException;
+
+    static SchemaMigration of(int version, SqlWriteConsumer work) {
+        if (version < 1) {
+            throw new IllegalArgumentException("Migration version must be positive");
+        }
+        Objects.requireNonNull(work, "work");
+        return new SchemaMigration() {
+            @Override public int version() { return version; }
+
+            @Override public void apply(SqlWriteSession session) throws SQLException {
+                work.accept(session);
+            }
+        };
+    }
 }

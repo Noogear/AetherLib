@@ -67,7 +67,7 @@ public final class PaperDialogBackend implements DialogAdapter {
                 .canCloseWithEscape(opts.canCloseWithEscape())
                 .pause(false)
                 .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                .body(List.of(DialogBody.plainMessage(body)))
+                .body(buildBodies(body, opts))
                 .build();
         Dialog dialog = Dialog.create(factory -> factory.empty().base(base).type(DialogType.confirmation(yesButton, noButton)));
         player.showDialog(dialog);
@@ -104,6 +104,7 @@ public final class PaperDialogBackend implements DialogAdapter {
                 .canCloseWithEscape(opts.canCloseWithEscape())
                 .pause(false)
                 .afterAction(DialogBase.DialogAfterAction.CLOSE)
+                .body(buildBodies(null, opts))
                 .inputs(List.of(DialogInput.text(INPUT_KEY, prompt)
                         .initial(initial != null ? initial : "")
                         .maxLength(opts.maxLength())
@@ -160,7 +161,7 @@ public final class PaperDialogBackend implements DialogAdapter {
                 .canCloseWithEscape(opts.canCloseWithEscape())
                 .pause(false)
                 .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                .body(List.of(DialogBody.plainMessage(body)))
+                .body(buildBodies(body, opts))
                 .build();
         int cols = opts.columns() > 0 ? opts.columns() : (buttons.size() <= 4 ? 1 : 2);
         var multiBuilder = DialogType.multiAction(buttons).columns(cols);
@@ -189,6 +190,10 @@ public final class PaperDialogBackend implements DialogAdapter {
             Consumer<Float> onSubmit
     ) {
         DialogOptions opts = options != null ? options : DialogOptions.DEFAULT;
+        if (min >= max) {
+            showConfirm(plugin, player, title, prompt, submitLabel, cancelLabel, opts, () -> onSubmit.accept(min));
+            return;
+        }
         float clampedInit = Math.max(min, Math.min(max, initial));
         var inputBuilder = DialogInput.numberRange(INPUT_KEY, prompt, min, max).initial(clampedInit);
         if (step > 0.0f) {
@@ -198,6 +203,7 @@ public final class PaperDialogBackend implements DialogAdapter {
                 .canCloseWithEscape(opts.canCloseWithEscape())
                 .pause(false)
                 .afterAction(DialogBase.DialogAfterAction.CLOSE)
+                .body(buildBodies(null, opts))
                 .inputs(List.of(inputBuilder.build()))
                 .build();
         ActionButton submitBtn = ActionButton.builder(submitLabel)
@@ -256,6 +262,91 @@ public final class PaperDialogBackend implements DialogAdapter {
             Consumer<Map<String, Object>> onSubmit
     ) {
         DialogOptions opts = options != null ? options : DialogOptions.DEFAULT;
+        List<DialogInput> inputs = buildFormInputs(fields);
+        DialogBase.Builder baseBuilder = DialogBase.builder(title)
+                .canCloseWithEscape(opts.canCloseWithEscape())
+                .pause(false)
+                .afterAction(DialogBase.DialogAfterAction.CLOSE)
+                .body(buildBodies(body, opts))
+                .inputs(inputs);
+        ActionButton submitBtn = ActionButton.builder(submitLabel)
+                .action(DialogAction.customClick((view, audience) -> {
+                    Map<String, Object> values = extractFormValues(fields, view);
+                    runOnEntity(plugin, player, () -> onSubmit.accept(values));
+                }, oneShotOptions(opts)))
+                .build();
+        ActionButton cancelBtn = buildCancelButton(plugin, player, cancelLabel, opts);
+        Dialog dialog = Dialog.create(factory -> factory.empty().base(baseBuilder.build()).type(DialogType.confirmation(submitBtn, cancelBtn)));
+        player.showDialog(dialog);
+    }
+
+    @Override
+    public void showActionForm(
+            Plugin plugin,
+            Player player,
+            Component title,
+            @Nullable Component body,
+            List<FormField> fields,
+            List<QuickAction> quickActions,
+            Component submitLabel,
+            Component cancelLabel,
+            DialogOptions options,
+            java.util.function.BiConsumer<String, Map<String, Object>> onAction
+    ) {
+        DialogOptions opts = options != null ? options : DialogOptions.DEFAULT;
+        List<DialogInput> inputs = buildFormInputs(fields);
+        DialogBase base = DialogBase.builder(title)
+                .canCloseWithEscape(opts.canCloseWithEscape())
+                .pause(false)
+                .afterAction(DialogBase.DialogAfterAction.CLOSE)
+                .body(buildBodies(body, opts))
+                .inputs(inputs)
+                .build();
+        List<ActionButton> buttons = new ArrayList<>((quickActions != null ? quickActions.size() : 0) + 1);
+        if (quickActions != null) {
+            for (QuickAction qa : quickActions) {
+                buttons.add(ActionButton.builder(qa.label())
+                        .action(DialogAction.customClick((view, audience) -> {
+                            Map<String, Object> values = extractFormValues(fields, view);
+                            runOnEntity(plugin, player, () -> onAction.accept(qa.id(), values));
+                        }, oneShotOptions(opts)))
+                        .build());
+            }
+        }
+        buttons.add(ActionButton.builder(submitLabel)
+                .action(DialogAction.customClick((view, audience) -> {
+                    Map<String, Object> values = extractFormValues(fields, view);
+                    runOnEntity(plugin, player, () -> onAction.accept("submit", values));
+                }, oneShotOptions(opts)))
+                .build());
+        int cols = opts.columns() > 0 ? opts.columns() : Math.min(3, Math.max(1, buttons.size()));
+        var multi = DialogType.multiAction(buttons)
+                .columns(cols)
+                .exitAction(buildCancelButton(plugin, player, cancelLabel, opts))
+                .build();
+        Dialog dialog = Dialog.create(factory -> factory.empty().base(base).type(multi));
+        player.showDialog(dialog);
+    }
+
+    private static List<DialogBody> buildBodies(@Nullable Component body, DialogOptions opts) {
+        List<DialogBody> bodies = new ArrayList<>(2);
+        if (opts.itemPreview() != null) {
+            var preview = opts.itemPreview();
+            var itemBuilder = DialogBody.item(preview.item())
+                    .showDecorations(preview.showDecorations())
+                    .showTooltip(preview.showTooltip());
+            if (preview.description() != null) {
+                itemBuilder.description(DialogBody.plainMessage(preview.description()));
+            }
+            bodies.add(itemBuilder.build());
+        }
+        if (body != null) {
+            bodies.add(DialogBody.plainMessage(body));
+        }
+        return bodies;
+    }
+
+    private static List<DialogInput> buildFormInputs(List<FormField> fields) {
         List<DialogInput> inputs = new ArrayList<>(fields.size());
         for (FormField field : fields) {
             if (field instanceof TextField tf) {
@@ -264,12 +355,19 @@ public final class PaperDialogBackend implements DialogAdapter {
                         .maxLength(Math.max(1, tf.maxLength()))
                         .build());
             } else if (field instanceof NumberRangeField nf) {
-                var nb = DialogInput.numberRange(nf.key(), nf.label(), nf.min(), nf.max())
-                        .initial(Math.max(nf.min(), Math.min(nf.max(), nf.initial())));
-                if (nf.step() > 0.0f) {
-                    nb.step(nf.step());
+                if (nf.min() >= nf.max()) {
+                    inputs.add(DialogInput.text(nf.key(), nf.label())
+                            .initial(Float.toString(nf.min()))
+                            .maxLength(32)
+                            .build());
+                } else {
+                    var nb = DialogInput.numberRange(nf.key(), nf.label(), nf.min(), nf.max())
+                            .initial(Math.max(nf.min(), Math.min(nf.max(), nf.initial())));
+                    if (nf.step() > 0.0f) {
+                        nb.step(nf.step());
+                    }
+                    inputs.add(nb.build());
                 }
-                inputs.add(nb.build());
             } else if (field instanceof BooleanField bf) {
                 inputs.add(DialogInput.bool(bf.key(), bf.label()).initial(bf.initial()).build());
             } else if (field instanceof SelectField sf && !sf.options().isEmpty()) {
@@ -283,43 +381,43 @@ public final class PaperDialogBackend implements DialogAdapter {
                 inputs.add(DialogInput.singleOption(sf.key(), sf.label(), entries).build());
             }
         }
-        DialogBase.Builder baseBuilder = DialogBase.builder(title)
-                .canCloseWithEscape(opts.canCloseWithEscape())
-                .pause(false)
-                .afterAction(DialogBase.DialogAfterAction.CLOSE)
-                .inputs(inputs);
-        if (body != null) {
-            baseBuilder.body(List.of(DialogBody.plainMessage(body)));
-        }
-        ActionButton submitBtn = ActionButton.builder(submitLabel)
-                .action(DialogAction.customClick((view, audience) -> {
-                    Map<String, Object> values = new LinkedHashMap<>();
-                    for (FormField field : fields) {
-                        if (field instanceof TextField tf) {
-                            String v = view.getText(tf.key());
-                            values.put(tf.key(), v != null ? v : (tf.initial() != null ? tf.initial() : ""));
-                        } else if (field instanceof NumberRangeField nf) {
-                            Float v = view.getFloat(nf.key());
-                            values.put(nf.key(), v != null ? v : nf.initial());
-                        } else if (field instanceof BooleanField bf) {
-                            Boolean v = view.getBoolean(bf.key());
-                            values.put(bf.key(), v != null ? v : bf.initial());
-                        } else if (field instanceof SelectField sf) {
-                            String v = view.getText(sf.key());
-                            String fallback = sf.options().stream()
-                                    .filter(SelectOption::initial)
-                                    .map(SelectOption::id)
-                                    .findFirst()
-                                    .orElse(sf.options().isEmpty() ? "" : sf.options().getFirst().id());
-                            values.put(sf.key(), v != null ? v : fallback);
-                        }
+        return inputs;
+    }
+
+    private static Map<String, Object> extractFormValues(
+            List<FormField> fields,
+            io.papermc.paper.dialog.DialogResponseView view
+    ) {
+        Map<String, Object> values = new LinkedHashMap<>();
+        for (FormField field : fields) {
+            if (field instanceof TextField tf) {
+                String v = view.getText(tf.key());
+                values.put(tf.key(), v != null ? v : (tf.initial() != null ? tf.initial() : ""));
+            } else if (field instanceof NumberRangeField nf) {
+                Float v = nf.min() >= nf.max() ? null : view.getFloat(nf.key());
+                if (v == null && nf.min() >= nf.max()) {
+                    String raw = view.getText(nf.key());
+                    try {
+                        v = raw != null ? Float.parseFloat(raw.trim()) : nf.min();
+                    } catch (NumberFormatException ignored) {
+                        v = nf.min();
                     }
-                    runOnEntity(plugin, player, () -> onSubmit.accept(values));
-                }, oneShotOptions(opts)))
-                .build();
-        ActionButton cancelBtn = buildCancelButton(plugin, player, cancelLabel, opts);
-        Dialog dialog = Dialog.create(factory -> factory.empty().base(baseBuilder.build()).type(DialogType.confirmation(submitBtn, cancelBtn)));
-        player.showDialog(dialog);
+                }
+                values.put(nf.key(), v != null ? v : nf.initial());
+            } else if (field instanceof BooleanField bf) {
+                Boolean v = view.getBoolean(bf.key());
+                values.put(bf.key(), v != null ? v : bf.initial());
+            } else if (field instanceof SelectField sf) {
+                String v = view.getText(sf.key());
+                String fallback = sf.options().stream()
+                        .filter(SelectOption::initial)
+                        .map(SelectOption::id)
+                        .findFirst()
+                        .orElse(sf.options().isEmpty() ? "" : sf.options().getFirst().id());
+                values.put(sf.key(), v != null ? v : fallback);
+            }
+        }
+        return values;
     }
 
     private static ActionButton buildCancelButton(Plugin plugin, Player player, Component label, DialogOptions opts) {

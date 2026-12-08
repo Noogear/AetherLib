@@ -1,5 +1,6 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ReactionSpec;
 import com.aether.item.GuiItemSpec;
 import com.aether.item.GuiItems;
 import org.bukkit.entity.Player;
@@ -25,7 +26,7 @@ public record MenuIconSpec(
         boolean refreshOnClick,
         long throttleMs,
         List<MenuIconSpec> subIcons,
-        Map<String, List<MenuReactionSpec>> actions,
+        Map<String, List<ReactionSpec>> actions,
         @Nullable String permission,
         @Nullable String source,
         @Nullable Character emptyIcon,
@@ -40,7 +41,7 @@ public record MenuIconSpec(
         throttleMs = Math.max(-1L, throttleMs);
         subIcons = subIcons != null ? List.copyOf(subIcons) : List.of();
         if (actions != null && !actions.isEmpty()) {
-            Map<String, List<MenuReactionSpec>> copy = new LinkedHashMap<>();
+            Map<String, List<ReactionSpec>> copy = new LinkedHashMap<>();
             actions.forEach((k, v) -> copy.put(k, v != null ? List.copyOf(v) : List.of()));
             actions = Collections.unmodifiableMap(copy);
         } else {

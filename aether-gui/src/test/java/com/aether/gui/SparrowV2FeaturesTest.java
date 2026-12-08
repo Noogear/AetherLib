@@ -3,7 +3,7 @@ package com.aether.gui;
 import com.aether.gui.menu.CompiledMenu;
 import com.aether.gui.menu.MenuIconSpec;
 import com.aether.gui.menu.MenuRegistry;
-import com.aether.gui.menu.MenuReactionSpec;
+import com.aether.action.ReactionSpec;
 import com.aether.gui.menu.MenuSpec;
 import com.aether.gui.papi.PapiSignals;
 import com.aether.item.GuiItemSpec;
@@ -43,7 +43,7 @@ class SparrowV2FeaturesTest {
                 0, false, -1L, List.of(), Map.of(), null, null, null, false, null, null, null, null);
         MenuIconSpec btn = new MenuIconSpec('A', null,
                 GuiItemSpec.of("DIAMOND", "<green>Click Me", List.of("<gray>Line 1")),
-                0, false, 100L, List.of(), Map.of("all", List.of(new MenuReactionSpec.ActionLine("call: ping"))),
+                0, false, 100L, List.of(), Map.of("all", List.of(new ReactionSpec.ActionLine("call: ping"))),
                 null, null, null, false, null, null, null, null);
         MenuSpec spec = new MenuSpec(
                 "shared_test", List.of("<gold>Test"), 0, 100L, false, List.of(), List.of(),
@@ -131,7 +131,7 @@ class SparrowV2FeaturesTest {
         AtomicReference<String> value = new AtomicReference<>("100");
         registry.registerAction("bump", ctx -> { value.set("200"); });
         var icon = new MenuIconSpec('A', null, GuiItemSpec.of("STONE", "<green>%vault_value%", List.of()),
-                0, true, -1L, List.of(), Map.of("all", List.of(new MenuReactionSpec.ActionLine("call: bump"))),
+                0, true, -1L, List.of(), Map.of("all", List.of(new ReactionSpec.ActionLine("call: bump"))),
                 null, null, null, false, null, null, null, null);
         var menu = registry.compile(new MenuSpec(
                 "click_fresh", List.of("Fresh"), 0, 0L, false, List.of(), List.of(),
