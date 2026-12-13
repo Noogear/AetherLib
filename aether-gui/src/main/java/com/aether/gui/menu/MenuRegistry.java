@@ -1,5 +1,7 @@
 package com.aether.gui.menu;
 
+import com.aether.action.Action;
+import com.aether.action.ActionResult;
 import com.aether.action.ReactionSpec;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.view.ConfigSection;
@@ -49,7 +51,7 @@ public final class MenuRegistry {
     private final ConcurrentHashMap<Character, Pane> sharedSubPanes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Pane> scopedSubPanes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ActionEntry> actionHandlers = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, BiFunction<String, MenuRegistry, MenuAction>> actionPrefixes = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, BiFunction<String, MenuRegistry, Action>> actionPrefixes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, MenuDataSource<?>> dataSources = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, BiPredicate<Player, String>> conditionEvaluators = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Object, MenuCondition> compiledConditions = new ConcurrentHashMap<>();
@@ -167,7 +169,7 @@ public final class MenuRegistry {
 
     public MenuRegistry registerActionPrefix(
             String prefix,
-            BiFunction<String, MenuRegistry, MenuAction> compiler
+            BiFunction<String, MenuRegistry, Action> compiler
     ) {
         Objects.requireNonNull(prefix, "prefix");
         Objects.requireNonNull(compiler, "compiler");
@@ -175,7 +177,7 @@ public final class MenuRegistry {
         return this;
     }
 
-    public @Nullable BiFunction<String, MenuRegistry, MenuAction> findActionPrefix(@Nullable String prefix) {
+    public @Nullable BiFunction<String, MenuRegistry, Action> findActionPrefix(@Nullable String prefix) {
         if (prefix == null || prefix.isBlank()) {
             return null;
         }
@@ -229,7 +231,7 @@ public final class MenuRegistry {
         if (actionIds != null) {
             for (String action : actionIds) {
                 if (action != null && !action.isBlank()) {
-                    registerAction(action, ctx -> ActionResult.OK);
+                    registerAction(action, ctx -> ActionResult.CONTINUE);
                 }
             }
         }
@@ -240,7 +242,7 @@ public final class MenuRegistry {
         Objects.requireNonNull(handler, "handler");
         return registerAction(id, ctx -> {
             handler.accept(ctx);
-            return ActionResult.OK;
+            return ActionResult.CONTINUE;
         }, requiredKeys);
     }
 
@@ -464,11 +466,11 @@ public final class MenuRegistry {
 
     boolean openDialogConfirmationRaw(Window parent, ItemClick click, Player player, MenuSession session) {
         if (plugin == null || org.bukkit.Bukkit.getServer() == null) return false;
-        Runnable back = parent == null ? session.get(MenuAction.BACK_HANDLER) : () -> {
+        Runnable back = parent == null ? session.get(MenuSession.BACK_HANDLER) : () -> {
             if (player.isOnline()) parent.open();
         };
         String action = session.resolveConditionValue("0", player);
-        List<String> actionTokens = action == null ? List.of() : MenuAction.splitTokens(action);
+        List<String> actionTokens = action == null ? List.of() : GuiReactionCompiler.splitTokens(action);
         String actionId = actionTokens.isEmpty() ? "" : actionTokens.getFirst().toLowerCase(Locale.ROOT);
         List<String> actionArgs = actionTokens.size() > 1 ? List.copyOf(actionTokens.subList(1, actionTokens.size())) : List.of();
         var variables = new java.util.HashMap<String, Object>(session.exportVariables(player));
@@ -603,7 +605,7 @@ public final class MenuRegistry {
             warnings.add("Menu '" + menuId + "' (" + pathPrefix + ") references undefined empty-icon '" + icon.emptyIcon() + "'");
         }
         for (Map.Entry<String, List<ReactionSpec>> e : icon.actions().entrySet()) {
-            if (!"all".equalsIgnoreCase(e.getKey()) && MenuAction.mapClickTypes(e.getKey()).isEmpty()) {
+            if (!"all".equalsIgnoreCase(e.getKey()) && GuiReactionCompiler.mapClickTypes(e.getKey()).isEmpty()) {
                 warnings.add("Menu '" + menuId + "' (" + pathPrefix + ") has invalid click key '" + e.getKey() + "'");
             }
             validateActionLines(menuId, pathPrefix + "." + e.getKey(), e.getValue(), knownMenuIds, warnings);
@@ -680,7 +682,7 @@ public final class MenuRegistry {
             switch (prefix) {
                 case "call" -> validateActionTarget(origin, payload, warnings);
                 case "open" -> {
-                    List<String> tokens = MenuAction.splitTokens(payload);
+                    List<String> tokens = GuiReactionCompiler.splitTokens(payload);
                     String target = tokens.isEmpty() ? "" : tokens.getFirst().toLowerCase(Locale.ROOT);
                     if (target.startsWith("dialog:")) {
                         if (plugin != null) {
@@ -703,7 +705,7 @@ public final class MenuRegistry {
                     }
                 }
                 case "state" -> {
-                    if (MenuAction.compile(raw, this) == MenuAction.NOOP) warnings.add(origin + " has invalid state action");
+                    if (GuiReactionCompiler.compileAction(raw, this) == Action.NOOP) warnings.add(origin + " has invalid state action");
                 }
                 case "close", "back", "refresh", "return", "break", "clear-state", "sound", "tell", "actionbar",
                      "title", "page", "tab", "layout", "shape", "delay", "command", "console" -> {}
@@ -715,7 +717,7 @@ public final class MenuRegistry {
     }
 
     private void validateActionTarget(String origin, String expression, List<String> warnings) {
-        List<String> tokens = MenuAction.splitTokens(expression);
+        List<String> tokens = GuiReactionCompiler.splitTokens(expression);
         String action = tokens.isEmpty() ? "" : tokens.getFirst().toLowerCase(Locale.ROOT);
         if (!action.contains("{") && !hasAction(action)) warnings.add(origin + " calls unregistered action '" + action + "'");
     }
@@ -753,7 +755,7 @@ public final class MenuRegistry {
             return ActionResult.SKIPPED;
         }
         ActionResult res = entry.handler().apply(new ActionContext(click, actor, safeSession, this, args));
-        return res != null ? res : ActionResult.OK;
+        return res != null ? res : ActionResult.CONTINUE;
     }
 
     Item sharedStaticItem(@Nullable GuiItemSpec spec) {

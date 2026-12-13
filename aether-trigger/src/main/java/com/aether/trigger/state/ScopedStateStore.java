@@ -1,8 +1,8 @@
 package com.aether.trigger.state;
 
 import com.aether.database.AetherDatabase;
-import com.aether.database.SqlDialect;
-import com.aether.database.WriteBehindBatcher;
+import com.aether.database.TableRepo;
+import com.aether.database.WriteBehindSqlStore;
 import com.aether.text.placeholder.registry.CachePolicy;
 import com.aether.text.placeholder.registry.CompiledExpansion;
 import com.aether.trigger.scope.ScopeRegistry;
@@ -11,13 +11,17 @@ import org.jetbrains.annotations.Nullable;
 
 import java.sql.SQLException;
 import java.time.Clock;
+import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -26,29 +30,10 @@ public final class ScopedStateStore implements AutoCloseable {
 
     public enum Kind { FLAG, NUMBER, STRING }
 
-    private static final String DELETE = """
-            DELETE FROM {{aether_state_kv}}
-            WHERE scope_type=:type AND scope_id=:id AND state_key=:key
-            """;
-    private static final String INSERT = """
-            INSERT INTO {{aether_state_kv}} (scope_type,scope_id,state_key,value_type,num_val,str_val,expires_at,updated_at)
-            VALUES (:type,:id,:key,:kind,:number,:text,:expires,:updated)
-            """;
     private static final String DELETE_SCOPE_SQL = """
             DELETE FROM {{aether_state_kv}} WHERE scope_type=:type AND scope_id=:id
             """;
 
-    /**
-     * Parses a persisted or command-supplied textual scope identifier into its canonical in-memory key:
-     * <ul>
-     *   <li>{@link ScopeType#PLAYER}: parsed strictly via {@link UUID#fromString(String)}.</li>
-     *   <li>{@link ScopeType#SERVER}: must equal {@code "global"}; returns {@link #SERVER_SCOPE_KEY}.</li>
-     *   <li>{@link ScopeType#ISLAND} / {@link ScopeType#TEAM}: non-blank, {@code <= 64} chars; if the text is a
-     *       canonical 36-character UUID string it is converted to a {@link UUID} instance so loaded database rows
-     *       match {@link UUID} keys supplied directly by {@code ScopeProvider} implementations without round-tripping;
-     *       otherwise retained verbatim as {@link String}.</li>
-     * </ul>
-     */
     public static Object parseScopeKey(ScopeType type, String raw) {
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(raw, "raw");
@@ -166,34 +151,84 @@ public final class ScopedStateStore implements AutoCloseable {
 
     private record ScopeKey(ScopeType type, Object scopeKey) {}
 
+    private record PendingMutation(Address address, @Nullable Value value, long seq) {}
+
     private final AetherDatabase database;
+    private final TableRepo<StateKvRow, StateKvRowTable.Key> repo;
     private final Clock clock;
-    private final String upsert;
     private final ConcurrentHashMap<Address, Value> entries = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Address, Value> expiring = new ConcurrentHashMap<>();
     private final Set<ScopeKey> loadedScopes = ConcurrentHashMap.newKeySet();
     private final ConcurrentHashMap<ScopeKey, AtomicLong> scopeEpochs = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<ScopeKey, Long> pendingEvictions = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Address, Long> dirtySeq = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<ScopeKey, Long> pendingScopeDeletes = new ConcurrentHashMap<>();
     private final AtomicLong mutationSeq = new AtomicLong();
     private final Object loadLock = new Object();
     private final Object writeLock = new Object();
-    private final WriteBehindBatcher<Address, Optional<Value>> pending = new WriteBehindBatcher<>();
+    private final Object flushLock = new Object();
+    private final WriteBehindSqlStore<Address, PendingMutation> writeStore;
+    private volatile Map<ScopeKey, Long> activeFlushScopeDeletes = Map.of();
     private volatile boolean closed;
 
     public ScopedStateStore(AetherDatabase database, Clock clock) throws SQLException {
         this.database = database;
         this.clock = clock;
-        upsert = INSERT + (database.dialect() == SqlDialect.MYSQL ? """
-                ON DUPLICATE KEY UPDATE value_type=VALUES(value_type), num_val=VALUES(num_val),
-                     str_val=VALUES(str_val), expires_at=VALUES(expires_at), updated_at=VALUES(updated_at)
-                """ : """
-                ON CONFLICT (scope_type,scope_id,state_key) DO UPDATE SET value_type=excluded.value_type,
-                    num_val=excluded.num_val, str_val=excluded.str_val,
-                    expires_at=excluded.expires_at, updated_at=excluded.updated_at
-                """);
         StateTables.migrate(database);
+        this.repo = database.repo(StateKvRowTable.INSTANCE);
+        this.writeStore = new WriteBehindSqlStore<>(
+                16_384,
+                addr -> CompletableFuture.completedFuture(null),
+                this::persistMutationBatch
+        );
+    }
+
+    private CompletableFuture<Void> persistMutationBatch(Collection<PendingMutation> batch) {
+        try {
+            persistBatchSync(batch, activeFlushScopeDeletes);
+            return CompletableFuture.completedFuture(null);
+        } catch (SQLException ex) {
+            return CompletableFuture.failedFuture(ex);
+        }
+    }
+
+    private void persistBatchSync(Collection<PendingMutation> batch, Map<ScopeKey, Long> scopeDeletes) throws SQLException {
+        List<StateKvRow> upserts = new ArrayList<>(batch.size());
+        List<StateKvRowTable.Key> deletes = new ArrayList<>();
+        for (PendingMutation mut : batch) {
+            Address addr = mut.address();
+            Long delSeq = scopeDeletes.get(new ScopeKey(addr.type(), addr.scopeKey()));
+            if (delSeq != null && mut.seq() <= delSeq) {
+                continue;
+            }
+            String typeName = addr.type().name();
+            String scopeId = formatScopeKey(addr.scopeKey());
+            Value val = mut.value();
+            if (val == null) {
+                deletes.add(new StateKvRowTable.Key(typeName, scopeId, addr.key()));
+            } else {
+                upserts.add(new StateKvRow(typeName, scopeId, addr.key(),
+                        val.kind().name(), val.number(), val.text(), val.expiresAt(), val.updatedAt()));
+            }
+        }
+        long now = clock.millis();
+        database.transaction(session -> {
+            for (ScopeKey del : scopeDeletes.keySet()) {
+                session.exec(DELETE_SCOPE_SQL)
+                        .bind("type", del.type().name())
+                        .bind("id", formatScopeKey(del.scopeKey()))
+                        .execute();
+            }
+            var bound = session.repo(StateKvRowTable.INSTANCE);
+            if (!upserts.isEmpty()) {
+                bound.upsertBatch(upserts);
+            }
+            if (!deletes.isEmpty()) {
+                bound.deleteBatchByIds(deletes);
+            }
+            session.exec("DELETE FROM {{aether_state_kv}} WHERE expires_at>0 AND expires_at<=:now")
+                    .bind("now", now).execute();
+            return null;
+        });
     }
 
     private void touch(ScopeKey scope) {
@@ -220,20 +255,23 @@ public final class ScopedStateStore implements AutoCloseable {
             String serializedId = formatScopeKey(scope.scopeKey());
             Object canonicalKey = scope.scopeKey();
             try {
-                database.read(session -> {
-                    session.sql("""
-                            SELECT * FROM {{aether_state_kv}}
-                            WHERE scope_type=:type AND scope_id=:id AND (expires_at=0 OR expires_at>:now)
-                            """).bind("type", scope.type().name()).bind("id", serializedId).bind("now", clock.millis()).forEach(row -> {
-                        var address = new Address(scope.type(), canonicalKey, row.getString("state_key"));
-                        var loaded = new Value(Kind.valueOf(row.getString("value_type")), row.getDouble("num_val"),
-                                row.getString("str_val"), row.getLong("expires_at"), row.getLong("updated_at"));
-                        if (entries.putIfAbsent(address, loaded) == null && loaded.expiresAt() != 0) {
-                            expiring.put(address, loaded);
-                        }
-                    });
-                    return null;
-                });
+                List<StateKvRow> rows = database.read(session -> session.sql("""
+                                SELECT scope_type, scope_id, state_key, value_type, num_val, str_val, expires_at, updated_at
+                                FROM {{aether_state_kv}}
+                                WHERE scope_type=:type AND scope_id=:id AND (expires_at=0 OR expires_at>:now)
+                                """)
+                        .bind("type", scope.type().name())
+                        .bind("id", serializedId)
+                        .bind("now", clock.millis())
+                        .list(StateKvRowTable.INSTANCE));
+                for (StateKvRow row : rows) {
+                    var address = new Address(scope.type(), canonicalKey, row.stateKey());
+                    var loaded = new Value(Kind.valueOf(row.valueType()), row.numVal(),
+                            row.strVal(), row.expiresAt(), row.updatedAt());
+                    if (entries.putIfAbsent(address, loaded) == null && loaded.expiresAt() != 0) {
+                        expiring.put(address, loaded);
+                    }
+                }
             } catch (SQLException error) {
                 throw new IllegalStateException("Failed to load scoped state for " + scope, error);
             }
@@ -276,13 +314,11 @@ public final class ScopedStateStore implements AutoCloseable {
         return value;
     }
 
-    /** Returns the numeric value directly without formatting, or {@link Double#NaN} if absent or non-numeric. */
     public double getNumber(Address address) {
         Value value = get(address);
         return value != null && value.kind() == Kind.NUMBER ? value.number() : Double.NaN;
     }
 
-    /** Returns the flag boolean directly without formatting, or {@code null} if absent or not a flag. */
     public @Nullable Boolean getFlag(Address address) {
         Value value = get(address);
         return value != null && value.kind() == Kind.FLAG ? (value.number() != 0 ? Boolean.TRUE : Boolean.FALSE) : null;
@@ -330,8 +366,7 @@ public final class ScopedStateStore implements AutoCloseable {
         var value = new Value(kind, number, text, ttlMillis == 0 ? 0 : Math.addExact(now, ttlMillis), now);
         long seq = mutationSeq.incrementAndGet();
         cache(address, value);
-        dirtySeq.put(address, seq);
-        pending.markDirty(address, Optional.of(value));
+        writeStore.putDirty(address, new PendingMutation(address, value, seq));
         return value;
     }
 
@@ -349,12 +384,10 @@ public final class ScopedStateStore implements AutoCloseable {
             long seq = mutationSeq.incrementAndGet();
             entries.remove(address);
             expiring.remove(address);
-            dirtySeq.put(address, seq);
-            pending.markDirty(address, Optional.empty());
+            writeStore.putDirty(address, new PendingMutation(address, null, seq));
         }
     }
 
-    /** Clears only when an entry exists with {@code expectedKind}; returns whether a matching value was cleared. */
     public boolean clearIfKind(Address address, Kind expectedKind) {
         synchronized (writeLock) {
             Value current = get(address);
@@ -364,7 +397,6 @@ public final class ScopedStateStore implements AutoCloseable {
         }
     }
 
-    /** Clears only when an entry exists whose kind is not {@code excludedKind}; returns whether cleared. */
     public boolean clearUnlessKind(Address address, Kind excludedKind) {
         synchronized (writeLock) {
             Value current = get(address);
@@ -374,11 +406,6 @@ public final class ScopedStateStore implements AutoCloseable {
         }
     }
 
-    /**
-     * Non-blocking in-memory scope wipe safe to invoke directly from a Folia region thread.
-     * Pair with {@link #deleteScopeFromStorage(ScopeType, Object, long)} on an async thread;
-     * subsequent {@link #flush()} calls also enforce the recorded delete marker ordering.
-     */
     public long clearScopeInMemory(ScopeType type, Object scopeKey) {
         var scope = new ScopeKey(type, normalizeScopeKey(type, scopeKey));
         synchronized (writeLock) {
@@ -388,50 +415,31 @@ public final class ScopedStateStore implements AutoCloseable {
             removeMemoryEntries(scope);
             pendingEvictions.remove(scope);
             touch(scope);
-            // Keep logically marked loaded as empty until storage DELETE finishes so stale rows cannot reload.
             loadedScopes.add(scope);
             return seq;
         }
     }
 
-    /** Deletes persisted rows for a scope wiped via {@link #clearScopeInMemory(ScopeType, Object)}. */
     public void deleteScopeFromStorage(ScopeType type, Object scopeKey, long deleteSeq) throws SQLException {
         var scope = new ScopeKey(type, normalizeScopeKey(type, scopeKey));
-        synchronized (pending) {
+        synchronized (flushLock) {
             Long recorded = pendingScopeDeletes.get(scope);
             if (recorded == null || recorded > deleteSeq) {
                 return;
             }
-            var batch = pending.drainAll();
-            Map<Address, Optional<Value>> retained = new HashMap<>(batch.size());
-            Map<Address, Long> droppedSeq = new HashMap<>();
-            for (var entry : batch.entrySet()) {
-                Address addr = entry.getKey();
-                if (addr.type() == scope.type() && addr.scopeKey().equals(scope.scopeKey())) {
-                    Long seq = dirtySeq.get(addr);
-                    if (seq != null && seq > deleteSeq) {
-                        retained.put(addr, entry.getValue());
-                    } else if (seq != null) {
-                        droppedSeq.put(addr, seq);
-                    }
-                } else {
-                    retained.put(addr, entry.getValue());
+            Map<ScopeKey, Long> singleDelete = Map.of(scope, deleteSeq);
+            if (writeStore.hasDirty()) {
+                activeFlushScopeDeletes = singleDelete;
+                try {
+                    unwrapFlush(writeStore.flushDirtyAsync());
+                } finally {
+                    activeFlushScopeDeletes = Map.of();
                 }
-            }
-            try {
+            } else {
                 database.transaction(session -> session.exec(DELETE_SCOPE_SQL)
                         .bind("type", scope.type().name())
                         .bind("id", formatScopeKey(scope.scopeKey()))
                         .execute());
-            } catch (SQLException | RuntimeException error) {
-                pending.restoreMissing(batch);
-                throw error;
-            }
-            for (var entry : droppedSeq.entrySet()) {
-                dirtySeq.remove(entry.getKey(), entry.getValue());
-            }
-            if (!retained.isEmpty()) {
-                pending.restoreMissing(retained);
             }
             pendingScopeDeletes.remove(scope, deleteSeq);
             synchronized (loadLock) {
@@ -511,15 +519,9 @@ public final class ScopedStateStore implements AutoCloseable {
     }
 
     public void flush() throws SQLException {
-        synchronized (pending) {
+        synchronized (flushLock) {
             var scopeDeletes = Map.copyOf(pendingScopeDeletes);
             var evictions = Map.copyOf(pendingEvictions);
-            var batch = pending.drainAll();
-            Map<Address, Long> drainedSeq = new HashMap<>(batch.size());
-            for (Address addr : batch.keySet()) {
-                Long seq = dirtySeq.get(addr);
-                if (seq != null) drainedSeq.put(addr, seq);
-            }
             long now = clock.millis();
             expiring.forEach((address, value) -> {
                 if (value.expired(now)) {
@@ -527,43 +529,15 @@ public final class ScopedStateStore implements AutoCloseable {
                     expiring.remove(address, value);
                 }
             });
-            try {
-                database.transaction(session -> {
-                    for (var del : scopeDeletes.keySet()) {
-                        session.exec(DELETE_SCOPE_SQL)
-                                .bind("type", del.type().name())
-                                .bind("id", formatScopeKey(del.scopeKey()))
-                                .execute();
-                    }
-                    for (var entry : batch.entrySet()) {
-                        var address = entry.getKey();
-                        Long delSeq = scopeDeletes.get(new ScopeKey(address.type(), address.scopeKey()));
-                        Long writeOrder = drainedSeq.get(address);
-                        if (delSeq != null && writeOrder != null && writeOrder <= delSeq) {
-                            continue;
-                        }
-                        var value = entry.getValue().orElse(null);
-                        var statement = session.exec(value == null ? DELETE : upsert)
-                                .bind("type", address.type().name())
-                                .bind("id", formatScopeKey(address.scopeKey()))
-                                .bind("key", address.key());
-                        if (value != null) {
-                            statement.bind("kind", value.kind().name()).bind("number", value.number())
-                                    .bind("text", value.text()).bind("expires", value.expiresAt())
-                                    .bind("updated", value.updatedAt());
-                        }
-                        statement.execute();
-                    }
-                    session.exec("DELETE FROM {{aether_state_kv}} WHERE expires_at>0 AND expires_at<=:now")
-                            .bind("now", now).execute();
-                    return null;
-                });
-            } catch (SQLException | RuntimeException error) {
-                pending.restoreMissing(batch);
-                throw error;
-            }
-            for (var entry : drainedSeq.entrySet()) {
-                dirtySeq.remove(entry.getKey(), entry.getValue());
+            if (writeStore.hasDirty()) {
+                activeFlushScopeDeletes = scopeDeletes;
+                try {
+                    unwrapFlush(writeStore.flushDirtyAsync());
+                } finally {
+                    activeFlushScopeDeletes = Map.of();
+                }
+            } else {
+                persistBatchSync(List.of(), scopeDeletes);
             }
             for (var del : scopeDeletes.entrySet()) {
                 pendingScopeDeletes.remove(del.getKey(), del.getValue());
@@ -591,6 +565,20 @@ public final class ScopedStateStore implements AutoCloseable {
                     }
                 }
             }
+        }
+    }
+
+    private static void unwrapFlush(CompletableFuture<Integer> future) throws SQLException {
+        try {
+            future.join();
+        } catch (CompletionException ex) {
+            Throwable cause = ex.getCause();
+            while (cause instanceof CompletionException nested && nested.getCause() != null) {
+                cause = nested.getCause();
+            }
+            if (cause instanceof SQLException sql) throw sql;
+            if (cause instanceof RuntimeException runtime) throw runtime;
+            throw new SQLException("Scoped state flush failed", cause);
         }
     }
 

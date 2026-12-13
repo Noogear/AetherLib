@@ -11,6 +11,14 @@ public record Rotation(float yaw, float pitch) {
         return wrapped;
     }
 
+    public static float normalizeAngle(float angle) {
+        return wrapDegrees(angle);
+    }
+
+    public static float angleDifference(float from, float to) {
+        return wrapDegrees(to - from);
+    }
+
     public Rotation lerp(Rotation target, float alpha) {
         float dy = wrapDegrees(target.yaw - yaw);
         float dp = target.pitch - pitch;

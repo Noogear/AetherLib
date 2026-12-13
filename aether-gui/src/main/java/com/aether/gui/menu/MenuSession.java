@@ -47,6 +47,7 @@ import java.util.function.Consumer;
 public final class MenuSession {
 
     public static final MenuSession EMPTY = new MenuSession(null, new TagResolver[0], Map.of());
+    public static final ContextKey<Runnable> BACK_HANDLER = ContextKey.of("aether:back-handler", Runnable.class);
     private static final String DEFAULT_PAGE_KEY = "__default__";
     private static final Tag EMPTY_ARGUMENT = Tag.inserting(Component.empty());
     private static final TagResolver MISSING_ARGUMENTS = new TagResolver() {

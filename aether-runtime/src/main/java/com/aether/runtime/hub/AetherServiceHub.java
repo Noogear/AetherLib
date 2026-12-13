@@ -84,7 +84,7 @@ public final class AetherServiceHub implements AutoCloseable {
         }
     }
 
-    private static AetherServiceHub shared() {
+    public static @org.jetbrains.annotations.Nullable AetherServiceHub shared() {
         return Bukkit.getServer() == null ? null : Bukkit.getServicesManager().load(AetherServiceHub.class);
     }
 

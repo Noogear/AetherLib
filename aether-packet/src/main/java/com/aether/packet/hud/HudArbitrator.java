@@ -1,5 +1,6 @@
 package com.aether.packet.hud;
 
+import com.aether.hook.hud.ExternalHudDetector;
 import com.aether.runtime.hub.AetherServiceHub;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
@@ -45,12 +46,7 @@ public final class HudArbitrator implements Listener, AutoCloseable {
 
     public static HudArbitrator sharedOrLocal(Plugin owner) {
         return AetherServiceHub.forPlugin(owner).engine(HudArbitrator.class, host -> {
-            boolean external = false;
-            if (Bukkit.getServer() != null) {
-                var pm = Bukkit.getPluginManager();
-                external = pm.getPlugin("CustomNameplates") != null || pm.getPlugin("BetterHud") != null;
-            }
-            var hub = new HudArbitrator(external);
+            var hub = new HudArbitrator(ExternalHudDetector.isExternalHudPresent());
             if (Bukkit.getServer() != null && host != null) {
                 Bukkit.getPluginManager().registerEvents(hub, host);
             }

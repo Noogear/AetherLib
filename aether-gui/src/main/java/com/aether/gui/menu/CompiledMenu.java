@@ -116,8 +116,8 @@ public final class CompiledMenu {
             preTitles[i] = CompiledPlaceholderTemplate.compile(GuiItems.normalizePlaceholders(rawTitles.get(i)));
         }
         this.compiledTitles = preTitles;
-        this.openActions = CompiledReactionPlan.compile(spec.openActions(), registry);
-        this.closeActions = CompiledReactionPlan.compile(spec.closeActions(), registry);
+        this.openActions = GuiReactionCompiler.compile(spec.openActions(), registry);
+        this.closeActions = GuiReactionCompiler.compile(spec.closeActions(), registry);
 
         this.destructiveDialog = MenuCondition.compile(
                 spec.dialog() != null ? spec.dialog().destructiveIf() : "false", registry.conditionEvaluators());
@@ -371,8 +371,8 @@ public final class CompiledMenu {
         if (dialog.destructiveIf() != null && destructiveDialog.test(player, session)) {
             yesLabel = yesLabel.colorIfAbsent(NamedTextColor.RED);
         }
-        MenuSession cancelSession = (parent != null && session.get(MenuAction.BACK_HANDLER) == null)
-                ? session.child().attr(MenuAction.BACK_HANDLER, (Runnable) () -> {
+        MenuSession cancelSession = (parent != null && session.get(MenuSession.BACK_HANDLER) == null)
+                ? session.child().attr(MenuSession.BACK_HANDLER, (Runnable) () -> {
                     if (player.isOnline()) parent.open();
                 }).build()
                 : session;
@@ -381,7 +381,7 @@ public final class CompiledMenu {
         adapter.showConfirm(registry.plugin(), player, title, body, yesLabel, noLabel,
                 DialogPresenter.DialogOptions.DEFAULT.withCanCloseWithEscape(false).withOnCancel(cancel),
                 () -> finishDialog(answered, yes, player, session));
-        CompiledReactionPlan.execute(openActions, null, player, session, registry);
+        GuiReactionCompiler.execute(openActions, null, player, session, registry);
     }
 
     private Component dialogLabel(CompiledVariant variant, Player player, @Nullable Locale locale,
@@ -394,7 +394,7 @@ public final class CompiledMenu {
     private void finishDialog(AtomicBoolean answered, CompiledVariant button,
                               Player player, MenuSession session) {
         if (!answered.compareAndSet(false, true)) return;
-        CompiledReactionPlan.execute(closeActions, null, player, session, registry);
+        GuiReactionCompiler.execute(closeActions, null, player, session, registry);
         button.dispatch(null, player, session, registry);
     }
 
@@ -908,13 +908,13 @@ public final class CompiledMenu {
             builder.addSessionEndHandler(safeSession.sessionEndHandler());
         }
         if (!openActions.isEmpty()) {
-            builder.addOpenHandler(w -> CompiledReactionPlan.execute(openActions, null, player, safeSession, registry));
+            builder.addOpenHandler(w -> GuiReactionCompiler.execute(openActions, null, player, safeSession, registry));
         }
         builder.addCloseHandler((w, reason) -> {
             SlotStateController state = safeSession.slotState();
             if (state != null) state.dispose();
             if (!closeActions.isEmpty()) {
-                CompiledReactionPlan.execute(closeActions, null, player, safeSession, registry);
+                GuiReactionCompiler.execute(closeActions, null, player, safeSession, registry);
             }
         });
         // Plan 2 §2.4: Replaced manual player scheduler title loop with Sparrow native TitleAnimationDefinition
@@ -1255,7 +1255,7 @@ public final class CompiledMenu {
                 || display.lore().stream().anyMatch(line -> MenuCondition.STATE.matcher(line).find()));
         CompiledItemTemplate template = display != null ? CompiledItemTemplate.compile(display, Material.STONE) : null;
         return new CompiledVariant(condition, permission, display, template, staticStack,
-                new CompiledReactionPlan(iconSpec.actions(), registry), stateInDisplay);
+                new GuiReactionCompiler.ClickTable(iconSpec.actions(), registry), stateInDisplay);
     }
 
     private @Nullable CompiledVariant selectVariant(
@@ -1326,7 +1326,7 @@ public final class CompiledMenu {
             @Nullable GuiItemSpec display,
             @Nullable CompiledItemTemplate template,
             @Nullable ItemStack staticStack,
-            CompiledReactionPlan plan,
+            GuiReactionCompiler.ClickTable plan,
             boolean stateInDisplay
     ) {
         TagResolver[] renderResolvers(RenderContext ctx, TagResolver[] base, @Nullable Object entry) {
@@ -1342,7 +1342,7 @@ public final class CompiledMenu {
 
         void dispatch(@Nullable ItemClick click, Player player, MenuSession session, MenuRegistry registry) {
             if (template != null && template.clickSound() != null) player.playSound(template.clickSound());
-            CompiledReactionPlan.execute(plan.actions(click != null ? click.clickType() : ClickType.LEFT), click, player, session, registry);
+            GuiReactionCompiler.execute(plan.actions(click != null ? click.clickType() : ClickType.LEFT), click, player, session, registry);
         }
     }
 }

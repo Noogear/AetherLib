@@ -89,7 +89,7 @@ public final class DeclarativeMenuHost {
         this.prompts = plugin != null ? new InteractionPromptService(plugin, this.registry) : null;
         if (plugin != null && Bukkit.getServer() != null) {
             var handle = ScreenOpener.Registry.forPlugin(plugin).register(plugin, "menu", (player, id, values, back) -> {
-                var session = MenuSession.builder().attr(MenuAction.BACK_HANDLER, back);
+                var session = MenuSession.builder().attr(MenuSession.BACK_HANDLER, back);
                 values.forEach(session::var);
                 return registry.open(id, player, session.build());
             }, id -> registry.menu(id) != null);
@@ -143,7 +143,9 @@ public final class DeclarativeMenuHost {
         dialogs.registry().registerActionHandle("menu:sound", context -> {
             String argument = context.variable("row.argument");
             if (argument != null && !argument.isBlank()) {
-                MenuAction.compile("sound: " + argument, registry).executeForPlayer(context.player(), MenuSession.EMPTY, registry);
+                GuiReactionCompiler.executeAction(
+                        GuiReactionCompiler.compileAction("sound: " + argument, registry),
+                        null, context.player(), MenuSession.EMPTY, registry);
             }
             return com.aether.action.ActionResult.CONTINUE;
         });

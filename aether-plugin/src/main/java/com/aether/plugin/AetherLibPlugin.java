@@ -95,10 +95,13 @@ public final class AetherLibPlugin extends AetherPlugin {
             });
         });
 
-        graph.addModule("admin-commands", ctx -> AetherLibAdminCommands.register(
-                this, runtime, state.messages, state.diagnostics,
-                state.placeholders, state.skins, state.spatial, state.triggers
-        ), "runtime-core");
+        graph.addModule("admin-commands", ctx -> {
+            var commands = AetherLibAdminCommands.register(
+                    this, runtime, state.messages, state.diagnostics,
+                    state.placeholders, state.skins, state.spatial, state.triggers
+            );
+            ctx.scope().onClose(() -> commands.unregisterOwner("aetherlib"));
+        }, "runtime-core");
     }
 
     private static final class AetherLibState {

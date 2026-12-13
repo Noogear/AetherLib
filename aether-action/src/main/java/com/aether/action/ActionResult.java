@@ -10,6 +10,8 @@ public sealed interface ActionResult permits ActionResult.Continue, ActionResult
 
     ActionResult CONTINUE = new Continue();
     ActionResult STOP = new Stop();
+    ActionResult FAIL = new Fail("ACTION_FAILED", null);
+    ActionResult SKIPPED = new Fail("SKIPPED", null);
 
     record Continue() implements ActionResult {
     }

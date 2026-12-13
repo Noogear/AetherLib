@@ -608,91 +608,11 @@ public final class TriggerActionLibrary {
         return new ActionResult.Pending(stage);
     }
 
-    private record FireworkSpec(Color color, int power, boolean flicker, boolean trail, FireworkEffect.Type type) {
-        static FireworkSpec parse(String raw) {
-            Color color = Color.YELLOW;
-            int power = 1;
-            boolean flicker = false;
-            boolean trail = false;
-            FireworkEffect.Type type = FireworkEffect.Type.BALL;
-            String trimmed = raw.trim();
-            if (!trimmed.isEmpty()) {
-                int positional = 0;
-                for (String token : trimmed.split("\\s+")) {
-                    int eq = token.indexOf('=');
-                    if (eq > 0) {
-                        String k = token.substring(0, eq).toLowerCase(Locale.ROOT);
-                        String v = token.substring(eq + 1);
-                        switch (k) {
-                            case "color" -> color = parseColor(v);
-                            case "power" -> power = Integer.parseInt(v);
-                            case "flicker" -> flicker = parseStrictBoolean(v);
-                            case "trail" -> trail = parseStrictBoolean(v);
-                            case "type" -> type = FireworkEffect.Type.valueOf(v.replace('-', '_').toUpperCase(Locale.ROOT));
-                            default -> throw new IllegalArgumentException("Unknown firework option: " + k);
-                        }
-                    } else {
-                        if (positional == 0) color = parseColor(token);
-                        else if (positional == 1) power = Integer.parseInt(token);
-                        else throw new IllegalArgumentException("Unexpected firework token: " + token);
-                        positional++;
-                    }
-                }
-            }
-            if (power < 0 || power > 4) throw new IllegalArgumentException("Firework power must be 0..4");
-            return new FireworkSpec(color, power, flicker, trail, type);
-        }
-
-        void spawn(LivingEntity target) {
-            Firework firework = target.getWorld().spawn(target.getLocation(), Firework.class, entity -> {
-                FireworkMeta meta = entity.getFireworkMeta();
-                meta.setPower(power);
-                meta.addEffect(FireworkEffect.builder()
-                        .with(type)
-                        .withColor(color)
-                        .flicker(flicker)
-                        .trail(trail)
-                        .build());
-                entity.setFireworkMeta(meta);
-            });
-            if (power == 0) {
-                firework.detonate();
-            }
-        }
-
-        private static Color parseColor(String raw) {
-            String v = raw.trim();
-            if (v.startsWith("#") && v.length() == 7) {
-                return Color.fromRGB(Integer.parseInt(v.substring(1), 16));
-            }
-            return switch (v.toLowerCase(Locale.ROOT)) {
-                case "white" -> Color.WHITE;
-                case "silver", "light_gray" -> Color.SILVER;
-                case "gray", "grey" -> Color.GRAY;
-                case "black" -> Color.BLACK;
-                case "red" -> Color.RED;
-                case "maroon" -> Color.MAROON;
-                case "yellow" -> Color.YELLOW;
-                case "olive" -> Color.OLIVE;
-                case "lime" -> Color.LIME;
-                case "green" -> Color.GREEN;
-                case "aqua", "cyan" -> Color.AQUA;
-                case "teal" -> Color.TEAL;
-                case "blue" -> Color.BLUE;
-                case "navy" -> Color.NAVY;
-                case "fuchsia", "magenta", "pink" -> Color.FUCHSIA;
-                case "purple" -> Color.PURPLE;
-                case "orange", "gold" -> Color.ORANGE;
-                default -> throw new IllegalArgumentException("Unknown firework color: " + raw);
-            };
-        }
-    }
-
     private Action compileFireworkAction(String raw) {
         if (!hasDynamicToken(raw)) {
-            FireworkSpec spec;
+            TriggerFireworkSpec spec;
             try {
-                spec = FireworkSpec.parse(raw);
+                spec = TriggerFireworkSpec.parse(raw);
             } catch (IllegalArgumentException invalid) {
                 return _ -> failure("INVALID_ACTION_ARGUMENT");
             }
@@ -707,7 +627,7 @@ public final class TriggerActionLibrary {
             LivingEntity target = recipient(ctx);
             if (target == null) return failure("ENTITY_REQUIRED");
             try {
-                FireworkSpec.parse(ctx.expand(raw)).spawn(target);
+                TriggerFireworkSpec.parse(ctx.expand(raw)).spawn(target);
                 return ActionResult.CONTINUE;
             } catch (IllegalArgumentException invalid) {
                 return failure("INVALID_ACTION_ARGUMENT");
@@ -812,7 +732,7 @@ public final class TriggerActionLibrary {
         }
     }
 
-    private static boolean parseStrictBoolean(String v) {
+    static boolean parseStrictBoolean(String v) {
         if ("true".equalsIgnoreCase(v)) return true;
         if ("false".equalsIgnoreCase(v)) return false;
         throw new IllegalArgumentException("Expected boolean: " + v);
@@ -1101,79 +1021,16 @@ public final class TriggerActionLibrary {
         }
     }
 
-    private record CurrencyAmount(@Nullable String currencyKey, BigDecimal amount) {
-        static CurrencyAmount parse(String raw) {
-            String trimmed = raw.trim();
-            if (trimmed.isEmpty()) throw new IllegalArgumentException("Missing currency amount");
-            String[] parts = trimmed.split("\\s+");
-            if (parts.length == 1) {
-                return new CurrencyAmount(null, new BigDecimal(parts[0]));
-            }
-            if (parts.length == 2) {
-                return new CurrencyAmount(parts[0], new BigDecimal(parts[1]));
-            }
-            throw new IllegalArgumentException("Expected [currency] <amount>: " + raw);
-        }
-    }
-
     private boolean hasMoney(Player player, String raw) {
         if (!ECONOMY_PRESENT || host == null || host.getServer() == null) return false;
-        return EconomyBridge.hasMoney(host, player, CurrencyAmount.parse(raw));
+        return TriggerEconomyBridge.hasMoney(host, player, TriggerEconomyBridge.CurrencyAmount.parse(raw));
     }
 
     private ActionResult money(EvalContext ctx, String raw) {
         if (!ECONOMY_PRESENT || host == null || host.getServer() == null || ctx.player() == null) {
             return failure("ECONOMY_UNAVAILABLE");
         }
-        return EconomyBridge.execute(host, ctx, CurrencyAmount.parse(raw));
-    }
-
-    private static final class EconomyBridge {
-        private static @Nullable com.aether.economy.ledger.CurrencySpec resolveCurrency(
-                com.aether.economy.ledger.EconomyLedgerService ledger,
-                @Nullable String currencyKey
-        ) {
-            if (currencyKey == null) return ledger.currencies().primary();
-            return ledger.currencies().find(currencyKey).orElse(null);
-        }
-
-        static boolean hasMoney(Plugin host, Player player, CurrencyAmount req) {
-            var ledger = host.getServer().getServicesManager().load(com.aether.economy.ledger.EconomyLedgerService.class);
-            if (ledger == null) return false;
-            var currency = resolveCurrency(ledger, req.currencyKey());
-            if (currency == null) return false;
-            long required = req.amount().movePointRight(currency.scale()).longValueExact();
-            return ledger.balanceMinor(com.aether.economy.ledger.AccountId.player(player.getUniqueId()), currency.id()) >= required;
-        }
-
-        static ActionResult execute(Plugin host, EvalContext ctx, CurrencyAmount req) {
-            var ledger = host.getServer().getServicesManager().load(com.aether.economy.ledger.EconomyLedgerService.class);
-            Player actor = ctx.player();
-            if (ledger == null || actor == null) return failure("ECONOMY_UNAVAILABLE");
-            var currency = resolveCurrency(ledger, req.currencyKey());
-            if (currency == null) return failure("UNKNOWN_CURRENCY");
-            long delta = req.amount().movePointRight(currency.scale()).longValueExact();
-            if (delta == 0L) return ActionResult.CONTINUE;
-            UUID playerId = actor.getUniqueId();
-            var counterparty = delta > 0L
-                    ? com.aether.economy.ledger.AccountId.systemMint("aether-trigger")
-                    : com.aether.economy.ledger.AccountId.taxSink("aether-trigger");
-            UUID txId = ctx.attachment(TRANSACTION);
-            var receipt = ledger.executeAtomic(new com.aether.economy.ledger.MultiLegTransfer(
-                    txId == null ? UUID.randomUUID() : txId,
-                    com.aether.economy.ledger.TxChannel.ADMIN,
-                    host.getName(),
-                    playerId,
-                    List.of(
-                            new com.aether.economy.ledger.LedgerLeg(
-                                    com.aether.economy.ledger.AccountId.player(playerId),
-                                    currency.id(), delta, delta < 0L, currency.maxBalanceMinor()),
-                            new com.aether.economy.ledger.LedgerLeg(
-                                    counterparty, currency.id(), Math.negateExact(delta), false, Long.MAX_VALUE)),
-                    false,
-                    "trigger"));
-            return receipt.success() ? ActionResult.CONTINUE : failure("ECONOMY_TRANSFER_FAILED");
-        }
+        return TriggerEconomyBridge.execute(host, ctx, TriggerEconomyBridge.CurrencyAmount.parse(raw));
     }
 
     private static boolean isClassPresent(String name) {

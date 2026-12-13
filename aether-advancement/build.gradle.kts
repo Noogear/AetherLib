@@ -1,4 +1,5 @@
 dependencies {
+    annotationProcessor(project(":aether-database-apt"))
     api(project(":aether-trigger"))
     api(project(":aether-packet"))
     implementation(project(":aether-config"))

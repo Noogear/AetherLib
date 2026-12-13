@@ -2,6 +2,7 @@ dependencies {
     api(project(":aether-runtime"))
     api(project(":aether-action"))
     compileOnly(project(":aether-database"))
+    annotationProcessor(project(":aether-database-apt"))
     implementation(project(":aether-item"))
     compileOnly(project(":aether-economy"))
     compileOnly(libs.paper.api)

@@ -1,5 +1,6 @@
 package com.aether.item;
 
+import com.aether.hook.content.CustomContentProviders;
 import com.aether.runtime.hub.AetherServiceHub;
 import org.bukkit.event.Event;
 import org.bukkit.event.EventHandler;
@@ -16,11 +17,7 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 
 public final class CustomContentReloadBridge implements Listener, AutoCloseable {
-    private static final Map<String, String> EVENTS = Map.of(
-            "CraftEngine", "net.momirealms.craftengine.bukkit.api.event.CraftEngineReloadEvent",
-            "ItemsAdder", "dev.lone.itemsadder.api.Events.ItemsAdderLoadDataEvent",
-            "Nexo", "com.nexomc.nexo.api.events.NexoItemsLoadedEvent",
-            "Oraxen", "io.th0rgal.oraxen.api.events.OraxenItemsLoadedEvent");
+    private static final Map<String, String> EVENTS = CustomContentProviders.reloadEventClasses();
 
     private final Plugin owner;
     public interface Handle extends AutoCloseable {

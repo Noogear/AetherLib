@@ -21,10 +21,11 @@ import com.aether.trigger.bus.TriggerBus;
 import com.aether.trigger.filter.AntiAbusePolicy;
 import com.aether.trigger.filter.TriggerFilterCompiler;
 import com.aether.trigger.scope.ScopeType;
+import com.aether.config.diagnostic.ConfigDiagnostics;
+import com.aether.config.node.ConfigNode;
+import com.aether.config.yaml.YamlFormat;
 import org.bukkit.GameMode;
-import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.configuration.InvalidConfigurationException;
-import org.bukkit.configuration.file.YamlConfiguration;
 import org.jetbrains.annotations.Nullable;
 
 import java.io.IOException;
@@ -394,14 +395,17 @@ public final class DeclarativeAdvancementLoader {
     }
 
     private static Map<String, Object> yaml(Reader reader) throws IOException, InvalidConfigurationException {
-        var yaml = new YamlConfiguration();
-        yaml.load(reader);
-        return map(yaml);
+        ConfigDiagnostics diag = new ConfigDiagnostics();
+        ConfigNode.MapNode parsed = YamlFormat.create().parse("advancement.yml", reader, diag);
+        if (diag.hasErrors()) {
+            throw new InvalidConfigurationException("Invalid YAML: " + diag.entries());
+        }
+        Object raw = parsed.rawValue();
+        return raw instanceof Map<?, ?> ? map(raw) : Map.of();
     }
 
     private static Map<String, Object> map(Object value) {
         if (value == null) return Map.of();
-        if (value instanceof ConfigurationSection section) return section.getValues(false);
         if (!(value instanceof Map<?, ?> map)) throw new IllegalArgumentException("Expected a YAML mapping");
         var result = new LinkedHashMap<String, Object>();
         map.forEach((key, entry) -> {

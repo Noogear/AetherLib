@@ -79,6 +79,21 @@ public final class AetherServices implements Listener {
         return value == MISSING ? null : type.cast(value);
     }
 
+    /**
+     * Resolves a service using the lock-free cache on live servers, or falls back to the supplied
+     * plugin's mock {@code Server} during headless unit tests where {@code Bukkit.getServer()} is null.
+     */
+    public static <T> @Nullable T find(@Nullable Plugin owner, Class<T> type) {
+        Objects.requireNonNull(type, "type");
+        if (Bukkit.getServer() != null) {
+            return find(type);
+        }
+        if (owner == null || owner.getServer() == null || owner.getServer().getServicesManager() == null) {
+            return null;
+        }
+        return owner.getServer().getServicesManager().load(type);
+    }
+
     public static <T> Optional<T> findOptional(Class<T> type) {
         return Optional.ofNullable(find(type));
     }

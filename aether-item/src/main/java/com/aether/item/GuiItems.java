@@ -328,7 +328,12 @@ public final class GuiItems {
     }
 
     public static ItemStack playerHead(UUID playerId, Component name, List<Component> lore) {
-        return fromSpec(null, Material.PLAYER_HEAD, name, lore, false, playerId != null ? Bukkit.getOfflinePlayer(playerId) : null);
+        Player online = (playerId != null && Bukkit.getServer() != null) ? Bukkit.getPlayer(playerId) : null;
+        ItemStack stack = fromSpec(null, Material.PLAYER_HEAD, name, lore, false, online);
+        if (online == null && playerId != null && Bukkit.getServer() != null) {
+            ItemComponents.setProfile(stack, Bukkit.createProfile(playerId));
+        }
+        return stack;
     }
 
     public static ItemStack iconButton(

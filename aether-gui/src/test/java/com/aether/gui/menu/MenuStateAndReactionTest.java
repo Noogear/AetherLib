@@ -1,5 +1,6 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ActionResult;
 import com.aether.action.ReactionSpec;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.diagnostic.ConfigDiagnostics;
@@ -57,20 +58,20 @@ class MenuStateAndReactionTest {
                 """);
         List<String> trace = new ArrayList<>();
         MenuRegistry registry = new MenuRegistry();
-        registry.registerActionPrefix("trace", (payload, reg) -> (MenuAction.ResultAwareAction) (click, player, session, unused) -> {
+        registry.registerActionPrefix("trace", (payload, reg) -> ctx -> {
             trace.add(payload);
-            return ActionResult.OK;
+            return ActionResult.CONTINUE;
         });
-        CompiledReactionPlan plan = new CompiledReactionPlan(menu.icon('A').actions(), registry);
-        assertEquals(EnumSet.of(ClickType.SHIFT_LEFT, ClickType.SHIFT_RIGHT), MenuAction.mapClickTypes("shift-left;shift_right"));
-        assertTrue(MenuAction.mapClickTypes("right,misspelled").isEmpty());
+        GuiReactionCompiler.ClickTable plan = new GuiReactionCompiler.ClickTable(menu.icon('A').actions(), registry);
+        assertEquals(EnumSet.of(ClickType.SHIFT_LEFT, ClickType.SHIFT_RIGHT), GuiReactionCompiler.mapClickTypes("shift-left;shift_right"));
+        assertTrue(GuiReactionCompiler.mapClickTypes("right,misspelled").isEmpty());
         assertTrue(MenuCondition.compile("{click} == SHIFT_LEFT", Map.of())
                 .test(null, MenuSession.EMPTY, -1, null, ClickType.SHIFT_LEFT));
-        assertEquals(ActionResult.RETURN, CompiledReactionPlan.execute(plan.actions(ClickType.SHIFT_RIGHT),
+        assertEquals(ActionResult.STOP, GuiReactionCompiler.execute(plan.actions(ClickType.SHIFT_RIGHT),
                 null, null, MenuSession.EMPTY, registry));
         assertEquals(List.of("common", "deny"), trace);
         trace.clear();
-        assertEquals(ActionResult.OK, CompiledReactionPlan.execute(plan.actions(ClickType.SHIFT_LEFT),
+        assertEquals(ActionResult.CONTINUE, GuiReactionCompiler.execute(plan.actions(ClickType.SHIFT_LEFT),
                 null, null, MenuSession.builder().var("flag", true).build(), registry));
         assertEquals(List.of("common", "yes", "after"), trace);
 
@@ -94,14 +95,14 @@ class MenuStateAndReactionTest {
         MenuRegistry registry = new MenuRegistry(plugin);
         List<String> trace = new ArrayList<>();
         registry.registerAction("trace", ctx -> { trace.add(ctx.arg(0)); });
-        com.aether.action.ReactionPlan code = CompiledReactionPlan.compile(List.of(
+        com.aether.action.ReactionPlan code = GuiReactionCompiler.compile(List.of(
                 new ReactionSpec.Conditional("true", List.of(
                         new ReactionSpec.ActionLine("call: trace before"),
                         new ReactionSpec.ActionLine("delay: 2"),
                         new ReactionSpec.ActionLine("call: trace after")), List.of()),
                 new ReactionSpec.ActionLine("call: trace outer")), registry);
 
-        assertEquals(ActionResult.OK, CompiledReactionPlan.execute(code, null, viewer, MenuSession.EMPTY, registry));
+        assertTrue(GuiReactionCompiler.execute(code, null, viewer, MenuSession.EMPTY, registry).suspended());
         assertEquals(List.of("before"), trace);
         resume.get().run();
         assertEquals(List.of("before", "after", "outer"), trace);
@@ -170,16 +171,18 @@ class MenuStateAndReactionTest {
         };
         ItemClick click = new ItemClick(viewer, ClickType.LEFT, window, cursor, 4);
         MenuRegistry registry = new MenuRegistry();
-        MenuAction state = MenuAction.compile("state: marked persist", registry);
+        com.aether.action.Action state = GuiReactionCompiler.compileAction("state: marked persist", registry);
 
-        assertEquals(ActionResult.OK, state.executeWithResult(click, viewer, session, registry));
+        assertEquals(ActionResult.CONTINUE, GuiReactionCompiler.executeAction(state, click, viewer, session, registry));
         assertEquals("marked", session.slotState().at(4).name());
-        assertEquals(ActionResult.OK, MenuAction.compile("page: next", registry).executeWithResult(click, viewer, session, registry));
+        assertEquals(ActionResult.CONTINUE, GuiReactionCompiler.executeAction(
+                GuiReactionCompiler.compileAction("page: next", registry), click, viewer, session, registry));
         assertEquals(1, page.page().get());
         assertNull(session.slotState().at(4));
 
-        state.executeWithResult(click, viewer, session, registry);
-        assertEquals(ActionResult.OK, MenuAction.compile("layout: b", registry).executeWithResult(click, viewer, session, registry));
+        GuiReactionCompiler.executeAction(state, click, viewer, session, registry);
+        assertEquals(ActionResult.CONTINUE, GuiReactionCompiler.executeAction(
+                GuiReactionCompiler.compileAction("layout: b", registry), click, viewer, session, registry));
         assertEquals("b", tab.selected().get());
         assertNull(session.slotState().at(4));
     }
@@ -273,7 +276,7 @@ class MenuStateAndReactionTest {
         List<String> trace = new ArrayList<>();
         registry.registerAction("shop:buy", ctx -> {
             trace.add(ctx.require(entry) + " " + ctx.arg(0));
-            return ActionResult.OK;
+            return ActionResult.CONTINUE;
         }, entry);
         registry.registerAction("cancelled", ctx -> { trace.add("cancel"); });
         CompiledMenu menu = registry.compile(parse("confirm", """
@@ -293,8 +296,8 @@ class MenuStateAndReactionTest {
                 """));
         assertEquals(List.of(), registry.validateMenus());
         MenuSession caller = MenuSession.builder().attr(entry, "flower").var("player", "Target Name").var("price", 25).build();
-        MenuAction open = MenuAction.compile("open: confirm 'shop:buy 25%' 'Buy Flower' 'For {player} at {price}' danger", registry);
-        assertEquals(ActionResult.OK, open.executeWithResult(null, viewer, caller, registry));
+        com.aether.action.Action open = GuiReactionCompiler.compileAction("open: confirm 'shop:buy 25%' 'Buy Flower' 'For {player} at {price}' danger", registry);
+        assertEquals(ActionResult.CONTINUE, GuiReactionCompiler.executeAction(open, null, viewer, caller, registry));
         Object[] show = shown.get();
         assertEquals("Buy Flower", PlainTextComponentSerializer.plainText().serialize((Component) show[2]));
         assertEquals("For Target Name at 25", PlainTextComponentSerializer.plainText().serialize((Component) show[3]));
@@ -302,7 +305,7 @@ class MenuStateAndReactionTest {
         ((DialogPresenter.DialogOptions) show[6]).onCancel().run();
         assertEquals(List.of("flower 25%"), trace);
 
-        open.executeWithResult(null, viewer, caller, registry);
+        GuiReactionCompiler.executeAction(open, null, viewer, caller, registry);
         ((DialogPresenter.DialogOptions) shown.get()[6]).onCancel().run();
         assertEquals(List.of("flower 25%", "cancel"), trace);
 

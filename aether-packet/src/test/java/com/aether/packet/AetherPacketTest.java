@@ -94,62 +94,51 @@ class AetherPacketTest {
     }
 
     @Test
-    void spatialIndexUsesHysteresisAndClearsViewersOnWorldChange() {
-        record Node(UUID id, String world) {}
-        var events = new java.util.ArrayList<String>();
-        var index = new ChunkSpatialVisibilityIndex<>(new ChunkSpatialVisibilityIndex.Adapter<UUID, Node>() {
-            @Override public UUID idOf(Node node) { return node.id(); }
-            @Override public String worldOf(Node node) { return node.world(); }
-            @Override public double xOf(Node node) { return 0; }
-            @Override public double yOf(Node node) { return 0; }
-            @Override public double zOf(Node node) { return 0; }
-            @Override public void onEnterPrimary(Node node, UUID id,
-                    com.github.retrooper.packetevents.protocol.player.User user) {
-                events.add("enter");
-            }
-            @Override public void onLeavePrimary(Node node, UUID id,
-                    com.github.retrooper.packetevents.protocol.player.User user) {
-                events.add("leave");
-            }
-        });
-        index.configure(VisibilityMode.NEAR_RADIUS, 16, 0, 1, 1, 3, 0);
-        var node = new Node(UUID.randomUUID(), "world");
-        index.register(node);
+    void spatialGridTracksWorldTransitionsAndRemovesViewersCleanly() {
+        WorldSpatialGrid grid = new WorldSpatialGrid();
+        UUID worldA = UUID.randomUUID();
+        UUID worldB = UUID.randomUUID();
         UUID player = UUID.randomUUID();
-        index.updateViewer(player, "world", 15, 0, 0, null, false);
-        index.updateViewer(player, "world", 18, 0, 0, null, false);
-        assertEquals(1, index.primaryViewerCount(node.id()));
-        index.updateViewer(player, "world", 20, 0, 0, null, false);
-        index.updateViewer(player, "world", 17, 0, 0, null, false);
-        assertFalse(index.hasPrimaryViewers(node.id()));
-        index.updateViewer(player, "world", 15, 0, 0, null, false);
-        index.updateViewer(player, "other", 15, 0, 0, null, false);
-        assertEquals(List.of("enter", "leave", "enter", "leave"), events);
+
+        grid.updatePlayer(player, worldA, 15.0, 0.0, 0.0);
+        assertEquals(List.of(player), grid.queryNearby(worldA, 0.0, 0.0, 0.0, 16.0));
+        assertTrue(grid.queryNearby(worldB, 0.0, 0.0, 0.0, 16.0).isEmpty());
+
+        grid.updatePlayer(player, worldB, 15.0, 0.0, 0.0);
+        assertTrue(grid.queryNearby(worldA, 0.0, 0.0, 0.0, 16.0).isEmpty());
+        assertEquals(List.of(player), grid.queryNearby(worldB, 0.0, 0.0, 0.0, 16.0));
+
+        grid.removePlayer(player);
+        assertTrue(grid.queryNearby(worldB, 0.0, 0.0, 0.0, 16.0).isEmpty());
     }
 
     @Test
-    void chunkOnlyVisibilityDoesNotNeedPositionAndIgnoresDistance() {
-        var index = new ChunkSpatialVisibilityIndex<>(new ChunkSpatialVisibilityIndex.Adapter<UUID, UUID>() {
-            @Override public UUID idOf(UUID node) { return node; }
-            @Override public String worldOf(UUID node) { return "world"; }
-            @Override public double xOf(UUID node) { return 0; }
-            @Override public double yOf(UUID node) { return 0; }
-            @Override public double zOf(UUID node) { return 0; }
-            @Override public void onEnterPrimary(UUID node, UUID id,
-                    com.github.retrooper.packetevents.protocol.player.User user) {}
-            @Override public void onLeavePrimary(UUID node, UUID id,
-                    com.github.retrooper.packetevents.protocol.player.User user) {}
-        });
-        index.configure(VisibilityMode.CHUNK_ONLY, 32, 0, 1, 0, 0, 0);
-        UUID node = UUID.randomUUID();
-        UUID player = UUID.randomUUID();
-        index.register(node);
-        index.onChunk(player, "world", 0, true);
-        assertEquals(1, index.primaryViewerCount(node));
-        index.updateViewer(player, "world", 256, 64, 256, null, false);
-        assertEquals(1, index.primaryViewerCount(node));
-        index.onChunk(player, "world", 0, false);
-        assertEquals(0, index.primaryViewerCount(node));
+    void hologramViewControllerSeparatesStaticAndDynamicLifecycles() {
+        try (var controller = new com.aether.hologram.HologramViewController()) {
+            var text = new com.aether.hologram.TextHologram(
+                    "test:static", controller.manager().allocateEntityId(),
+                    "world", 0.5, 64.0, 0.5,
+                    com.aether.hologram.HologramDisplayOptions.DEFAULT,
+                    net.kyori.adventure.text.Component.text("hello")
+            );
+            controller.registerStatic(text);
+            assertEquals(1, controller.size());
+            assertEquals(0, controller.dynamicCount());
+
+            var dyn = new com.aether.hologram.TextHologram(
+                    "test:dyn", controller.manager().allocateEntityId(),
+                    "world", 1.5, 64.0, 1.5,
+                    com.aether.hologram.HologramDisplayOptions.DEFAULT,
+                    net.kyori.adventure.text.Component.text("tick")
+            );
+            controller.registerDynamic(dyn, _ -> {});
+            assertEquals(2, controller.size());
+            assertEquals(1, controller.dynamicCount());
+
+            controller.unregisterByPrefix("test:");
+            assertEquals(0, controller.size());
+            assertEquals(0, controller.dynamicCount());
+        }
     }
 
     @Test

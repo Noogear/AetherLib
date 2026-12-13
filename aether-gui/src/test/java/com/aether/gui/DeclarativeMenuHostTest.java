@@ -1,10 +1,11 @@
 package com.aether.gui;
 
+import com.aether.action.ActionResult;
+import com.aether.action.ReactionSpec;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.view.ConfigSection;
 import com.aether.config.yaml.YamlFormat;
-import com.aether.gui.menu.ActionResult;
 import com.aether.gui.menu.DeclarativeMenuHost;
 import com.aether.gui.menu.MenuDataSource;
 import com.aether.gui.menu.MenuIconSpec;
@@ -32,7 +33,7 @@ class DeclarativeMenuHostTest {
         MenuRegistry registry = new MenuRegistry();
         MenuModule dataModule = r -> r.registerDataSource("demo:items",
                 MenuDataSource.ofList((p, s) -> List.of(), (p, s, i) -> null));
-        MenuModule actionModule = r -> r.registerAction("demo:toggle", ctx -> ActionResult.OK);
+        MenuModule actionModule = r -> r.registerAction("demo:toggle", ctx -> ActionResult.CONTINUE);
 
         registry.install(dataModule, actionModule);
         assertTrue(registry.hasDataSource("demo:items"));
@@ -77,7 +78,7 @@ class DeclarativeMenuHostTest {
                 .menusDirectory(tempDir.resolve("menus"), configManager, name -> null, List.of())
                 .install(
                         r -> r.registerDataSource("sample:list", MenuDataSource.ofList((p, s) -> List.of(), (p, s, i) -> null)),
-                        r -> r.registerAction("sample-click", ctx -> ActionResult.OK)
+                        r -> r.registerAction("sample-click", ctx -> ActionResult.CONTINUE)
                 )
                 .build();
 
@@ -108,8 +109,18 @@ class DeclarativeMenuHostTest {
     void compilesSoundPresetActionsSafely() {
         MenuRegistry registry = new MenuRegistry();
         registry.setSoundPresetPlayer((p, key) -> "ui-click".equals(key));
-        assertNotNull(com.aether.gui.menu.MenuAction.compile("sound: preset:ui-click", registry));
-        assertNotNull(com.aether.gui.menu.MenuAction.compile("sound: minecraft:ui.button.click", registry));
+        String yaml = """
+                layout: ['A########']
+                icons:
+                  A:
+                    actions:
+                      all:
+                        - 'sound: preset:ui-click'
+                        - 'sound: minecraft:ui.button.click'
+                """;
+        ConfigManager cm = ConfigManager.builder().format(YamlFormat.create()).build();
+        ConfigSection sec = cm.parseSection("snd.yml", new StringReader(yaml), new ConfigDiagnostics());
+        assertNotNull(registry.compile(MenuParser.parse("snd", sec)));
         assertFalse(registry.playSoundPreset(null, "ui-click"));
     }
 }

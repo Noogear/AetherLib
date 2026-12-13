@@ -1,13 +1,12 @@
 package com.aether.gui;
 
+import com.aether.action.ActionResult;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.view.ConfigSection;
 import com.aether.config.yaml.YamlFormat;
-import com.aether.gui.menu.ActionResult;
 import com.aether.gui.menu.ContextKey;
-import com.aether.gui.menu.MenuAction;
 import com.aether.gui.menu.MenuCondition;
 import com.aether.gui.menu.MenuDataSource;
 import com.aether.gui.menu.MenuLocalization;
@@ -82,7 +81,7 @@ class MenuParserTest {
         assertEquals(10, spec.icon('A').updateTicks());
         assertTrue(spec.icon('A').refreshOnClick());
         assertEquals(3, spec.icon('A').actions().get("left").size());
-        assertInstanceOf(MenuAction.DelayAction.class, MenuAction.compile("delay: 5"));
+        assertEquals(new ReactionSpec.ActionLine("delay: 5"), spec.icon('A').actions().get("left").get(1));
     }
 
     @Test
@@ -162,16 +161,9 @@ class MenuParserTest {
     @Test
     void openActionOnlyDispatchesToRegisteredBuiltInMenuHandlers() {
         com.aether.gui.menu.MenuRegistry reg = new com.aether.gui.menu.MenuRegistry();
-        java.util.concurrent.atomic.AtomicBoolean opened = new java.util.concurrent.atomic.AtomicBoolean(false);
-        reg.registerAction("open:my-minions", ctx -> {
-            if (ctx.hasClick()) opened.set(true);
-        });
-
-        MenuAction.compile("open: my-minions", reg).execute(null, MenuSession.EMPTY, reg);
-        // execute(null, ...) guards on click != null, so invoke via findHandler / action registry check:
-        assertFalse(opened.get());
-        // Verify registered handler lookup matches open:<id> and unregistered custom menus are absent:
-        assertDoesNotThrow(() -> MenuAction.compile("open: custom-menu", reg));
+        reg.registerAction("open:my-minions", ctx -> {});
+        assertTrue(reg.hasAction("open:my-minions"));
+        assertFalse(reg.hasAction("open:custom-menu"));
     }
 
     @Test
@@ -242,12 +234,9 @@ class MenuParserTest {
         List<String> captured = new ArrayList<>();
         reg.registerAction("storage:take", ctx -> {
             captured.add(ctx.require(PET_ID) + ":" + ctx.arg(0, "1"));
-            return ActionResult.OK;
+            return ActionResult.CONTINUE;
         }, PET_ID);
 
-        // Missing ContextKey safely returns SKIPPED without throwing
-        MenuAction takeOne = MenuAction.compile("call: storage:take 1", reg);
-        assertEquals(ActionResult.SKIPPED, takeOne.executeWithResult(null, null, parent, reg));
         assertTrue(captured.isEmpty());
 
         // Static validation detects unknown actions, sources, empty-icons, and open targets

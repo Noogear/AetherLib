@@ -347,7 +347,22 @@ public final class ArgumentRegistry {
         }
         try {
             UUID uuid = UUID.fromString(raw);
-            return Optional.of(Bukkit.getOfflinePlayer(uuid));
+            Player onlineById = Bukkit.getPlayer(uuid);
+            if (onlineById != null) {
+                return Optional.of(onlineById);
+            }
+            var hub = com.aether.runtime.hub.AetherServiceHub.shared();
+            var cache = hub != null ? hub.findEngine(com.aether.runtime.PlayerIdentityCache.class) : null;
+            if (cache != null) {
+                var cachedName = cache.findName(uuid);
+                if (cachedName.isPresent()) {
+                    OfflinePlayer byCachedName = Bukkit.getOfflinePlayerIfCached(cachedName.get());
+                    if (byCachedName != null) {
+                        return Optional.of(byCachedName);
+                    }
+                }
+            }
+            return Optional.empty();
         } catch (IllegalArgumentException ignored) {
         }
         OfflinePlayer cached = Bukkit.getOfflinePlayerIfCached(raw);

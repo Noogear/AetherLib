@@ -4,6 +4,7 @@ import com.aether.runtime.hub.AetherServiceHub;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import org.bukkit.Bukkit;
+import org.bukkit.OfflinePlayer;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -28,6 +29,7 @@ public final class PlayerIdentityCache implements Listener, AutoCloseable {
 
     private final Cache<UUID, String> uuidToName;
     private final Cache<String, UUID> nameToUuid;
+    private final Cache<UUID, OfflinePlayer> offlinePlayers;
 
     public PlayerIdentityCache() {
         this(DEFAULT_MAX_ENTRIES);
@@ -37,19 +39,23 @@ public final class PlayerIdentityCache implements Listener, AutoCloseable {
         int cap = Math.max(256, maxEntries);
         this.uuidToName = Caffeine.newBuilder().maximumSize(cap).build();
         this.nameToUuid = Caffeine.newBuilder().maximumSize(cap).build();
+        this.offlinePlayers = Caffeine.newBuilder().maximumSize(cap).build();
     }
 
     public static PlayerIdentityCache sharedOrLocal(Plugin owner) {
-        return AetherServiceHub.forPlugin(owner).engine(PlayerIdentityCache.class, host -> {
-            var cache = new PlayerIdentityCache();
-            if (Bukkit.getServer() != null && host != null) {
-                host.getServer().getPluginManager().registerEvents(cache, host);
-                for (Player online : Bukkit.getOnlinePlayers()) {
-                    cache.record(online.getUniqueId(), online.getName());
+        if (Bukkit.getServer() != null && Bukkit.getServicesManager() != null) {
+            return AetherServiceHub.forPlugin(owner).engine(PlayerIdentityCache.class, host -> {
+                var cache = new PlayerIdentityCache();
+                if (host != null && host.getServer() != null && host.getServer().getPluginManager() != null) {
+                    host.getServer().getPluginManager().registerEvents(cache, host);
+                    for (Player online : Bukkit.getOnlinePlayers()) {
+                        cache.record(online.getUniqueId(), online.getName());
+                    }
                 }
-            }
-            return cache;
-        });
+                return cache;
+            });
+        }
+        return new PlayerIdentityCache();
     }
 
     public void record(UUID uuid, @Nullable String name) {
@@ -88,6 +94,38 @@ public final class PlayerIdentityCache implements Listener, AutoCloseable {
         return Optional.ofNullable(nameToUuid.getIfPresent(name.toLowerCase(Locale.ROOT)));
     }
 
+    /**
+     * Returns a bounded-cached {@link OfflinePlayer} handle for Bukkit APIs requiring an
+     * {@code OfflinePlayer} reference (e.g. skull profiles or PlaceholderAPI), avoiding repeated
+     * main-thread {@code Bukkit.getOfflinePlayer(UUID)} lookups.
+     */
+    public @Nullable OfflinePlayer cachedOfflinePlayer(@Nullable UUID uuid) {
+        if (uuid == null || Bukkit.getServer() == null) return null;
+        Player online = Bukkit.getPlayer(uuid);
+        if (online != null) {
+            record(uuid, online.getName());
+            offlinePlayers.put(uuid, online);
+            return online;
+        }
+        return offlinePlayers.get(uuid, Bukkit::getOfflinePlayer);
+    }
+
+    public static @Nullable OfflinePlayer cachedOfflinePlayer(@Nullable Plugin owner, @Nullable UUID uuid) {
+        if (uuid == null || Bukkit.getServer() == null) return null;
+        Player online = Bukkit.getPlayer(uuid);
+        if (online != null) return online;
+        if (Bukkit.getServicesManager() == null) return null;
+        if (owner != null) {
+            return sharedOrLocal(owner).cachedOfflinePlayer(uuid);
+        }
+        AetherServiceHub hub = AetherServiceHub.shared();
+        if (hub != null) {
+            PlayerIdentityCache cache = hub.findEngine(PlayerIdentityCache.class);
+            if (cache != null) return cache.cachedOfflinePlayer(uuid);
+        }
+        return null;
+    }
+
     public long estimatedSize() {
         return uuidToName.estimatedSize();
     }
@@ -103,5 +141,6 @@ public final class PlayerIdentityCache implements Listener, AutoCloseable {
         HandlerList.unregisterAll(this);
         uuidToName.invalidateAll();
         nameToUuid.invalidateAll();
+        offlinePlayers.invalidateAll();
     }
 }

@@ -421,7 +421,7 @@ final class InteractiveObjectiveExecutor {
 
         static boolean hasAllCurrencies(Plugin host, Player player, List<CurrencyCheck> checks) {
             if (host.getServer() == null) return false;
-            var ledger = host.getServer().getServicesManager().load(com.aether.economy.ledger.EconomyLedgerService.class);
+            var ledger = com.aether.runtime.hub.AetherServices.find(host, com.aether.economy.ledger.EconomyLedgerService.class);
             if (ledger == null) return false;
             var totals = aggregate(ledger, checks);
             if (totals == null) return false;
@@ -434,7 +434,7 @@ final class InteractiveObjectiveExecutor {
 
         static boolean deductAllCurrencies(Plugin host, Player player, List<CurrencyCheck> checks, String reason) {
             if (host.getServer() == null) return false;
-            var ledger = host.getServer().getServicesManager().load(com.aether.economy.ledger.EconomyLedgerService.class);
+            var ledger = com.aether.runtime.hub.AetherServices.find(host, com.aether.economy.ledger.EconomyLedgerService.class);
             if (ledger == null) return false;
             var totals = aggregate(ledger, checks);
             if (totals == null || totals.isEmpty()) return false;

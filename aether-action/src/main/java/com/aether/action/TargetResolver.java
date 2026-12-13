@@ -1,6 +1,6 @@
 package com.aether.action;
 
-import org.bukkit.Bukkit;
+import com.aether.runtime.hub.AetherServices;
 
 import java.util.function.Consumer;
 
@@ -18,7 +18,7 @@ public interface TargetResolver {
             action.accept(source);
             return ActionResult.CONTINUE;
         }
-        var resolver = Bukkit.getServer() == null ? null : Bukkit.getServicesManager().load(TargetResolver.class);
+        var resolver = AetherServices.find(TargetResolver.class);
         if (resolver == null) return ActionResult.fail("TARGET_RESOLVER_UNAVAILABLE", null);
         return resolver.dispatchResult(selector, source, action);
     }

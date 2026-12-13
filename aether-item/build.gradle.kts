@@ -1,5 +1,6 @@
 dependencies {
     api(project(":aether-text"))
+    api(project(":aether-hook"))
     compileOnly(project(":aether-config"))
     compileOnly(project(":aether-runtime"))
     testImplementation(project(":aether-runtime"))
