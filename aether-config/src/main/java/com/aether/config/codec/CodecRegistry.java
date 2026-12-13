@@ -47,8 +47,22 @@ public final class CodecRegistry {
     );
 
     private final Map<Type, ConfigCodec<?>> explicit = new ConcurrentHashMap<>();
-    private final Map<Type, ConfigCodec<?>> synthesized = new ConcurrentHashMap<>();
+    private final ClassValue<Optional<ConfigCodec<?>>> synthesizedClasses = new ClassValue<>() {
+        @Override
+        protected Optional<ConfigCodec<?>> computeValue(Class<?> type) {
+            for (CodecFactory factory : factories) {
+                ConfigCodec<?> created = factory.create(type, CodecRegistry.this);
+                if (created != null) {
+                    return Optional.of(created);
+                }
+            }
+            return Optional.empty();
+        }
+    };
+    private final com.github.benmanes.caffeine.cache.Cache<Type, ConfigCodec<?>> synthesizedParameterized =
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder().maximumSize(2048).build();
     private final List<CodecFactory> factories = new CopyOnWriteArrayList<>();
+    private volatile long mutationEpoch;
 
     private CodecRegistry(boolean registerDefaults) {
         if (registerDefaults) {
@@ -82,14 +96,19 @@ public final class CodecRegistry {
 
     public CodecRegistry register(Type type, ConfigCodec<?> codec) {
         explicit.put(type, codec);
-        synthesized.clear();
+        clearSynthesized();
         return this;
     }
 
     public CodecRegistry registerFactory(CodecFactory factory) {
         factories.add(0, factory);
-        synthesized.clear();
+        clearSynthesized();
         return this;
+    }
+
+    private void clearSynthesized() {
+        mutationEpoch++;
+        synthesizedParameterized.invalidateAll();
     }
 
     public boolean hasExplicit(Type type) {
@@ -114,14 +133,20 @@ public final class CodecRegistry {
         if (direct != null) {
             return Optional.of(direct);
         }
-        ConfigCodec<?> cached = synthesized.get(type);
+        if (type instanceof Class<?> cls && mutationEpoch == 0L) {
+            Optional<ConfigCodec<?>> fromClassValue = synthesizedClasses.get(cls);
+            if (fromClassValue.isPresent()) {
+                return fromClassValue;
+            }
+        }
+        ConfigCodec<?> cached = synthesizedParameterized.getIfPresent(type);
         if (cached != null) {
             return Optional.of(cached);
         }
         for (CodecFactory factory : factories) {
             ConfigCodec<?> created = factory.create(type, this);
             if (created != null) {
-                synthesized.putIfAbsent(type, created);
+                synthesizedParameterized.put(type, created);
                 return Optional.of(created);
             }
         }

@@ -18,64 +18,83 @@ import java.util.function.Function;
  *
  * @param <T> result payload type
  */
-public record OperationResult<T>(
-        boolean success,
-        @Nullable T value,
-        @Nullable ErrorCode errorCode,
-        @Nullable String deniedBySource,
-        Map<String, Object> params,
-        @Nullable Component customReason
-) {
+public sealed interface OperationResult<T> permits OperationResult.Ok, OperationResult.Fail {
 
-    public OperationResult {
-        if (params == null || params.isEmpty()) {
-            params = Map.of();
-        } else {
-            Map<String, Object> copy = new LinkedHashMap<>(params.size());
-            for (Map.Entry<String, ?> entry : params.entrySet()) {
-                if (entry.getKey() != null && entry.getValue() != null) {
-                    copy.put(entry.getKey(), entry.getValue());
+    boolean success();
+    @Nullable T value();
+    @Nullable ErrorCode errorCode();
+    @Nullable String deniedBySource();
+    Map<String, Object> params();
+    @Nullable Component customReason();
+
+    record Ok<T>(@Nullable T value) implements OperationResult<T> {
+        @Override public boolean success() { return true; }
+        @Override public @Nullable ErrorCode errorCode() { return null; }
+        @Override public @Nullable String deniedBySource() { return null; }
+        @Override public Map<String, Object> params() { return Map.of(); }
+        @Override public @Nullable Component customReason() { return null; }
+    }
+
+    record Fail<T>(
+            ErrorCode errorCode,
+            @Nullable String deniedBySource,
+            Map<String, Object> params,
+            @Nullable Component customReason
+    ) implements OperationResult<T> {
+        public Fail {
+            Objects.requireNonNull(errorCode, "errorCode");
+            if (params == null || params.isEmpty()) {
+                params = Map.of();
+            } else {
+                Map<String, Object> copy = new LinkedHashMap<>(params.size());
+                for (Map.Entry<String, ?> entry : params.entrySet()) {
+                    if (entry.getKey() != null && entry.getValue() != null) {
+                        copy.put(entry.getKey(), entry.getValue());
+                    }
                 }
+                params = copy.isEmpty() ? Map.of() : Collections.unmodifiableMap(copy);
             }
-            params = copy.isEmpty() ? Map.of() : Collections.unmodifiableMap(copy);
+            if (deniedBySource != null && deniedBySource.isBlank()) {
+                deniedBySource = null;
+            }
         }
-        if (deniedBySource != null && deniedBySource.isBlank()) {
-            deniedBySource = null;
-        }
+
+        @Override public boolean success() { return false; }
+        @Override public @Nullable T value() { return null; }
     }
 
-    public static OperationResult<Void> ok() {
-        return new OperationResult<>(true, null, null, null, Map.of(), null);
+    static OperationResult<Void> ok() {
+        return new Ok<>(null);
     }
 
-    public static <T> OperationResult<T> ok(@Nullable T value) {
-        return new OperationResult<>(true, value, null, null, Map.of(), null);
+    static <T> OperationResult<T> ok(@Nullable T value) {
+        return new Ok<>(value);
     }
 
-    public static <T> OperationResult<T> fail(ErrorCode code) {
+    static <T> OperationResult<T> fail(ErrorCode code) {
         return fail(code, null, Map.of(), null);
     }
 
-    public static <T> OperationResult<T> fail(ErrorCode code, Map<String, ?> params) {
+    static <T> OperationResult<T> fail(ErrorCode code, Map<String, ?> params) {
         return fail(code, null, params, null);
     }
 
-    public static <T> OperationResult<T> fail(ErrorCode code, Object... keyValuePairs) {
+    static <T> OperationResult<T> fail(ErrorCode code, Object... keyValuePairs) {
         return fail(code, null, toParamMap(keyValuePairs), null);
     }
 
     @SuppressWarnings("unchecked")
-    public static <T> OperationResult<T> fail(
+    static <T> OperationResult<T> fail(
             ErrorCode code,
             @Nullable String deniedBySource,
             Map<String, ?> params,
             @Nullable Component customReason
     ) {
         Objects.requireNonNull(code, "code");
-        return new OperationResult<>(false, null, code, deniedBySource, (Map<String, Object>) params, customReason);
+        return new Fail<>(code, deniedBySource, (Map<String, Object>) params, customReason);
     }
 
-    public static <T> OperationResult<T> cancelled(
+    static <T> OperationResult<T> cancelled(
             @Nullable String deniedBySource,
             ErrorCode code,
             @Nullable Component reason
@@ -83,33 +102,34 @@ public record OperationResult<T>(
         return fail(code, deniedBySource, Map.of(), reason);
     }
 
-    public boolean isFailure() {
-        return !success;
+    default boolean isFailure() {
+        return !success();
     }
 
     /**
      * Derives a conventional message bundle key for {@link #errorCode()} (e.g.
      * {@code aethersky:island_full -> "error.island-full"}).
      */
-    public @Nullable String errorMessageKey() {
-        if (errorCode == null) {
+    default @Nullable String errorMessageKey() {
+        ErrorCode code = errorCode();
+        if (code == null) {
             return null;
         }
-        String keyPart = errorCode.key().getKey().toLowerCase(Locale.ROOT).replace('_', '-');
+        String keyPart = code.key().getKey().toLowerCase(Locale.ROOT).replace('_', '-');
         return "error." + keyPart;
     }
 
-    public @Nullable String paramString(String key) {
-        Object val = params.get(key);
+    default @Nullable String paramString(String key) {
+        Object val = params().get(key);
         return val != null ? String.valueOf(val) : null;
     }
 
-    public <R> OperationResult<R> map(Function<T, R> mapper) {
+    default <R> OperationResult<R> map(Function<T, R> mapper) {
         Objects.requireNonNull(mapper, "mapper");
-        if (!success) {
-            return new OperationResult<>(false, null, errorCode, deniedBySource, params, customReason);
-        }
-        return new OperationResult<>(true, mapper.apply(value), null, null, Map.of(), null);
+        return switch (this) {
+            case Ok<T> ok -> new Ok<>(mapper.apply(ok.value()));
+            case Fail<T> f -> new Fail<>(f.errorCode(), f.deniedBySource(), f.params(), f.customReason());
+        };
     }
 
     private static Map<String, Object> toParamMap(Object... kv) {

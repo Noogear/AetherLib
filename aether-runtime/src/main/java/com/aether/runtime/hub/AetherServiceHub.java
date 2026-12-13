@@ -44,6 +44,9 @@ public final class AetherServiceHub implements AutoCloseable {
     }
 
     public static boolean validateEnvironment(Plugin plugin) {
+        if (HOST_NAME.equals(plugin.getName())) {
+            return true;
+        }
         var shared = shared();
         if (isModularPlugin(plugin)) {
             if (shared == null || shared.abiVersion() != ABI_VERSION) {

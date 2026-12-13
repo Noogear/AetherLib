@@ -1,8 +1,9 @@
 package com.aether.dialog.canvas;
 
 import com.aether.dialog.GlyphBridge;
+import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.reflect.Array;
-import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -138,13 +139,30 @@ public final class CanvasGlyphBridge implements GlyphBridge {
         }
     }
 
+    private static final ClassValue<ConcurrentHashMap<String, MethodHandle>> OPTIONAL_GETTERS = new ClassValue<>() {
+        @Override
+        protected ConcurrentHashMap<String, MethodHandle> computeValue(Class<?> type) {
+            return new ConcurrentHashMap<>();
+        }
+    };
+    private static final MethodHandle NO_METHOD = MethodHandles.constant(Object.class, null);
+
     private static Object invokeOptional(Object target, String... names) {
         Class<?> cls = target.getClass();
+        var cache = OPTIONAL_GETTERS.get(cls);
         for (String name : names) {
+            MethodHandle handle = cache.computeIfAbsent(name, key -> {
+                try {
+                    var method = cls.getMethod(key);
+                    return MethodHandles.publicLookup().unreflect(method);
+                } catch (ReflectiveOperationException ignored) {
+                    return NO_METHOD;
+                }
+            });
+            if (handle == NO_METHOD) continue;
             try {
-                Method m = cls.getMethod(name);
-                return m.invoke(target);
-            } catch (ReflectiveOperationException ignored) {
+                return handle.invoke(target);
+            } catch (Throwable ignored) {
             }
         }
         return null;
@@ -237,7 +255,7 @@ public final class CanvasGlyphBridge implements GlyphBridge {
             return new Glyph(value, DEFAULT_FONT, width);
         }
 
-        private Glyph resolveCraftEngine(String id, int y) throws Exception {
+        private Glyph resolveCraftEngine(String id, int y) throws Throwable {
             Class<?> api = Class.forName("net.momirealms.craftengine.bukkit.api.CraftEngineImages", false, loader);
             Class<?> keyCls = Class.forName("net.momirealms.craftengine.core.util.Key", false, loader);
             Object ceKey = keyCls.getMethod("of", String.class).invoke(null, id);
@@ -246,16 +264,18 @@ public final class CanvasGlyphBridge implements GlyphBridge {
             Object rawWidth = invokeOptional(image, "width", "getWidth", "advance", "height", "getHeight");
             int width = rawWidth instanceof Number n && n.intValue() > 0 ? n.intValue() : 8;
             try {
-                Method cpMethod = image.getClass().getMethod("codepointAt", int.class, int.class);
-                Object cpObj = cpMethod.invoke(image, 0, 0);
+                var cpHandle = MethodHandles.publicLookup().unreflect(image.getClass().getMethod("codepointAt", int.class, int.class));
+                Object cpObj = cpHandle.invoke(image, 0, 0);
                 Object fontObj = invokeOptional(image, "font", "getFont");
                 if (cpObj instanceof Number cp && fontObj != null) {
                     String ch = new String(Character.toChars(cp.intValue()));
                     return new Glyph(ch, toKey(fontObj), width);
                 }
-            } catch (NoSuchMethodException ignored) {
+            } catch (Throwable ignored) {
             }
-            Object mmObj = image.getClass().getMethod("miniMessageAt", int.class, int.class).invoke(image, 0, 0);
+            Object mmObj = MethodHandles.publicLookup()
+                    .unreflect(image.getClass().getMethod("miniMessageAt", int.class, int.class))
+                    .invoke(image, 0, 0);
             if (mmObj == null) return null;
             return parseMiniMessageGlyph(mmObj.toString(), width);
         }

@@ -37,19 +37,22 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ArrayBlockingQueue;
 
 /**
  * SnakeYAML 2.x AST-backed {@link ConfigFormat} preserving 1-based line/column spans,
  * source snippet lines, block/inline/header comments, and scalar quoting styles.
+ * Uses a bounded object pool instead of {@link ThreadLocal} for virtual-thread friendliness.
  */
 public final class YamlFormat implements ConfigFormat {
 
     private static final Set<String> EXTENSIONS = Set.of("yml", "yaml");
+    private static final int MAX_POOLED_YAML = 16;
 
     private final boolean allowDuplicateKeys;
     private final LoaderOptions loaderOptions;
     private final DumperOptions dumperOptions;
-    private final ThreadLocal<Yaml> yamlLocal;
+    private final ArrayBlockingQueue<Yaml> yamlPool = new ArrayBlockingQueue<>(MAX_POOLED_YAML);
 
     private YamlFormat(int indent, int width, boolean allowDuplicateKeys) {
         this.allowDuplicateKeys = allowDuplicateKeys;
@@ -63,9 +66,19 @@ public final class YamlFormat implements ConfigFormat {
         this.dumperOptions.setWidth(width);
         this.dumperOptions.setSplitLines(false);
         this.dumperOptions.setAllowUnicode(true);
-        this.yamlLocal = ThreadLocal.withInitial(() ->
-                new Yaml(new SafeConstructor(this.loaderOptions), new Representer(this.dumperOptions), this.dumperOptions, this.loaderOptions)
-        );
+    }
+
+    private Yaml borrowYaml() {
+        Yaml pooled = yamlPool.poll();
+        if (pooled != null) {
+            return pooled;
+        }
+        return new Yaml(new SafeConstructor(this.loaderOptions), new Representer(this.dumperOptions),
+                this.dumperOptions, this.loaderOptions);
+    }
+
+    private void releaseYaml(Yaml yaml) {
+        yamlPool.offer(yaml);
     }
 
     public static YamlFormat create() {
@@ -101,8 +114,9 @@ public final class YamlFormat implements ConfigFormat {
         String[] lines = splitLines(content);
 
         Node root;
+        Yaml yaml = borrowYaml();
         try {
-            root = yamlLocal.get().compose(new StringReader(content));
+            root = yaml.compose(new StringReader(content));
         } catch (MarkedYAMLException ex) {
             SourceSpan span = spanFromMark(sourceName, ex.getProblemMark(), null, lines);
             String msg = ex.getProblem() != null ? ex.getProblem() : ex.getMessage();
@@ -112,6 +126,8 @@ public final class YamlFormat implements ConfigFormat {
             diagnostics.error(DiagnosticCategory.SYNTAX, SourceSpan.ofSource(sourceName), "",
                     "Failed to parse YAML: " + ex.getMessage());
             return ConfigNode.MapNode.EMPTY;
+        } finally {
+            releaseYaml(yaml);
         }
 
         if (root == null) {
@@ -128,7 +144,12 @@ public final class YamlFormat implements ConfigFormat {
 
     @Override
     public void write(ConfigNode.MapNode root, Writer writer) throws IOException {
-        yamlLocal.get().serialize(fromMapNode(root), writer);
+        Yaml yaml = borrowYaml();
+        try {
+            yaml.serialize(fromMapNode(root), writer);
+        } finally {
+            releaseYaml(yaml);
+        }
     }
 
     private static String[] splitLines(String content) {

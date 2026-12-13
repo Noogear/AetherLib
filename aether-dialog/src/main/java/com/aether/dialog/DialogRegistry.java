@@ -80,7 +80,7 @@ public final class DialogRegistry {
     public void requireDialog(String id) { required.add(id); }
 
     public void clearLocalizedCaches() {
-        DialogTemplate.clearCache();
+        compiledConditions.clear();
         current.dialogs().values().forEach(CompiledDialog::clearLocalizedCache);
     }
 

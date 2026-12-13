@@ -15,13 +15,13 @@ import java.util.concurrent.Executor;
 /**
  * Lightweight asynchronous GitHub Releases update checker parameterized by {@code owner/repo}.
  */
-public final class GitHubUpdateChecker {
-
-    private static volatile @Nullable HttpClient sharedClient;
+public final class GitHubUpdateChecker implements AutoCloseable {
 
     private final String repoSlug;
     private final String currentVersion;
     private final Executor ioExecutor;
+    private volatile @Nullable HttpClient client;
+    private volatile boolean closed;
     private volatile @Nullable String latestVersion;
 
     public GitHubUpdateChecker(String owner, String repo, String currentVersion, Executor ioExecutor) {
@@ -51,7 +51,37 @@ public final class GitHubUpdateChecker {
         if (latest == null || latest.isBlank()) {
             return false;
         }
-        return !stripPrefix(latest).equalsIgnoreCase(stripPrefix(currentVersion));
+        return isNewerVersion(latest, currentVersion);
+    }
+
+    public static boolean isNewerVersion(String candidate, String current) {
+        String a = stripPrefix(candidate);
+        String b = stripPrefix(current);
+        if (a.equalsIgnoreCase(b)) {
+            return false;
+        }
+        String[] aCore = a.split("[-+]", 2)[0].split("\\.");
+        String[] bCore = b.split("[-+]", 2)[0].split("\\.");
+        int max = Math.max(aCore.length, bCore.length);
+        for (int i = 0; i < max; i++) {
+            int av = i < aCore.length ? parseIntSafe(aCore[i]) : 0;
+            int bv = i < bCore.length ? parseIntSafe(bCore[i]) : 0;
+            if (av != bv) {
+                return av > bv;
+            }
+        }
+        // Release version (no prerelease suffix) is newer than a prerelease/SNAPSHOT of the same numeric tuple.
+        boolean aPre = a.contains("-");
+        boolean bPre = b.contains("-");
+        return !aPre && bPre;
+    }
+
+    private static int parseIntSafe(String part) {
+        try {
+            return Integer.parseInt(part);
+        } catch (NumberFormatException ex) {
+            return 0;
+        }
     }
 
     public CompletableFuture<@Nullable String> checkAsync() {
@@ -81,20 +111,36 @@ public final class GitHubUpdateChecker {
         }, ioExecutor);
     }
 
-    private static HttpClient httpClient() {
-        HttpClient client = sharedClient;
-        if (client == null) {
-            synchronized (GitHubUpdateChecker.class) {
-                client = sharedClient;
-                if (client == null) {
-                    client = HttpClient.newBuilder()
-                            .connectTimeout(Duration.ofSeconds(4))
-                            .build();
-                    sharedClient = client;
-                }
-            }
+    private HttpClient httpClient() {
+        HttpClient current = this.client;
+        if (current != null) {
+            return current;
         }
-        return client;
+        synchronized (this) {
+            if (closed) {
+                throw new IllegalStateException("GitHubUpdateChecker is closed");
+            }
+            if (this.client == null) {
+                this.client = HttpClient.newBuilder()
+                        .connectTimeout(Duration.ofSeconds(4))
+                        .executor(ioExecutor)
+                        .build();
+            }
+            return this.client;
+        }
+    }
+
+    @Override
+    public void close() {
+        HttpClient toClose;
+        synchronized (this) {
+            closed = true;
+            toClose = this.client;
+            this.client = null;
+        }
+        if (toClose != null) {
+            toClose.close();
+        }
     }
 
     private static String stripPrefix(String version) {

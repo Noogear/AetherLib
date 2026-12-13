@@ -30,6 +30,8 @@ public final class LoadedChunkRegistry implements Listener, AutoCloseable {
     private static final long[] EMPTY = new long[0];
 
     private final ConcurrentHashMap<String, WorldChunks> worlds = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> normalizedNames = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<java.util.UUID, WorldChunks> worldsByUuid = new ConcurrentHashMap<>();
     private boolean listening;
 
     public static LoadedChunkRegistry sharedOrLocal(Plugin owner) {
@@ -44,16 +46,17 @@ public final class LoadedChunkRegistry implements Listener, AutoCloseable {
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onChunkLoad(ChunkLoadEvent event) {
-        markLoaded(event.getWorld().getName(), event.getChunk().getX(), event.getChunk().getZ());
+        markLoaded(event.getWorld(), event.getChunk().getX(), event.getChunk().getZ());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onChunkUnload(ChunkUnloadEvent event) {
-        markUnloaded(event.getWorld().getName(), event.getChunk().getX(), event.getChunk().getZ());
+        markUnloaded(event.getWorld(), event.getChunk().getX(), event.getChunk().getZ());
     }
 
     @EventHandler(priority = EventPriority.MONITOR)
     public void onWorldUnload(WorldUnloadEvent event) {
+        worldsByUuid.remove(event.getWorld().getUID());
         removeWorld(event.getWorld().getName());
     }
 
@@ -64,6 +67,7 @@ public final class LoadedChunkRegistry implements Listener, AutoCloseable {
         for (World world : Bukkit.getWorlds()) {
             String key = normalize(world.getName());
             WorldChunks holder = worlds.computeIfAbsent(key, ignored -> new WorldChunks());
+            worldsByUuid.put(world.getUID(), holder);
             Chunk[] loaded = world.getLoadedChunks();
             if (loaded.length == 0) {
                 continue;
@@ -96,6 +100,34 @@ public final class LoadedChunkRegistry implements Listener, AutoCloseable {
                 }
             }
         }
+    }
+
+    public void markLoaded(World world, int chunkX, int chunkZ) {
+        WorldChunks holder = worldsByUuid.computeIfAbsent(world.getUID(),
+                _ -> worlds.computeIfAbsent(normalize(world.getName()), _ -> new WorldChunks()));
+        long key = Chunk.getChunkKey(chunkX, chunkZ);
+        holder.stripe(stripeIndex(key)).add(key);
+    }
+
+    public void markUnloaded(World world, int chunkX, int chunkZ) {
+        WorldChunks holder = worldsByUuid.get(world.getUID());
+        if (holder == null) holder = worlds.get(normalize(world.getName()));
+        if (holder != null) {
+            long key = Chunk.getChunkKey(chunkX, chunkZ);
+            Stripe stripe = holder.stripeIfPresent(stripeIndex(key));
+            if (stripe != null) {
+                stripe.remove(key);
+            }
+        }
+    }
+
+    public boolean isLoaded(World world, int chunkX, int chunkZ) {
+        WorldChunks holder = worldsByUuid.get(world.getUID());
+        if (holder == null) holder = worlds.get(normalize(world.getName()));
+        if (holder == null) return false;
+        long key = Chunk.getChunkKey(chunkX, chunkZ);
+        Stripe stripe = holder.stripeIfPresent(stripeIndex(key));
+        return stripe != null && stripe.contains(key);
     }
 
     public void markLoaded(String worldName, int chunkX, int chunkZ) {
@@ -147,6 +179,8 @@ public final class LoadedChunkRegistry implements Listener, AutoCloseable {
 
     public void clear() {
         worlds.clear();
+        worldsByUuid.clear();
+        normalizedNames.clear();
     }
 
     @Override
@@ -158,8 +192,14 @@ public final class LoadedChunkRegistry implements Listener, AutoCloseable {
         clear();
     }
 
-    private static String normalize(String worldName) {
-        return worldName.toLowerCase(Locale.ROOT);
+    private String normalize(String worldName) {
+        String cached = normalizedNames.get(worldName);
+        if (cached != null) return cached;
+        String lower = worldName.toLowerCase(Locale.ROOT);
+        if (normalizedNames.size() < 256) {
+            normalizedNames.putIfAbsent(worldName, lower);
+        }
+        return lower;
     }
 
     private static int stripeIndex(long key) {

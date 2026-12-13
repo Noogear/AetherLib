@@ -32,8 +32,29 @@ import java.util.function.Predicate;
 public final class AsyncSpatialEngine implements Listener, AutoCloseable {
     public interface Handle extends AutoCloseable { @Override void close(); }
 
-    private record Subscription(Plugin owner, double distanceSquared, long interval,
-                                Predicate<String> filter, Consumer<PlayerPose> observer) {}
+    private static final class Subscription {
+        final Plugin owner;
+        final double distanceSquared;
+        final long interval;
+        final Predicate<String> filter;
+        final Consumer<PlayerPose> observer;
+        volatile boolean active = true;
+
+        Subscription(Plugin owner, double distanceSquared, long interval,
+                     Predicate<String> filter, Consumer<PlayerPose> observer) {
+            this.owner = owner;
+            this.distanceSquared = distanceSquared;
+            this.interval = interval;
+            this.filter = filter;
+            this.observer = observer;
+        }
+
+        Plugin owner() { return owner; }
+        double distanceSquared() { return distanceSquared; }
+        long interval() { return interval; }
+        Predicate<String> filter() { return filter; }
+        Consumer<PlayerPose> observer() { return observer; }
+    }
     private record Delivery(PlayerPose pose, long nanos) {}
 
     public static final class IngressSlot {
@@ -111,7 +132,7 @@ public final class AsyncSpatialEngine implements Listener, AutoCloseable {
 
         @Override
         public void close() {
-            synchronized (AsyncSpatialEngine.this) {
+            synchronized (slot) {
                 if (slot.highFreq == this) slot.highFreq = null;
                 updateFallback(slot);
             }
@@ -166,29 +187,30 @@ public final class AsyncSpatialEngine implements Listener, AutoCloseable {
                 filter == null ? ignored -> true : filter, observer);
         Handle handle = new Handle() {
             @Override public void close() {
-                synchronized (AsyncSpatialEngine.this) {
-                    subscribers.remove(sub);
-                    players.values().forEach(slot -> {
-                        execute(slot.id, () -> slot.delivered.remove(sub));
+                sub.active = false;
+                subscribers.remove(sub);
+                players.values().forEach(slot -> {
+                    execute(slot.id, () -> slot.delivered.remove(sub));
+                    synchronized (slot) {
                         updateFallback(slot);
-                    });
-                }
+                    }
+                });
                 hub.forget(owner, this);
             }
         };
-        synchronized (this) {
-            subscribers.add(sub);
-            players.values().forEach(slot -> {
-                execute(slot.id, () -> {
-                    PlayerPose anchor = slot.anchor;
-                    PlayerPose latest = slot.latest;
-                    if (isCurrent(slot, anchor) && latest != null && latest.seq() >= anchor.seq()) {
-                        deliver(sub, slot, latest);
-                    }
-                });
-                updateFallback(slot);
+        subscribers.add(sub);
+        players.values().forEach(slot -> {
+            execute(slot.id, () -> {
+                PlayerPose anchor = slot.anchor;
+                PlayerPose latest = slot.latest;
+                if (isCurrent(slot, anchor) && latest != null && latest.seq() >= anchor.seq()) {
+                    deliver(sub, slot, latest);
+                }
             });
-        }
+            synchronized (slot) {
+                updateFallback(slot);
+            }
+        });
         return hub.track(owner, handle);
     }
 
@@ -207,35 +229,40 @@ public final class AsyncSpatialEngine implements Listener, AutoCloseable {
         }, finished) == null) finished.run();
     }
 
-    public synchronized HighFreqPoseChannel enableHighFreq(Plugin owner, UUID playerId) {
+    public HighFreqPoseChannel enableHighFreq(Plugin owner, UUID playerId) {
         IngressSlot slot = players.get(playerId);
         if (slot == null) throw new IllegalStateException("Player has no spatial session: " + playerId);
-        var existing = slot.highFreq;
-        if (existing != null) existing.close();
-        var binding = new HighFreqBinding(owner, slot);
-        if (slot.anchor != null) {
-            PlayerPose pose = slot.latest;
-            if (pose == null || pose.seq() < slot.anchor.seq()) pose = slot.anchor;
-            binding.channel.anchor(pose, slot.anchor.seq());
+        HighFreqBinding existing;
+        HighFreqBinding binding = new HighFreqBinding(owner, slot);
+        synchronized (slot) {
+            existing = slot.highFreq;
+            if (slot.anchor != null) {
+                PlayerPose pose = slot.latest;
+                if (pose == null || pose.seq() < slot.anchor.seq()) pose = slot.anchor;
+                binding.channel.anchor(pose, slot.anchor.seq());
+            }
+            slot.highFreq = hub.track(owner, binding);
+            updateFallback(slot);
         }
-        slot.highFreq = hub.track(owner, binding);
-        updateFallback(slot);
+        if (existing != null) existing.close();
         return binding.channel;
     }
 
-    public synchronized void disableHighFreq(Plugin owner, UUID playerId, HighFreqPoseChannel channel) {
+    public void disableHighFreq(Plugin owner, UUID playerId, HighFreqPoseChannel channel) {
         var slot = players.get(playerId);
         var binding = slot == null ? null : slot.highFreq;
         if (binding != null && binding.owner == owner && binding.channel == channel) binding.close();
     }
 
-    public synchronized boolean setNettyAvailable(boolean available) {
+    public boolean setNettyAvailable(boolean available) {
         boolean next = available && !"fallback".equalsIgnoreCase(configuredPump);
         if (netty != next) {
             netty = next;
             players.values().forEach(slot -> {
                 if (!next) slot.pendingTeleport.set(Long.MIN_VALUE);
-                updateFallback(slot);
+                synchronized (slot) {
+                    updateFallback(slot);
+                }
             });
         }
         return netty;
@@ -292,7 +319,7 @@ public final class AsyncSpatialEngine implements Listener, AutoCloseable {
     }
 
     private void deliver(Subscription sub, IngressSlot slot, PlayerPose pose) {
-        if (!sub.owner().isEnabled() || !subscribers.contains(sub)) return;
+        if (!sub.active || !sub.owner().isEnabled()) return;
         try {
             if (!sub.filter().test(pose.worldKey())) {
                 slot.delivered.remove(sub);
@@ -313,9 +340,11 @@ public final class AsyncSpatialEngine implements Listener, AutoCloseable {
         }
     }
 
-    private synchronized IngressSlot start(Player player) {
+    private IngressSlot start(Player player) {
         var slot = players.computeIfAbsent(player.getUniqueId(), ignored -> new IngressSlot(player));
-        updateFallback(slot);
+        synchronized (slot) {
+            updateFallback(slot);
+        }
         return slot;
     }
 
@@ -354,16 +383,20 @@ public final class AsyncSpatialEngine implements Listener, AutoCloseable {
                 at.getY(), at.getZ(), at.getYaw(), at.getPitch(), flags | PlayerPose.FLAG_SERVER_SAMPLE, sequence.incrementAndGet()));
     }
 
-    private synchronized void anchor(IngressSlot slot, Location location, int flags) {
+    private void anchor(IngressSlot slot, Location location, int flags) {
         World world = location.getWorld();
         if (world == null || players.get(slot.id) != slot) return;
-        var pose = new PlayerPose(slot.id, world.getUID(), world.getName().toLowerCase(Locale.ROOT),
-                location.getX(), location.getY(), location.getZ(), location.getYaw(), location.getPitch(),
-                flags | PlayerPose.FLAG_AUTHORITATIVE | (slot.player.isOnGround() ? PlayerPose.FLAG_ON_GROUND : 0),
-                sequence.incrementAndGet());
-        slot.anchor = pose;
-        var high = slot.highFreq();
-        if (high != null) high.anchor(pose, pose.seq());
+        PlayerPose pose;
+        synchronized (slot) {
+            if (players.get(slot.id) != slot) return;
+            pose = new PlayerPose(slot.id, world.getUID(), world.getName().toLowerCase(Locale.ROOT),
+                    location.getX(), location.getY(), location.getZ(), location.getYaw(), location.getPitch(),
+                    flags | PlayerPose.FLAG_AUTHORITATIVE | (slot.player.isOnGround() ? PlayerPose.FLAG_ON_GROUND : 0),
+                    sequence.incrementAndGet());
+            slot.anchor = pose;
+            var high = slot.highFreq();
+            if (high != null) high.anchor(pose, pose.seq());
+        }
         publish(slot, pose, pose);
     }
 
@@ -392,17 +425,23 @@ public final class AsyncSpatialEngine implements Listener, AutoCloseable {
         retire(event.getPlayer());
     }
 
-    private synchronized void retire(Player player) {
+    private void retire(Player player) {
         var slot = players.get(player.getUniqueId());
         if (slot == null || slot.player != player || !players.remove(slot.id, slot)) return;
-        if (slot.highFreq != null) slot.highFreq.close();
-        updateFallback(slot);
+        HighFreqBinding binding;
+        synchronized (slot) {
+            binding = slot.highFreq;
+            slot.highFreq = null;
+            updateFallback(slot);
+        }
+        if (binding != null) binding.close();
     }
 
     @Override
-    public synchronized void close() {
+    public void close() {
         closed = true;
         HandlerList.unregisterAll(this);
+        for (var sub : subscribers) sub.active = false;
         subscribers.clear();
         for (var slot : players.values()) retire(slot.player);
     }

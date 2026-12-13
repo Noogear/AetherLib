@@ -49,8 +49,30 @@ public final class SpongeSchematicCodec {
             List<ParsedEntity> entities,
             List<Voxel> airVoxels,
             List<ParsedBiome> biomes,
-            Map<String, Object> metadata
+            Map<String, Object> metadata,
+            PackedVoxelSet packedNonAir,
+            PackedVoxelSet packedAir
     ) {
+        public ParsedSchematic(
+                int version,
+                int width,
+                int height,
+                int length,
+                int offsetX,
+                int offsetY,
+                int offsetZ,
+                String[] palette,
+                List<Voxel> nonAirVoxels,
+                List<ParsedBlockEntity> blockEntities,
+                List<ParsedEntity> entities,
+                List<Voxel> airVoxels,
+                List<ParsedBiome> biomes,
+                Map<String, Object> metadata
+        ) {
+            this(version, width, height, length, offsetX, offsetY, offsetZ, palette, nonAirVoxels,
+                    blockEntities, entities, airVoxels, biomes, metadata, null, null);
+        }
+
         public ParsedSchematic(
                 int version,
                 int width,
@@ -63,7 +85,7 @@ public final class SpongeSchematicCodec {
                 List<Voxel> nonAirVoxels
         ) {
             this(version, width, height, length, offsetX, offsetY, offsetZ, palette, nonAirVoxels,
-                    List.of(), List.of(), List.of(), List.of(), Map.of());
+                    List.of(), List.of(), List.of(), List.of(), Map.of(), null, null);
         }
 
         public ParsedSchematic(
@@ -80,7 +102,7 @@ public final class SpongeSchematicCodec {
                 List<ParsedEntity> entities
         ) {
             this(version, width, height, length, offsetX, offsetY, offsetZ, palette, nonAirVoxels,
-                    blockEntities, entities, List.of(), List.of(), Map.of());
+                    blockEntities, entities, List.of(), List.of(), Map.of(), null, null);
         }
     }
 
@@ -193,8 +215,9 @@ public final class SpongeSchematicCodec {
                 airPalette[i] = palette[i] != null && isAirState(palette[i]);
             }
 
-            List<Voxel> nonAirVoxels = new ArrayList<>();
-            List<Voxel> airVoxels = new ArrayList<>();
+            boolean widePalette = palette.length > 65_535;
+            PackedVoxelSet.Builder nonAirBuilder = new PackedVoxelSet.Builder(Math.min(totalVoxels, 4096), widePalette);
+            PackedVoxelSet.Builder airBuilder = new PackedVoxelSet.Builder(Math.min(totalVoxels, 1024), widePalette);
             int idx = 0;
             int pos = 0;
             int x = 0, y = 0, z = 0;
@@ -224,11 +247,10 @@ public final class SpongeSchematicCodec {
                 if (value >= 0 && value < palette.length) {
                     String blockState = palette[value];
                     if (blockState != null) {
-                        Voxel voxel = new Voxel(x + offsetX, y + offsetY, z + offsetZ, blockState);
                         if (airPalette[value]) {
-                            airVoxels.add(voxel);
+                            airBuilder.add(x + offsetX, y + offsetY, z + offsetZ, value);
                         } else {
-                            nonAirVoxels.add(voxel);
+                            nonAirBuilder.add(x + offsetX, y + offsetY, z + offsetZ, value);
                         }
                     }
                 }
@@ -252,10 +274,13 @@ public final class SpongeSchematicCodec {
             List<ParsedEntity> entities = parseEntities(root.get("Entities"), offsetX, offsetY, offsetZ);
             List<ParsedBiome> biomes = parseBiomes(root, isV3, width, height, length, offsetX, offsetY, offsetZ);
 
+            PackedVoxelSet packedNonAir = nonAirBuilder.build();
+            PackedVoxelSet packedAir = airBuilder.build();
             return new ParsedSchematic(
                     version, width, height, length, offsetX, offsetY, offsetZ,
-                    palette, List.copyOf(nonAirVoxels), blockEntities, entities,
-                    List.copyOf(airVoxels), biomes, Map.copyOf(metadata)
+                    palette, packedNonAir.asVoxelList(palette), blockEntities, entities,
+                    packedAir.asVoxelList(palette), biomes, Map.copyOf(metadata),
+                    packedNonAir, packedAir
             );
         }
     }

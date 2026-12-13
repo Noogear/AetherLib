@@ -17,6 +17,9 @@ public abstract class AetherPlugin extends JavaPlugin {
     /** Optional hook invoked during Paper's {@link #onLoad()} phase (e.g., CraftEngine early registration). */
     protected void onPluginLoad() {}
 
+    /** Optional hook invoked right before {@link PluginKernel} initialization (e.g., installing AetherServiceHub). */
+    protected void onBeforeKernelStart() {}
+
     protected abstract void installModules(ModuleGraph graph);
 
     public final PluginKernel kernel() {
@@ -39,6 +42,7 @@ public abstract class AetherPlugin extends JavaPlugin {
     @Override
     public final void onEnable() {
         if (!AetherServiceHub.validateEnvironment(this)) return;
+        onBeforeKernelStart();
         var diagnostics = DiagnosticsRegistry.sharedOrLocal(this);
         kernel = new PluginKernel(this, error -> getLogger().log(Level.SEVERE, "Module cleanup failed", error), diagnostics);
         try {

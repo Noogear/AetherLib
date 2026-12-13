@@ -275,6 +275,10 @@ public final class PaperDirectWorldOps {
             PoiManager poiManager = level.getPoiManager();
             BlockPos.MutableBlockPos mutPos = new BlockPos.MutableBlockPos();
             boolean anyChanged = false;
+            int clearBlockMinX = Integer.MAX_VALUE, clearBlockMinY = Integer.MAX_VALUE, clearBlockMinZ = Integer.MAX_VALUE;
+            int clearBlockMaxX = Integer.MIN_VALUE, clearBlockMaxY = Integer.MIN_VALUE, clearBlockMaxZ = Integer.MIN_VALUE;
+            int clearFluidMinX = Integer.MAX_VALUE, clearFluidMinY = Integer.MAX_VALUE, clearFluidMinZ = Integer.MAX_VALUE;
+            int clearFluidMaxX = Integer.MIN_VALUE, clearFluidMaxY = Integer.MIN_VALUE, clearFluidMaxZ = Integer.MIN_VALUE;
 
             for (int i = 0; i < count; i++) {
                 int wx = batch.x(i);
@@ -318,17 +322,34 @@ public final class PaperDirectWorldOps {
                     }
                 }
                 if (!oldState.isAir()) {
-                    boolean clearBlockTicks = level.getBlockTicks().count() > 0;
-                    boolean clearFluidTicks = !oldState.getFluidState().isEmpty() && level.getFluidTicks().count() > 0;
-                    if (clearBlockTicks || clearFluidTicks) {
-                        BoundingBox cell = new BoundingBox(wx, wy, wz, wx, wy, wz);
-                        if (clearBlockTicks) level.getBlockTicks().clearArea(cell);
-                        if (clearFluidTicks) level.getFluidTicks().clearArea(cell);
+                    if (level.getBlockTicks().count() > 0) {
+                        clearBlockMinX = Math.min(clearBlockMinX, wx);
+                        clearBlockMinY = Math.min(clearBlockMinY, wy);
+                        clearBlockMinZ = Math.min(clearBlockMinZ, wz);
+                        clearBlockMaxX = Math.max(clearBlockMaxX, wx);
+                        clearBlockMaxY = Math.max(clearBlockMaxY, wy);
+                        clearBlockMaxZ = Math.max(clearBlockMaxZ, wz);
+                    }
+                    if (!oldState.getFluidState().isEmpty() && level.getFluidTicks().count() > 0) {
+                        clearFluidMinX = Math.min(clearFluidMinX, wx);
+                        clearFluidMinY = Math.min(clearFluidMinY, wy);
+                        clearFluidMinZ = Math.min(clearFluidMinZ, wz);
+                        clearFluidMaxX = Math.max(clearFluidMaxX, wx);
+                        clearFluidMaxY = Math.max(clearFluidMaxY, wy);
+                        clearFluidMaxZ = Math.max(clearFluidMaxZ, wz);
                     }
                 }
             }
             if (!anyChanged) {
                 return CompletableFuture.completedFuture(null);
+            }
+            if (clearBlockMinX <= clearBlockMaxX) {
+                level.getBlockTicks().clearArea(new BoundingBox(clearBlockMinX, clearBlockMinY, clearBlockMinZ,
+                        clearBlockMaxX, clearBlockMaxY, clearBlockMaxZ));
+            }
+            if (clearFluidMinX <= clearFluidMaxX) {
+                level.getFluidTicks().clearArea(new BoundingBox(clearFluidMinX, clearFluidMinY, clearFluidMinZ,
+                        clearFluidMaxX, clearFluidMaxY, clearFluidMaxZ));
             }
             return finishUpdate(handle, light, chunkPos, hmTypes)
                     .thenCompose(ignored -> refreshWrittenChunk(chunk))

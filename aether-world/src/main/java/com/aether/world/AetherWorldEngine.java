@@ -1,5 +1,9 @@
 package com.aether.world;
 
+import it.unimi.dsi.fastutil.ints.IntArrayList;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import com.aether.world.schematic.PackedVoxelSet;
 import com.aether.world.schematic.SpongeSchematicCodec;
 import com.aether.world.schematic.SchematicBlockEntityCodec;
 import static com.aether.world.schematic.SchematicBlockEntityCodec.asInt;
@@ -93,9 +97,6 @@ public final class AetherWorldEngine  {
     ) {
     }
 
-    private record PlacedVoxel(int worldX, int worldY, int worldZ, BlockData blockData) {
-    }
-
     private record PlacedBlockEntity(int worldX, int worldY, int worldZ, String id, Map<String, Object> nbt) {
     }
 
@@ -105,19 +106,27 @@ public final class AetherWorldEngine  {
     private record PlacedBiome(int worldX, int worldY, int worldZ, Biome biome) {
     }
 
-    private record ChunkBucket(
-            List<PlacedVoxel> solidVoxels,
-            List<PlacedVoxel> attachedVoxels,
-            List<PlacedBlockEntity> blockEntities,
-            List<PlacedEntity> entities,
-            List<PlacedBiome> biomes
-    ) {
-        ChunkBucket() {
-            this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+    private static final class ChunkBucket {
+        final LongArrayList solidCoords = new LongArrayList();
+        final IntArrayList solidPalette = new IntArrayList();
+        final LongArrayList attachedCoords = new LongArrayList();
+        final IntArrayList attachedPalette = new IntArrayList();
+        final List<PlacedBlockEntity> blockEntities = new ArrayList<>();
+        final List<PlacedEntity> entities = new ArrayList<>();
+        final List<PlacedBiome> biomes = new ArrayList<>();
+
+        void addSolid(int wx, int wy, int wz, int paletteIndex) {
+            solidCoords.add(PackedVoxelSet.packCoord(wx, wy, wz));
+            solidPalette.add(paletteIndex);
+        }
+
+        void addAttached(int wx, int wy, int wz, int paletteIndex) {
+            attachedCoords.add(PackedVoxelSet.packCoord(wx, wy, wz));
+            attachedPalette.add(paletteIndex);
         }
 
         boolean hasPhase2Work() {
-            return !attachedVoxels.isEmpty() || !blockEntities.isEmpty() || !entities.isEmpty();
+            return !attachedCoords.isEmpty() || !blockEntities.isEmpty() || !entities.isEmpty();
         }
     }
 
@@ -150,7 +159,7 @@ public final class AetherWorldEngine  {
             return CompletableFuture.completedFuture(new BiomeFillResult(engineId(), Set.of(), 0));
         }
         long start = System.nanoTime();
-        List<Long> chunks = new ArrayList<>();
+        LongArrayList chunks = new LongArrayList();
         for (int x = options.minX() >> 4; x <= options.maxX() >> 4; x++) {
             for (int z = options.minZ() >> 4; z <= options.maxZ() >> 4; z++) {
                 chunks.add(com.aether.runtime.spatial.BlockPos.packChunkKey(x, z));
@@ -206,8 +215,13 @@ public final class AetherWorldEngine  {
         return CompletableFuture.supplyAsync(() -> {
             CachedSchematic cached = loadCachedSchematic(schematicFile);
             SpongeSchematicCodec.ParsedSchematic parsed = cached.parsed();
-            Map<String, BlockData> blockDataCache = new HashMap<>();
-            Map<Long, ChunkBucket> byChunk = new LinkedHashMap<>();
+            String[] rawPalette = parsed.palette();
+            BlockData[] resolvedPalette = new BlockData[rawPalette.length + 1];
+            boolean[] resolvedTried = new boolean[rawPalette.length + 1];
+            boolean[] attachedPalette = new boolean[rawPalette.length + 1];
+            int airPaletteIdx = rawPalette.length;
+
+            Long2ObjectOpenHashMap<ChunkBucket> byChunk = new Long2ObjectOpenHashMap<>();
             int[] bedrockAnchor = null;
             int minX = Integer.MAX_VALUE, minY = Integer.MAX_VALUE, minZ = Integer.MAX_VALUE;
             int maxX = Integer.MIN_VALUE, maxY = Integer.MIN_VALUE, maxZ = Integer.MIN_VALUE;
@@ -215,75 +229,41 @@ public final class AetherWorldEngine  {
             int normRot = ((opts.rotationDegrees() % 360) + 360) % 360;
             int worldMinY = world.getMinHeight();
             int worldMaxY = world.getMaxHeight();
-            String lastStateStr = null;
-            BlockData lastBd = null;
-            boolean lastInvalid = false;
 
-            for (SpongeSchematicCodec.Voxel voxel : parsed.nonAirVoxels()) {
-                int rx = rotateX(voxel.dx(), voxel.dz(), normRot);
-                int rz = rotateZ(voxel.dx(), voxel.dz(), normRot);
-                int wx = originX + rx;
-                int wy = originY + voxel.dy();
-                int wz = originZ + rz;
-                if (wy < worldMinY || wy >= worldMaxY) {
-                    continue;
-                }
-                if (bounds != null && !bounds.contains(wx, wy, wz)) {
-                    continue;
-                }
-                String stateStr = voxel.blockDataString();
-                if (bedrockAnchor == null && "minecraft:bedrock".equals(stateStr)) {
-                    bedrockAnchor = new int[]{rx, voxel.dy(), rz};
-                }
-                BlockData bd;
-                if (stateStr == lastStateStr) {
-                    if (lastInvalid) continue;
-                    bd = lastBd;
-                } else {
-                    bd = blockDataCache.computeIfAbsent(stateStr, s -> {
-                        try {
-                            BlockData created = Bukkit.createBlockData(s);
-                            if (structRot != StructureRotation.NONE) {
-                                created = created.clone();
-                                created.rotate(structRot);
+            PackedVoxelSet packedNonAir = parsed.packedNonAir();
+            if (packedNonAir != null) {
+                for (int i = 0, n = packedNonAir.size(); i < n; i++) {
+                    int dx = packedNonAir.dx(i);
+                    int dy = packedNonAir.dy(i);
+                    int dz = packedNonAir.dz(i);
+                    int palIdx = packedNonAir.paletteIndex(i);
+                    int rx = rotateX(dx, dz, normRot);
+                    int rz = rotateZ(dx, dz, normRot);
+                    int wx = originX + rx;
+                    int wy = originY + dy;
+                    int wz = originZ + rz;
+                    if (wy < worldMinY || wy >= worldMaxY) continue;
+                    if (bounds != null && !bounds.contains(wx, wy, wz)) continue;
+                    String stateStr = rawPalette[palIdx];
+                    if (bedrockAnchor == null && "minecraft:bedrock".equals(stateStr)) {
+                        bedrockAnchor = new int[]{rx, dy, rz};
+                    }
+                    if (!resolvedTried[palIdx]) {
+                        resolvedTried[palIdx] = true;
+                        if (stateStr != null) {
+                            try {
+                                BlockData created = Bukkit.createBlockData(stateStr);
+                                if (structRot != StructureRotation.NONE) {
+                                    created = created.clone();
+                                    created.rotate(structRot);
+                                }
+                                resolvedPalette[palIdx] = created;
+                                attachedPalette[palIdx] = !created.getMaterial().isSolid() && created.getMaterial() != Material.AIR;
+                            } catch (IllegalArgumentException ignored) {
                             }
-                            return created;
-                        } catch (IllegalArgumentException ex) {
-                            return null;
                         }
-                    });
-                    lastStateStr = stateStr;
-                    lastBd = bd;
-                    lastInvalid = (bd == null);
-                    if (bd == null) continue;
-                }
-                minX = Math.min(minX, wx);
-                minY = Math.min(minY, wy);
-                minZ = Math.min(minZ, wz);
-                maxX = Math.max(maxX, wx);
-                maxY = Math.max(maxY, wy);
-                maxZ = Math.max(maxZ, wz);
-                long chunkKey = com.aether.runtime.spatial.BlockPos.packChunkKey(wx >> 4, wz >> 4);
-                ChunkBucket bucket = byChunk.computeIfAbsent(chunkKey, k -> new ChunkBucket());
-                if (!bd.getMaterial().isSolid() && bd.getMaterial() != Material.AIR) {
-                    bucket.attachedVoxels().add(new PlacedVoxel(wx, wy, wz, bd));
-                } else {
-                    bucket.solidVoxels().add(new PlacedVoxel(wx, wy, wz, bd));
-                }
-            }
-
-            if (!opts.ignoreAir() && !parsed.airVoxels().isEmpty()) {
-                BlockData airData = Material.AIR.createBlockData();
-                for (SpongeSchematicCodec.Voxel air : parsed.airVoxels()) {
-                    int wx = originX + rotateX(air.dx(), air.dz(), normRot);
-                    int wy = originY + air.dy();
-                    int wz = originZ + rotateZ(air.dx(), air.dz(), normRot);
-                    if (wy < worldMinY || wy >= worldMaxY) {
-                        continue;
                     }
-                    if (bounds != null && !bounds.contains(wx, wy, wz)) {
-                        continue;
-                    }
+                    if (resolvedPalette[palIdx] == null) continue;
                     minX = Math.min(minX, wx);
                     minY = Math.min(minY, wy);
                     minZ = Math.min(minZ, wz);
@@ -291,8 +271,123 @@ public final class AetherWorldEngine  {
                     maxY = Math.max(maxY, wy);
                     maxZ = Math.max(maxZ, wz);
                     long chunkKey = com.aether.runtime.spatial.BlockPos.packChunkKey(wx >> 4, wz >> 4);
-                    byChunk.computeIfAbsent(chunkKey, k -> new ChunkBucket())
-                            .solidVoxels().add(new PlacedVoxel(wx, wy, wz, airData));
+                    ChunkBucket bucket = byChunk.get(chunkKey);
+                    if (bucket == null) {
+                        bucket = new ChunkBucket();
+                        byChunk.put(chunkKey, bucket);
+                    }
+                    if (attachedPalette[palIdx]) {
+                        bucket.addAttached(wx, wy, wz, palIdx);
+                    } else {
+                        bucket.addSolid(wx, wy, wz, palIdx);
+                    }
+                }
+            } else {
+                Map<String, Integer> fallbackPaletteIndex = new HashMap<>();
+                for (int i = 0; i < rawPalette.length; i++) {
+                    if (rawPalette[i] != null) fallbackPaletteIndex.putIfAbsent(rawPalette[i], i);
+                }
+                for (SpongeSchematicCodec.Voxel voxel : parsed.nonAirVoxels()) {
+                    int rx = rotateX(voxel.dx(), voxel.dz(), normRot);
+                    int rz = rotateZ(voxel.dx(), voxel.dz(), normRot);
+                    int wx = originX + rx;
+                    int wy = originY + voxel.dy();
+                    int wz = originZ + rz;
+                    if (wy < worldMinY || wy >= worldMaxY) continue;
+                    if (bounds != null && !bounds.contains(wx, wy, wz)) continue;
+                    String stateStr = voxel.blockDataString();
+                    if (bedrockAnchor == null && "minecraft:bedrock".equals(stateStr)) {
+                        bedrockAnchor = new int[]{rx, voxel.dy(), rz};
+                    }
+                    Integer palIdx = fallbackPaletteIndex.get(stateStr);
+                    if (palIdx == null) continue;
+                    if (!resolvedTried[palIdx]) {
+                        resolvedTried[palIdx] = true;
+                        try {
+                            BlockData created = Bukkit.createBlockData(stateStr);
+                            if (structRot != StructureRotation.NONE) {
+                                created = created.clone();
+                                created.rotate(structRot);
+                            }
+                            resolvedPalette[palIdx] = created;
+                            attachedPalette[palIdx] = !created.getMaterial().isSolid() && created.getMaterial() != Material.AIR;
+                        } catch (IllegalArgumentException ignored) {
+                        }
+                    }
+                    if (resolvedPalette[palIdx] == null) continue;
+                    minX = Math.min(minX, wx);
+                    minY = Math.min(minY, wy);
+                    minZ = Math.min(minZ, wz);
+                    maxX = Math.max(maxX, wx);
+                    maxY = Math.max(maxY, wy);
+                    maxZ = Math.max(maxZ, wz);
+                    long chunkKey = com.aether.runtime.spatial.BlockPos.packChunkKey(wx >> 4, wz >> 4);
+                    ChunkBucket bucket = byChunk.get(chunkKey);
+                    if (bucket == null) {
+                        bucket = new ChunkBucket();
+                        byChunk.put(chunkKey, bucket);
+                    }
+                    if (attachedPalette[palIdx]) {
+                        bucket.addAttached(wx, wy, wz, palIdx);
+                    } else {
+                        bucket.addSolid(wx, wy, wz, palIdx);
+                    }
+                }
+            }
+
+            if (!opts.ignoreAir()) {
+                PackedVoxelSet packedAir = parsed.packedAir();
+                if (packedAir != null && !packedAir.isEmpty()) {
+                    for (int i = 0, n = packedAir.size(); i < n; i++) {
+                        int dx = packedAir.dx(i);
+                        int dy = packedAir.dy(i);
+                        int dz = packedAir.dz(i);
+                        int wx = originX + rotateX(dx, dz, normRot);
+                        int wy = originY + dy;
+                        int wz = originZ + rotateZ(dx, dz, normRot);
+                        if (wy < worldMinY || wy >= worldMaxY) continue;
+                        if (bounds != null && !bounds.contains(wx, wy, wz)) continue;
+                        if (resolvedPalette[airPaletteIdx] == null) {
+                            resolvedPalette[airPaletteIdx] = Material.AIR.createBlockData();
+                        }
+                        minX = Math.min(minX, wx);
+                        minY = Math.min(minY, wy);
+                        minZ = Math.min(minZ, wz);
+                        maxX = Math.max(maxX, wx);
+                        maxY = Math.max(maxY, wy);
+                        maxZ = Math.max(maxZ, wz);
+                        long chunkKey = com.aether.runtime.spatial.BlockPos.packChunkKey(wx >> 4, wz >> 4);
+                        ChunkBucket bucket = byChunk.get(chunkKey);
+                        if (bucket == null) {
+                            bucket = new ChunkBucket();
+                            byChunk.put(chunkKey, bucket);
+                        }
+                        bucket.addSolid(wx, wy, wz, airPaletteIdx);
+                    }
+                } else if (!parsed.airVoxels().isEmpty()) {
+                    for (SpongeSchematicCodec.Voxel air : parsed.airVoxels()) {
+                        int wx = originX + rotateX(air.dx(), air.dz(), normRot);
+                        int wy = originY + air.dy();
+                        int wz = originZ + rotateZ(air.dx(), air.dz(), normRot);
+                        if (wy < worldMinY || wy >= worldMaxY) continue;
+                        if (bounds != null && !bounds.contains(wx, wy, wz)) continue;
+                        if (resolvedPalette[airPaletteIdx] == null) {
+                            resolvedPalette[airPaletteIdx] = Material.AIR.createBlockData();
+                        }
+                        minX = Math.min(minX, wx);
+                        minY = Math.min(minY, wy);
+                        minZ = Math.min(minZ, wz);
+                        maxX = Math.max(maxX, wx);
+                        maxY = Math.max(maxY, wy);
+                        maxZ = Math.max(maxZ, wz);
+                        long chunkKey = com.aether.runtime.spatial.BlockPos.packChunkKey(wx >> 4, wz >> 4);
+                        ChunkBucket bucket = byChunk.get(chunkKey);
+                        if (bucket == null) {
+                            bucket = new ChunkBucket();
+                            byChunk.put(chunkKey, bucket);
+                        }
+                        bucket.addSolid(wx, wy, wz, airPaletteIdx);
+                    }
                 }
             }
 
@@ -307,8 +402,12 @@ public final class AetherWorldEngine  {
                     continue;
                 }
                 long chunkKey = com.aether.runtime.spatial.BlockPos.packChunkKey(wx >> 4, wz >> 4);
-                byChunk.computeIfAbsent(chunkKey, k -> new ChunkBucket())
-                        .blockEntities().add(new PlacedBlockEntity(wx, wy, wz, be.id(), be.nbt()));
+                ChunkBucket bucket = byChunk.get(chunkKey);
+                if (bucket == null) {
+                    bucket = new ChunkBucket();
+                    byChunk.put(chunkKey, bucket);
+                }
+                bucket.blockEntities.add(new PlacedBlockEntity(wx, wy, wz, be.id(), be.nbt()));
             }
 
             if (opts.copyEntities()) {
@@ -325,8 +424,12 @@ public final class AetherWorldEngine  {
                         continue;
                     }
                     long chunkKey = com.aether.runtime.spatial.BlockPos.packChunkKey(bx >> 4, bz >> 4);
-                    byChunk.computeIfAbsent(chunkKey, k -> new ChunkBucket())
-                            .entities().add(new PlacedEntity(wx, wy, wz, ent.id(), ent.nbt()));
+                    ChunkBucket bucket = byChunk.get(chunkKey);
+                    if (bucket == null) {
+                        bucket = new ChunkBucket();
+                        byChunk.put(chunkKey, bucket);
+                    }
+                    bucket.entities.add(new PlacedEntity(wx, wy, wz, ent.id(), ent.nbt()));
                 }
             }
 
@@ -347,21 +450,26 @@ public final class AetherWorldEngine  {
                         continue;
                     }
                     long chunkKey = com.aether.runtime.spatial.BlockPos.packChunkKey(wx >> 4, wz >> 4);
-                    byChunk.computeIfAbsent(chunkKey, k -> new ChunkBucket())
-                            .biomes().add(new PlacedBiome(wx, wy, wz, biome));
+                    ChunkBucket bucket = byChunk.get(chunkKey);
+                    if (bucket == null) {
+                        bucket = new ChunkBucket();
+                        byChunk.put(chunkKey, bucket);
+                    }
+                    bucket.biomes.add(new PlacedBiome(wx, wy, wz, biome));
                 }
             }
 
             PasteResult.PasteBounds pastedBounds = (minX <= maxX && minY <= maxY && minZ <= maxZ)
                     ? new PasteResult.PasteBounds(minX, minY, minZ, maxX, maxY, maxZ)
                     : null;
-            return new PastePlan(byChunk, bedrockAnchor, cached.blockCounts(), pastedBounds);
+            return new PastePlan(byChunk, resolvedPalette, bedrockAnchor, cached.blockCounts(), pastedBounds);
         }, compute).thenCompose(plan -> executePastePlan(world, opts, plan, startNano));
     }
 
     private CompletableFuture<PasteResult> executePastePlan(World world, SchematicPasteOptions opts, PastePlan plan,
                                                            long startNano) {
-        Map<Long, ChunkBucket> byChunk = plan.byChunk();
+        Long2ObjectOpenHashMap<ChunkBucket> byChunk = plan.byChunk();
+        BlockData[] palette = plan.palette();
         if (byChunk.isEmpty()) {
             return CompletableFuture.completedFuture(new PasteResult(
                     0, 0, (System.nanoTime() - startNano) / 1_000_000L,
@@ -372,35 +480,42 @@ public final class AetherWorldEngine  {
         AtomicInteger totalEntities = new AtomicInteger(0);
         return dispatcher.dispatch(world, byChunk.keySet(), chunksPerTick, pasteTimeBudgetMs, false, true, chunk -> {
             ChunkBucket bucket = byChunk.get(chunkKey(chunk.getX(), chunk.getZ()));
-            applyChunkBiomes(world, bucket.biomes());
-            var solids = bucket.solidVoxels();
-            if (directOps.canWriteBlocks() && !solids.isEmpty()) {
+            applyChunkBiomes(world, bucket.biomes);
+            var coords = bucket.solidCoords;
+            var palIndices = bucket.solidPalette;
+            if (directOps.canWriteBlocks() && !coords.isEmpty()) {
                 var accelerated = directOps.writeBlocks(chunk, new PaperDirectWorldOps.BlockWriteBatch() {
-                    @Override public int size() { return solids.size(); }
-                    @Override public int x(int i) { return solids.get(i).worldX(); }
-                    @Override public int y(int i) { return solids.get(i).worldY(); }
-                    @Override public int z(int i) { return solids.get(i).worldZ(); }
-                    @Override public BlockData data(int i) { return solids.get(i).blockData(); }
+                    @Override public int size() { return coords.size(); }
+                    @Override public int x(int i) { return PackedVoxelSet.unpackX(coords.getLong(i)); }
+                    @Override public int y(int i) { return PackedVoxelSet.unpackY(coords.getLong(i)); }
+                    @Override public int z(int i) { return PackedVoxelSet.unpackZ(coords.getLong(i)); }
+                    @Override public BlockData data(int i) { return palette[palIndices.getInt(i)]; }
                 });
                 if (accelerated != null) {
-                    return accelerated.thenRun(() -> totalPlaced.addAndGet(solids.size()));
+                    return accelerated.thenRun(() -> totalPlaced.addAndGet(coords.size()));
                 }
             }
             CompletableFuture<Void> placed = new CompletableFuture<>();
-            placeVoxelSlices(world, chunk.getX(), chunk.getZ(), solids, 0, totalPlaced, placed);
+            placeVoxelSlices(world, chunk.getX(), chunk.getZ(), coords, palIndices, palette, 0, totalPlaced, placed);
             return placed;
         }).thenCompose(ignored -> {
-            List<Long> phase2 = byChunk.entrySet().stream().filter(entry -> entry.getValue().hasPhase2Work())
-                    .map(Map.Entry::getKey).toList();
+            LongArrayList phase2 = new LongArrayList();
+            var iter = byChunk.long2ObjectEntrySet().fastIterator();
+            while (iter.hasNext()) {
+                var entry = iter.next();
+                if (entry.getValue().hasPhase2Work()) {
+                    phase2.add(entry.getLongKey());
+                }
+            }
             return dispatcher.dispatch(world, phase2, chunksPerTick, pasteTimeBudgetMs, false, true, chunk -> {
                 ChunkBucket bucket = byChunk.get(chunkKey(chunk.getX(), chunk.getZ()));
                 CompletableFuture<Void> attached = new CompletableFuture<>();
-                placeVoxelSlices(world, chunk.getX(), chunk.getZ(), bucket.attachedVoxels(), 0, totalPlaced, attached);
+                placeVoxelSlices(world, chunk.getX(), chunk.getZ(), bucket.attachedCoords, bucket.attachedPalette, palette, 0, totalPlaced, attached);
                 return attached.thenRun(() -> {
-                    for (PlacedBlockEntity block : bucket.blockEntities()) {
+                    for (PlacedBlockEntity block : bucket.blockEntities) {
                         applyBlockEntity(world, block, opts.signPlaceholders());
                     }
-                    for (PlacedEntity entity : bucket.entities()) {
+                    for (PlacedEntity entity : bucket.entities) {
                         if (spawnParsedEntity(world, entity, opts.rotationDegrees())) {
                             totalEntities.incrementAndGet();
                         }
@@ -417,7 +532,8 @@ public final class AetherWorldEngine  {
     }
 
     private record PastePlan(
-            Map<Long, ChunkBucket> byChunk,
+            Long2ObjectOpenHashMap<ChunkBucket> byChunk,
+            BlockData[] palette,
             int @Nullable [] anchorOffset,
             Map<String, Integer> blockCounts,
             @Nullable PasteResult.PasteBounds pastedBounds
@@ -428,7 +544,9 @@ public final class AetherWorldEngine  {
             World world,
             int cx,
             int cz,
-            List<PlacedVoxel> voxels,
+            LongArrayList coords,
+            IntArrayList paletteIndices,
+            BlockData[] palette,
             int startIndex,
             AtomicInteger totalPlaced,
             CompletableFuture<Void> sliceDone
@@ -436,12 +554,16 @@ public final class AetherWorldEngine  {
         long budgetNanos = pasteTimeBudgetMs * 1_000_000L;
         long sliceStart = System.nanoTime();
         int idx = startIndex;
-        int size = voxels.size();
+        int size = coords.size();
         while (idx < size) {
             int end = Math.min(size, idx + 256);
             for (; idx < end; idx++) {
-                PlacedVoxel v = voxels.get(idx);
-                world.getBlockAt(v.worldX(), v.worldY(), v.worldZ()).setBlockData(v.blockData(), false);
+                long packed = coords.getLong(idx);
+                world.getBlockAt(
+                        PackedVoxelSet.unpackX(packed),
+                        PackedVoxelSet.unpackY(packed),
+                        PackedVoxelSet.unpackZ(packed)
+                ).setBlockData(palette[paletteIndices.getInt(idx)], false);
                 totalPlaced.incrementAndGet();
             }
             if (idx < size && scheduler != null && budgetNanos > 0 && System.nanoTime() - sliceStart >= budgetNanos) {
@@ -451,7 +573,7 @@ public final class AetherWorldEngine  {
                         anchor,
                         () -> {
                             try {
-                                placeVoxelSlices(world, cx, cz, voxels, nextIdx, totalPlaced, sliceDone);
+                                placeVoxelSlices(world, cx, cz, coords, paletteIndices, palette, nextIdx, totalPlaced, sliceDone);
                             } catch (Throwable error) {
                                 sliceDone.completeExceptionally(error);
                             }

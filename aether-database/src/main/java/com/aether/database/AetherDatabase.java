@@ -250,9 +250,10 @@ public final class AetherDatabase implements AutoCloseable {
         try (var statement = connection.createStatement()) {
             statement.execute("PRAGMA busy_timeout=" + config.sqliteBusyTimeoutMs());
             statement.execute("PRAGMA foreign_keys=" + (config.sqliteForeignKeys() ? "ON" : "OFF"));
-            int writerCacheKb = Math.max(2048, Integer.getInteger("aether.db.sqlite.writerCacheKb", 16384));
-            int readerCacheKb = Math.max(1024, Integer.getInteger("aether.db.sqlite.readerCacheKb", 8192));
-            long mmapBytes = Math.max(0L, Long.getLong("aether.db.sqlite.mmapBytes", 67_108_864L));
+            MemoryProfile profile = MemoryProfile.fromProperty();
+            int writerCacheKb = Math.max(2048, Integer.getInteger("aether.db.sqlite.writerCacheKb", profile.writerCacheKb()));
+            int readerCacheKb = Math.max(1024, Integer.getInteger("aether.db.sqlite.readerCacheKb", profile.readerCacheKb()));
+            long mmapBytes = Math.max(0L, Long.getLong("aether.db.sqlite.mmapBytes", profile.mmapBytes()));
             statement.execute("PRAGMA cache_size=" + -(readOnly ? readerCacheKb : writerCacheKb));
             statement.execute("PRAGMA temp_store=MEMORY");
             statement.execute("PRAGMA mmap_size=" + mmapBytes);

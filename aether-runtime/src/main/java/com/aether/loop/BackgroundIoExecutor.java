@@ -51,7 +51,12 @@ public final class BackgroundIoExecutor implements Executor, AutoCloseable {
             return;
         }
         executor.execute(() -> {
-            permits.acquireUninterruptibly();
+            try {
+                permits.acquire();
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            }
             try {
                 command.run();
             } finally {

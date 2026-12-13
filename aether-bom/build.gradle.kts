@@ -35,17 +35,3 @@ publishing {
         mavenLocal()
     }
 }
-
-tasks.named("publishToMavenLocal") {
-    doLast {
-        val m2Dir = file(System.getProperty("user.home"))
-            .resolve(".m2/repository/com/aether/aether-bom/${project.version}")
-        m2Dir.mkdirs()
-        for (scriptName in listOf("aether-plugin-convention.gradle", "aether-addon-packaging.gradle")) {
-            val src = rootProject.file("gradle/$scriptName")
-            if (src.exists()) {
-                src.copyTo(m2Dir.resolve(scriptName), overwrite = true)
-            }
-        }
-    }
-}

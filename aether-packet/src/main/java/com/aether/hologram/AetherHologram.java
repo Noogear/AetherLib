@@ -33,7 +33,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Base packet-driven Display hologram using {@link PacketDispatcher} for version-bucketed
  * zero-copy broadcasts and atomic bundle spawning.
  */
-public abstract class AetherHologram {
+public abstract sealed class AetherHologram permits TextHologram, ItemHologram, InteractionHologram {
 
     // Delegates to MetadataSchemaRegistry for MC 26.3+ Display SynchedEntityData layout.
     protected static final int IDX_INTERPOLATION_DELAY = com.aether.packet.MetadataSchemaRegistry.DISPLAY_INTERPOLATION_DELAY;
