@@ -14,15 +14,15 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
 public final class AetherServiceHub implements AutoCloseable {
-    public static final int ABI_VERSION = 2;
+    public static final int ABI_VERSION = 3;
     private static final String HOST_NAME = "AetherLib";
     private static final Map<Plugin, AetherServiceHub> LOCAL = new ConcurrentHashMap<>();
 
     private final Plugin host;
-    private final Map<Class<?>, Object> engines = new LinkedHashMap<>();
-    private final Map<Class<?>, Object> bindings = new LinkedHashMap<>();
+    private final ConcurrentHashMap<Class<?>, Object> engines = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Class<?>, Object> bindings = new ConcurrentHashMap<>();
     private final Map<Plugin, Set<AutoCloseable>> scopes = new LinkedHashMap<>();
-    private boolean closed;
+    private volatile boolean closed;
 
     private AetherServiceHub(Plugin host) {
         this.host = host;
@@ -93,17 +93,28 @@ public final class AetherServiceHub implements AutoCloseable {
         return host;
     }
 
-    public synchronized <T> T engine(Class<T> type, Function<Plugin, T> factory) {
+    public <T> T engine(Class<T> type, Function<Plugin, T> factory) {
         if (closed) {
             throw new IllegalStateException("Aether runtime is closed");
         }
-        Object existing = engines.getOrDefault(type, bindings.get(type));
+        Object existing = engines.get(type);
+        if (existing == null) existing = bindings.get(type);
         if (existing != null) {
             return type.cast(existing);
         }
-        T created = factory.apply(host);
-        engines.put(type, created);
-        return created;
+        synchronized (this) {
+            if (closed) {
+                throw new IllegalStateException("Aether runtime is closed");
+            }
+            Object recheck = engines.get(type);
+            if (recheck == null) recheck = bindings.get(type);
+            if (recheck != null) {
+                return type.cast(recheck);
+            }
+            T created = factory.apply(host);
+            engines.put(type, created);
+            return created;
+        }
     }
 
     public synchronized <T extends AutoCloseable> T track(Plugin owner, T resource) {
@@ -150,15 +161,17 @@ public final class AetherServiceHub implements AutoCloseable {
         }
     }
 
-    public synchronized <T> T findEngine(Class<T> type) {
-        return type.cast(engines.getOrDefault(type, bindings.get(type)));
+    public <T> T findEngine(Class<T> type) {
+        Object found = engines.get(type);
+        if (found == null) found = bindings.get(type);
+        return type.cast(found);
     }
 
     public synchronized List<String> activePlugins() {
         return scopes.keySet().stream().filter(plugin -> plugin != host).map(Plugin::getName).toList();
     }
 
-    public synchronized List<String> activeEngines() {
+    public List<String> activeEngines() {
         return java.util.stream.Stream.concat(engines.keySet().stream(), bindings.keySet().stream())
                 .map(Class::getSimpleName).toList();
     }

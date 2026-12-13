@@ -91,13 +91,14 @@ public final class BatchedPlayerNotifier<A> implements AutoCloseable {
             UUID playerId = entry.getKey();
             Player player = Bukkit.getPlayer(playerId);
             if (player == null || !player.isOnline()) {
+                pending.remove(playerId, entry.getValue());
                 continue;
             }
             A removed = pending.remove(playerId);
             if (removed != null && hasPendingData.test(removed)) {
-                if (Bukkit.isOwnedByCurrentRegion(player) || !plugin.isEnabled()) {
+                if (Bukkit.isOwnedByCurrentRegion(player)) {
                     deliveryHandler.accept(player, removed);
-                } else {
+                } else if (plugin.isEnabled()) {
                     player.getScheduler().run(plugin, _ -> {
                         if (player.isOnline()) {
                             deliveryHandler.accept(player, removed);

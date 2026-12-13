@@ -38,50 +38,78 @@ public final class ReactionPlan {
         return steps.length;
     }
 
+    /**
+     * Pluggable compiler frontend allowing domains such as {@code aether-gui} to compile into
+     * the shared {@link ReactionPlan} bytecode VM without duplicating control-flow execution.
+     */
+    public interface Compiler {
+        Action compileAction(String raw);
+
+        ConditionExpr compileCondition(@Nullable Object expression);
+
+        default ActionResult dispatch(String selector, EvalContext source, java.util.function.Consumer<EvalContext> continuation) {
+            return TargetResolver.execute(selector, source, continuation);
+        }
+    }
+
     public static ReactionPlan compile(@Nullable List<ReactionSpec> specs, Action.Registry registry) {
         if (specs == null || specs.isEmpty()) {
             return EMPTY;
         }
         Objects.requireNonNull(registry, "registry");
+        return compile(specs, new Compiler() {
+            @Override public Action compileAction(String raw) { return registry.compile(raw); }
+            @Override public ConditionExpr compileCondition(@Nullable Object expr) { return registry.compileCondition(expr); }
+            @Override public ActionResult dispatch(String selector, EvalContext source, java.util.function.Consumer<EvalContext> continuation) {
+                return registry.dispatch(selector, source, continuation);
+            }
+        });
+    }
+
+    public static ReactionPlan compile(@Nullable List<ReactionSpec> specs, Compiler compiler) {
+        if (specs == null || specs.isEmpty()) {
+            return EMPTY;
+        }
+        Objects.requireNonNull(compiler, "compiler");
         List<Step> code = new ArrayList<>(specs.size());
-        emit(specs, registry, code);
+        emit(specs, compiler, code);
         return code.isEmpty() ? EMPTY : new ReactionPlan(code.toArray(Step[]::new));
     }
 
-    private static void emit(List<ReactionSpec> specs, Action.Registry registry, List<Step> code) {
+    private static void emit(List<ReactionSpec> specs, Compiler compiler, List<Step> code) {
         for (ReactionSpec spec : specs) {
             if (spec == null) continue;
             switch (spec) {
                 case ReactionSpec.ActionLine line -> {
-                    Action action = registry.compile(line.raw());
-                    if (action != Action.NOOP) {
+                    Action action = compiler.compileAction(line.raw());
+                    if (action != null && action != Action.NOOP) {
                         code.add(new Step.Execute(action));
                     }
                 }
                 case ReactionSpec.Targeted target -> {
-                    var filter = registry.compileCondition(target.filter());
-                    var plan = compile(target.actions(), registry);
-                    code.add(new Step.Execute(source -> registry.dispatch(target.selector(), source, recipient -> {
+                    var filter = compiler.compileCondition(target.filter());
+                    var plan = compile(target.actions(), compiler);
+                    code.add(new Step.Execute(source -> compiler.dispatch(target.selector(), source, recipient -> {
                         if (filter.test(recipient)) plan.execute(recipient);
                     })));
                 }
                 case ReactionSpec.WeightedRandom random -> code.add(new Step.Draw(random,
-                        random.entries().stream().map(entry -> compile(entry.actions(), registry)).toList()));
+                        random.entries().stream().map(entry -> compile(entry.actions(), compiler)).toList()));
                 case ReactionSpec.Conditional branch -> {
-                    ConditionExpr cond = registry.compileCondition(branch.condition());
+                    ConditionExpr cond = compiler.compileCondition(branch.condition());
                     if (branch.deny().isEmpty()) {
                         int branchIndex = code.size();
                         code.add(null);
-                        emit(branch.actions(), registry, code);
+                        emit(branch.actions(), compiler, code);
                         code.set(branchIndex, new Step.Branch(cond, code.size()));
                     } else {
                         int branchIndex = code.size();
                         code.add(null);
-                        emit(branch.actions(), registry, code);
+                        emit(branch.actions(), compiler, code);
                         int jumpIndex = code.size();
                         code.add(null);
                         code.set(branchIndex, new Step.Branch(cond, code.size()));
-                        emit(branch.deny(), registry, code);
+                        emit(branch.deny(), compiler, code);
                         code.set(jumpIndex, new Step.Jump(code.size()));
                     }
                 }

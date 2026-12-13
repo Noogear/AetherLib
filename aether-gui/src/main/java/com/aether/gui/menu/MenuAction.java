@@ -172,10 +172,10 @@ public interface MenuAction {
                 }
                 return session.child().args(expanded, formatted).build();
             });
-            if (targetMenuId.equals("confirm") && reg.openDialogConfirmation(click != null ? click.window() : null, click, player, target)) {
+            if (targetMenuId.equals("confirm") && reg.openDialogConfirmationRaw(click != null ? click.window() : null, click, player, target)) {
                 return ActionResult.OK;
             }
-            return reg.openOrNavigate(targetMenuId, click != null ? click.window() : null, player, target)
+            return reg.openOrNavigateRaw(targetMenuId, click != null ? click.window() : null, player, target)
                     ? ActionResult.OK : ActionResult.SKIPPED;
         };
     }

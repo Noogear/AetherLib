@@ -70,8 +70,6 @@ public final class DialogRegistry {
             });
         }
         if (!result.diagnostics().hasErrors()) {
-            com.aether.text.placeholder.CompiledPlaceholderTemplate.clearTemplateCache();
-            DialogTemplate.clearCache();
             compiledConditions.clear();
             current = new Snapshot(Map.copyOf(compiled), result.templates());
         }

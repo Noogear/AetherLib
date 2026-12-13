@@ -131,14 +131,23 @@ public final class PaperRuntime {
         if (Bukkit.getServer() == null) {
             return;
         }
-        if (isCurrentThreadAsync() || plugin == null) {
+        if (isCurrentThreadAsync()) {
             Event event = eventSupplier.get();
             if (event != null) {
                 Bukkit.getPluginManager().callEvent(event);
             }
             return;
         }
-        Bukkit.getAsyncScheduler().runNow(plugin, _ -> {
+        if (plugin != null && plugin.isEnabled()) {
+            Bukkit.getAsyncScheduler().runNow(plugin, _ -> {
+                Event event = eventSupplier.get();
+                if (event != null) {
+                    Bukkit.getPluginManager().callEvent(event);
+                }
+            });
+            return;
+        }
+        java.util.concurrent.CompletableFuture.runAsync(() -> {
             Event event = eventSupplier.get();
             if (event != null) {
                 Bukkit.getPluginManager().callEvent(event);

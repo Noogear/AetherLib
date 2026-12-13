@@ -84,8 +84,8 @@ public final class CompiledMenu {
     private final ConcurrentHashMap<Locale, CompiledPlaceholderTemplate[]> localizedTitlesCache = new ConcurrentHashMap<>(4);
     private final Cache<GuiItemSpec, CompiledItemTemplate> extensionTemplateCache =
             Caffeine.newBuilder().maximumSize(MAX_EXTENSION_TEMPLATE_CACHE).build();
-    private final CompiledReaction[] openActions;
-    private final CompiledReaction[] closeActions;
+    private final com.aether.action.ReactionPlan openActions;
+    private final com.aether.action.ReactionPlan closeActions;
     private final List<MenuIconSpec> layoutIcons;
     private final Map<Character, List<CompiledVariant>> compiledVariantsBySymbol;
     private final boolean hasSlotState;
@@ -316,23 +316,27 @@ public final class CompiledMenu {
     }
 
     public void open(Player player, MenuSession session) {
-        openOrNavigate(null, player, null, session, null);
+        openOrNavigateRaw(null, player, null, session, null);
     }
 
-    public void navigateFrom(Window currentWindow, Player player, MenuSession session) {
-        openOrNavigate(currentWindow, player, null, session, null);
+    public void openOrNavigate(@Nullable GuiWindow parent, Player player, MenuSession session) {
+        openOrNavigateRaw(GuiWindow.unwrap(parent), player, null, session, null);
     }
 
-    public void openOrNavigate(@Nullable Window parent, Player player, MenuSession session) {
-        openOrNavigate(parent, player, null, session, null);
+    void navigateFrom(Window currentWindow, Player player, MenuSession session) {
+        openOrNavigateRaw(currentWindow, player, null, session, null);
     }
 
-    public void openOrNavigate(
-            @Nullable Window parent,
+    void openOrNavigateRaw(Window parent, Player player, MenuSession session) {
+        openOrNavigateRaw(parent, player, null, session, null);
+    }
+
+    void openOrNavigateRaw(
+            Window parent,
             Player player,
             @Nullable Component titleOverride,
             MenuSession session,
-            @Nullable Consumer<NormalWindow.Builder> customizer
+            Consumer<NormalWindow.Builder> customizer
     ) {
         MenuSession safeSession = (session != null ? session : MenuSession.EMPTY).forWindow();
         safeSession.withRenderScope(player, () -> registry.withPlaceholders(() -> {
@@ -568,7 +572,7 @@ public final class CompiledMenu {
             Page<T> page = Page.of(items, pageSize);
             bindPageToSession(layoutId, icon, windowSession, page);
             List<KeyedSignal<UUID, ?>> combinedViewerSignals = new ArrayList<>(extraViewerSignals.size() + 1);
-            combinedViewerSignals.add(viewerSrc.viewerSignal());
+            combinedViewerSignals.add(viewerSrc.viewerSignal().unwrap());
             combinedViewerSignals.addAll(extraViewerSignals);
             pane.addIngredient(icon.symbol(), page, item -> {
                 Item built = buildLiveViewerDataSourceItem(icon, variants, viewerSrc.projector(), windowSession, item, extraSignals, combinedViewerSignals, throttle);
@@ -578,7 +582,7 @@ public final class CompiledMenu {
         }
 
         if (rawSource instanceof MenuDataSource.SignalSource<T> sigSrc) {
-            Signal<List<T>> sourceSignal = sigSrc.signalFactory().apply(viewer, windowSession);
+            Signal<List<T>> sourceSignal = sigSrc.signalFactory().apply(viewer, windowSession).unwrap();
             Signal<List<Object>> wrapped = sourceSignal.map(list -> {
                 if (list == null || list.isEmpty()) {
                     return emptyItem != null ? List.of(EMPTY_SENTINEL) : List.of();
@@ -903,13 +907,13 @@ public final class CompiledMenu {
         if (safeSession.sessionEndHandler() != null) {
             builder.addSessionEndHandler(safeSession.sessionEndHandler());
         }
-        if (openActions.length > 0) {
+        if (!openActions.isEmpty()) {
             builder.addOpenHandler(w -> CompiledReactionPlan.execute(openActions, null, player, safeSession, registry));
         }
         builder.addCloseHandler((w, reason) -> {
             SlotStateController state = safeSession.slotState();
             if (state != null) state.dispose();
-            if (closeActions.length > 0) {
+            if (!closeActions.isEmpty()) {
                 CompiledReactionPlan.execute(closeActions, null, player, safeSession, registry);
             }
         });

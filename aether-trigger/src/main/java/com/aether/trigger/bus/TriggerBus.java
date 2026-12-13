@@ -95,7 +95,7 @@ public final class TriggerBus implements AutoCloseable {
     private static final Source[] EMPTY_SOURCES = new Source[0];
     private static final Route[] EMPTY_ROUTES = new Route[0];
 
-    private final ThreadLocal<DispatchState> stateLocal = ThreadLocal.withInitial(DispatchState::new);
+    private static final ThreadLocal<DispatchState> STATE_LOCAL = ThreadLocal.withInitial(DispatchState::new);
     private final @Nullable AetherServiceHub hub;
     private final @Nullable Plugin host;
     private final EventBinder binder;
@@ -121,12 +121,13 @@ public final class TriggerBus implements AutoCloseable {
         }
     }
 
-    private final class DispatchState implements SignalSink {
+    private static final class DispatchState implements SignalSink {
         private final MutableSignal[] pool = {new MutableSignal(), new MutableSignal()};
         int poolDepth;
         int depth;
 
         // Active frame while EventAdapter.adapt(...) executes; saved/restored for nested event dispatches.
+        @Nullable TriggerBus activeBus;
         @Nullable Route activeRoute;
         @Nullable Object activeEvent;
         @Nullable Cancellable activeCancellable;
@@ -143,34 +144,35 @@ public final class TriggerBus implements AutoCloseable {
 
         @Override
         public void emit(@Nullable Player actor, @Nullable LivingEntity target, double amount, int slotIndex) {
+            TriggerBus bus = activeBus;
             Route route = activeRoute;
-            if (route == null) return;
+            if (bus == null || route == null) return;
             if (!Double.isFinite(amount) || amount < 0.0) {
                 throw new IllegalArgumentException("Signal amount must be nonnegative and finite");
             }
             Subscriber[] targets = route.targets;
             if (targets.length == 0) return;
-            if (actor != null && !debugger.isActive() && route.allIndexed && !anyInterested(targets, actor.getUniqueId(), route.slot)) {
+            if (actor != null && !bus.debugger.isActive() && route.allIndexed && !anyInterested(targets, actor.getUniqueId(), route.slot)) {
                 return;
             }
             if (depth >= MAX_DEPTH) {
-                warnDepth(route.id);
+                bus.warnDepth(route.id);
                 return;
             }
             MutableSignal signal = borrow();
             try {
                 signal.bind(route.id, route.slot, actor, target, amount, activeEvent, route.source.extractor,
-                        slotIndex, host, contextBridge, activeCancellable, null, null, null);
+                        slotIndex, bus.host, bus.contextBridge, activeCancellable, null, null, null);
                 if (actor != null && Bukkit.getServer() != null && !Bukkit.isOwnedByCurrentRegion(actor)) {
-                    if (host == null) return;
+                    if (bus.host == null) return;
                     FrozenSignal frozen = signal.materialize(route.referencedKeys, (byte) (depth + 1));
-                    actor.getScheduler().run(host, _ -> {
-                        DispatchState remote = stateLocal.get();
-                        notifySubscribers(targets, route.slot, frozen, remote, frozen.depth());
+                    actor.getScheduler().run(bus.host, _ -> {
+                        DispatchState remote = STATE_LOCAL.get();
+                        bus.notifySubscribers(targets, route.slot, frozen, remote, frozen.depth());
                     }, null);
                     return;
                 }
-                notifySubscribers(targets, route.slot, signal, this, depth + 1);
+                bus.notifySubscribers(targets, route.slot, signal, this, depth + 1);
             } finally {
                 release(signal);
             }
@@ -191,14 +193,16 @@ public final class TriggerBus implements AutoCloseable {
                 if (ignoreCancelled && cancellable != null && cancellable.isCancelled()) return;
                 Cancellable mutable = allowMutation && cancellable != null && !event.isAsynchronous() ? cancellable : null;
                 Route[] current = routes;
-                DispatchState state = stateLocal.get();
+                DispatchState state = STATE_LOCAL.get();
                 for (int i = 0; i < current.length; i++) {
                     Route route = current[i];
                     Source source = route.source;
                     if (source.adapter != null) {
+                        TriggerBus prevBus = state.activeBus;
                         Route prevRoute = state.activeRoute;
                         Object prevEvent = state.activeEvent;
                         Cancellable prevCancel = state.activeCancellable;
+                        state.activeBus = TriggerBus.this;
                         state.activeRoute = route;
                         state.activeEvent = event;
                         state.activeCancellable = mutable;
@@ -207,6 +211,7 @@ public final class TriggerBus implements AutoCloseable {
                         } catch (RuntimeException error) {
                             report(route.id, error);
                         } finally {
+                            state.activeBus = prevBus;
                             state.activeRoute = prevRoute;
                             state.activeEvent = prevEvent;
                             state.activeCancellable = prevCancel;
@@ -642,7 +647,7 @@ public final class TriggerBus implements AutoCloseable {
     private void dispatchPooled(String id, Channel channel, Subscriber[] targets, @Nullable Player actor,
                                 @Nullable LivingEntity target, double amount, @Nullable Object payload,
                                 @Nullable FactExtractor<?> extractor, @Nullable Map<String, String> vars) {
-        DispatchState state = stateLocal.get();
+        DispatchState state = STATE_LOCAL.get();
         if (state.depth >= MAX_DEPTH) {
             warnDepth(id);
             return;
@@ -654,7 +659,7 @@ public final class TriggerBus implements AutoCloseable {
             if (actor != null && Bukkit.getServer() != null && !Bukkit.isOwnedByCurrentRegion(actor)) {
                 if (host == null) return;
                 FrozenSignal frozen = signal.materialize(channel.referencedKeys, (byte) (state.depth + 1));
-                actor.getScheduler().run(host, _ -> notifySubscribers(targets, channel.slot, frozen, stateLocal.get(), frozen.depth()), null);
+                actor.getScheduler().run(host, _ -> notifySubscribers(targets, channel.slot, frozen, STATE_LOCAL.get(), frozen.depth()), null);
                 return;
             }
             notifySubscribers(targets, channel.slot, signal, state, state.depth + 1);
@@ -670,7 +675,7 @@ public final class TriggerBus implements AutoCloseable {
         if (actor != null && !debugger.isActive() && allIndexed && !anyInterested(targets, actor.getUniqueId(), slot)) {
             return;
         }
-        DispatchState state = stateLocal.get();
+        DispatchState state = STATE_LOCAL.get();
         int currentDepth = signal instanceof FrozenSignal frozen ? Math.max(state.depth, frozen.depth()) : state.depth;
         if (currentDepth >= MAX_DEPTH) {
             warnDepth(signal.triggerId());
@@ -685,7 +690,7 @@ public final class TriggerBus implements AutoCloseable {
             FrozenSignal hopped = snap instanceof FrozenSignal frozen
                     ? frozen.withDepth((byte) (currentDepth + 1))
                     : ((MutableSignal) snap).materialize(referencedKeys, (byte) (currentDepth + 1));
-            actor.getScheduler().run(host, _ -> notifySubscribers(targets, slot, hopped, stateLocal.get(), hopped.depth()), null);
+            actor.getScheduler().run(host, _ -> notifySubscribers(targets, slot, hopped, STATE_LOCAL.get(), hopped.depth()), null);
             return;
         }
         notifySubscribers(targets, slot, effective, state, currentDepth + 1);

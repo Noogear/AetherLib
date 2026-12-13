@@ -1,10 +1,9 @@
 package com.aether.gui;
 
+import com.aether.gui.inventory.GuiVirtualInventory;
 import com.aether.gui.inventory.SharedVirtualInventoryPool;
 import io.papermc.paper.InternalAPIBridge;
 import static org.mockito.Mockito.*;
-import net.momirealms.sparrow.ui.inventory.VirtualInventory;
-import net.momirealms.sparrow.ui.inventory.event.InventoryPostUpdateEvent;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -28,9 +27,9 @@ class SharedVirtualInventoryPoolTest {
 
         var pool = new SharedVirtualInventoryPool<String>();
         var callbacks = new SharedVirtualInventoryPool.SlotCallbacks<String>() {
-            @Override public VirtualInventory createInventory(String key) { return new VirtualInventory(1); }
-            @Override public void onPlayerUpdate(String key, Player player, VirtualInventory inventory,
-                                                  InventoryPostUpdateEvent event) {
+            @Override public GuiVirtualInventory createInventory(String key) { return GuiVirtualInventory.create(1); }
+            @Override public void onPlayerUpdate(String key, Player player, GuiVirtualInventory inventory,
+                                                  GuiVirtualInventory.PostUpdateEvent event) {
                 fail("Programmatic update reached the player callback");
             }
         };

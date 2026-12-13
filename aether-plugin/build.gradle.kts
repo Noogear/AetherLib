@@ -1,8 +1,12 @@
+plugins {
+    id("com.gradleup.shadow") version "9.4.1"
+}
+
 val bundled by configurations.creating
 configurations.compileClasspath { extendsFrom(bundled) }
 
 dependencies {
-    rootProject.subprojects.filter { it != project && it.name !in setOf("aether-bom", "aether-database-apt", "aether-dialog-canvas") }.forEach {
+    rootProject.subprojects.filter { it != project && it.name !in setOf("aether-bom", "aether-database-apt") }.forEach {
         bundled(project(it.path)) { isTransitive = false }
     }
     bundled(libs.sparrow.ui) { isTransitive = false }
@@ -17,9 +21,21 @@ tasks.processResources {
 }
 
 tasks.jar {
+    enabled = false
+}
+
+tasks.shadowJar {
     archiveBaseName.set("AetherLib")
-    duplicatesStrategy = DuplicatesStrategy.FAIL
-    from(bundled.elements.map { archives -> archives.map { zipTree(it.asFile) } })
-    exclude("META-INF/MANIFEST.MF", "META-INF/maven/**", "META-INF/*.SF", "META-INF/*.DSA",
-        "META-INF/*.RSA", "module-info.class")
+    archiveClassifier.set("")
+    configurations = listOf(bundled)
+    relocate("net.momirealms.sparrow", "com.aether.shaded.sparrow")
+    exclude(
+        "META-INF/MANIFEST.MF", "META-INF/maven/**",
+        "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA",
+        "module-info.class"
+    )
+}
+
+tasks.assemble {
+    dependsOn(tasks.shadowJar)
 }

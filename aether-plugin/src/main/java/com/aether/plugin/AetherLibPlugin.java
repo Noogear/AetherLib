@@ -50,7 +50,11 @@ public final class AetherLibPlugin extends JavaPlugin implements Listener {
         var configManager = ConfigManager.builder().format(YamlFormat.create()).build();
         var messages = MessageBundle.loadDefault(configManager, getDataPath(), this::getResource,
                 getConfig().getString("locale", "zh_CN"), "lang/zh_CN.yml", "lang/en_US.yml");
+        getServer().getPluginManager().registerEvents(new com.aether.runtime.hub.AetherServices(), this);
         runtime = AetherServiceHub.install(this);
+        var diagnosticsRegistry = com.aether.runtime.diagnostics.DiagnosticsRegistry.sharedOrLocal(this);
+        com.aether.runtime.PlayerIdentityCache.sharedOrLocal(this);
+        com.aether.packet.hud.HudArbitrator.sharedOrLocal(this);
         AetherText.setPlugin(this);
         var placeholders = AetherPlaceholders.runtime(this);
         LoadedChunkRegistry.sharedOrLocal(this);
@@ -157,6 +161,33 @@ public final class AetherLibPlugin extends JavaPlugin implements Listener {
                             }
                             return 1;
                         }))
+                        .then(Commands.literal("diagnostics")
+                                .executes(context -> {
+                                    var sender = context.getSource().getSender();
+                                    var snapshots = diagnosticsRegistry.collectAll();
+                                    if (snapshots.isEmpty()) {
+                                        sender.sendMessage(Component.text("No Aether plugin diagnostics registered."));
+                                    } else {
+                                        for (var snap : snapshots) {
+                                            sender.sendMessage(Component.text("[" + snap.plugin() + "/" + snap.section() + "] " + snap.metrics()));
+                                        }
+                                    }
+                                    return 1;
+                                })
+                                .then(Commands.argument("plugin", StringArgumentType.word())
+                                        .executes(context -> {
+                                            var sender = context.getSource().getSender();
+                                            String target = StringArgumentType.getString(context, "plugin");
+                                            var snapshots = diagnosticsRegistry.collectForPlugin(target);
+                                            if (snapshots.isEmpty()) {
+                                                sender.sendMessage(Component.text("No diagnostics for plugin: " + target));
+                                            } else {
+                                                for (var snap : snapshots) {
+                                                    sender.sendMessage(Component.text("[" + snap.plugin() + "/" + snap.section() + "] " + snap.metrics()));
+                                                }
+                                            }
+                                            return 1;
+                                        })))
                         .then(Commands.literal("gc-caches").executes(context -> {
                             skins.clearCache();
                             CompiledPlaceholderTemplate.clearTemplateCache();

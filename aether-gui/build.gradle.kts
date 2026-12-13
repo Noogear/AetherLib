@@ -4,8 +4,9 @@ dependencies {
     api(project(":aether-action"))
     api(project(":aether-runtime"))
     api(project(":aether-text"))
+    api(project(":aether-hook"))
     api(project(":aether-config"))
-    api(libs.sparrow.ui)
+    implementation(libs.sparrow.ui)
     compileOnly(libs.paper.api)
 
     testImplementation(project(":aether-config"))

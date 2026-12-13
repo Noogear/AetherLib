@@ -16,9 +16,8 @@ import java.util.Map;
 import java.util.Set;
 
 public final class CompiledItemMatcher {
-    public static final CompiledItemMatcher EMPTY = new CompiledItemMatcher(List.of());
-
     private static final ItemMatcher[] NO_CRITERIA = new ItemMatcher[0];
+    public static final CompiledItemMatcher EMPTY = new CompiledItemMatcher(List.of());
 
     private final List<String> specs;
     private final Set<Material> materials = EnumSet.noneOf(Material.class);

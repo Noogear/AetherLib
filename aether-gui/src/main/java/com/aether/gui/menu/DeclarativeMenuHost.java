@@ -328,7 +328,7 @@ public final class DeclarativeMenuHost {
         return registry.open(menuId, player, session);
     }
 
-    public boolean openOrNavigate(String menuId, @Nullable Window parent, Player player, MenuSession session) {
+    public boolean openOrNavigate(String menuId, @Nullable GuiWindow parent, Player player, MenuSession session) {
         return registry.openOrNavigate(menuId, parent, player, session);
     }
 

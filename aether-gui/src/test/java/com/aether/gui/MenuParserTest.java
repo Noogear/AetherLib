@@ -163,7 +163,9 @@ class MenuParserTest {
     void openActionOnlyDispatchesToRegisteredBuiltInMenuHandlers() {
         com.aether.gui.menu.MenuRegistry reg = new com.aether.gui.menu.MenuRegistry();
         java.util.concurrent.atomic.AtomicBoolean opened = new java.util.concurrent.atomic.AtomicBoolean(false);
-        reg.registerAction("open:my-minions", (click, session) -> opened.set(true));
+        reg.registerAction("open:my-minions", ctx -> {
+            if (ctx.hasClick()) opened.set(true);
+        });
 
         MenuAction.compile("open: my-minions", reg).execute(null, MenuSession.EMPTY, reg);
         // execute(null, ...) guards on click != null, so invoke via findHandler / action registry check:

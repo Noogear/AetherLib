@@ -2,9 +2,7 @@ package com.aether.gui.inventory;
 
 import com.aether.gui.menu.MenuSession;
 import net.momirealms.sparrow.ui.inventory.VirtualInventory;
-import net.momirealms.sparrow.ui.inventory.event.InventoryPostUpdateEvent;
 import net.momirealms.sparrow.ui.inventory.event.SlotChange;
-import net.momirealms.sparrow.ui.inventory.event.UpdateReason;
 import net.momirealms.sparrow.ui.inventory.transaction.InventoryTransactions;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
@@ -18,16 +16,15 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 public final class SharedVirtualInventoryPool<K> {
-    private static final UpdateReason SYNC_REASON = new UpdateReason() {};
 
     public interface SlotCallbacks<K> {
-        VirtualInventory createInventory(K key);
-        void onPlayerUpdate(K key, Player player, VirtualInventory inventory, InventoryPostUpdateEvent event);
+        GuiVirtualInventory createInventory(K key);
+        void onPlayerUpdate(K key, Player player, GuiVirtualInventory inventory, GuiVirtualInventory.PostUpdateEvent event);
     }
 
     public interface Lease<K> extends AutoCloseable {
         K key();
-        VirtualInventory inventory();
+        GuiVirtualInventory inventory();
         boolean isFrozen();
         @Override void close();
     }
@@ -36,15 +33,15 @@ public final class SharedVirtualInventoryPool<K> {
 
     public Lease<K> acquire(K key, SlotCallbacks<K> callbacks) {
         Shared shared = active.compute(key, (id, current) -> {
-            Shared entry = (current == null || current.inventory.frozen()) ? new Shared(id, callbacks) : current;
+            Shared entry = (current == null || current.inventory.isFrozen()) ? new Shared(id, callbacks) : current;
             entry.references++;
             return entry;
         });
         AtomicBoolean closed = new AtomicBoolean();
         return new Lease<>() {
             @Override public K key() { return key; }
-            @Override public VirtualInventory inventory() { return shared.inventory; }
-            @Override public boolean isFrozen() { return shared.inventory.frozen(); }
+            @Override public GuiVirtualInventory inventory() { return shared.inventory; }
+            @Override public boolean isFrozen() { return shared.inventory.isFrozen(); }
 
             @Override
             public void close() {
@@ -56,26 +53,23 @@ public final class SharedVirtualInventoryPool<K> {
         };
     }
 
-    public void sync(K key, Consumer<VirtualInventory> mutator) {
+    public void sync(K key, Consumer<GuiVirtualInventory> mutator) {
         Shared entry = active.get(key);
         if (entry != null) {
             synchronized (entry) {
-                if (active.get(key) == entry && !entry.inventory.frozen()) {
+                if (active.get(key) == entry && !entry.inventory.isFrozen()) {
                     mutator.accept(entry.inventory);
                 }
             }
         }
     }
 
-    public UpdateReason syncReason() {
-        return SYNC_REASON;
-    }
-
-    public boolean replaceIfUnchanged(VirtualInventory inventory, int slot, @Nullable ItemStack expected,
+    public boolean replaceIfUnchanged(GuiVirtualInventory inventory, int slot, @Nullable ItemStack expected,
                                       @Nullable ItemStack replacement) {
-        return InventoryTransactions.mutate(SYNC_REASON, inventory, plan -> {
+        VirtualInventory raw = inventory.unwrap();
+        return InventoryTransactions.mutate(GuiVirtualInventory.SYNC_REASON, raw, plan -> {
             ItemStack current = plan.planned()[slot];
-            if (inventory.frozen() || !Objects.equals(current, expected)) return null;
+            if (raw.frozen() || !Objects.equals(current, expected)) return null;
             return new SlotChange(slot, current, replacement);
         }, change -> change == null || change.isUnchanged() ? List.of() : List.of(change)) != null;
     }
@@ -85,8 +79,8 @@ public final class SharedVirtualInventoryPool<K> {
         Shared entry = active.remove(key);
         if (entry == null) return null;
         synchronized (entry) {
-            VirtualInventory inventory = entry.inventory;
-            return InventoryTransactions.mutate(SYNC_REASON, inventory, plan -> {
+            VirtualInventory inventory = entry.inventory.unwrap();
+            return InventoryTransactions.mutate(GuiVirtualInventory.SYNC_REASON, inventory, plan -> {
                 inventory.frozen(true);
                 return plan.planned().clone();
             }, prior -> {
@@ -101,30 +95,31 @@ public final class SharedVirtualInventoryPool<K> {
 
     public boolean isActive(K key) {
         Shared entry = active.get(key);
-        return entry != null && !entry.inventory.frozen();
+        return entry != null && !entry.inventory.isFrozen();
     }
 
     public int activeCount() {
-        return (int) active.values().stream().filter(entry -> !entry.inventory.frozen()).count();
+        return (int) active.values().stream().filter(entry -> !entry.inventory.isFrozen()).count();
     }
 
     public Lease<K> bindToSession(MenuSession.Builder builder, String inventoryId, K key, SlotCallbacks<K> callbacks) {
         Lease<K> lease = acquire(key, callbacks);
         builder.virtualInventory(inventoryId, lease.inventory())
-                .windowCustomizer(window -> window.addCloseHandler((closed, reason) -> lease.close()));
+                .onWindowClose(ignored -> lease.close());
         return lease;
     }
 
     private final class Shared {
-        final VirtualInventory inventory;
+        final GuiVirtualInventory inventory;
         int references;
 
         Shared(K key, SlotCallbacks<K> callbacks) {
             inventory = Objects.requireNonNull(callbacks.createInventory(key));
-            inventory.serialPostDispatch(true);
-            inventory.subscribePostUpdate(event -> {
-                if (event.reason() != SYNC_REASON && event.player() != null && !inventory.frozen()) {
-                    callbacks.onPlayerUpdate(key, event.player(), inventory, event);
+            VirtualInventory raw = inventory.unwrap();
+            raw.serialPostDispatch(true);
+            raw.subscribePostUpdate(event -> {
+                if (event.reason() != GuiVirtualInventory.SYNC_REASON && event.player() != null && !raw.frozen()) {
+                    callbacks.onPlayerUpdate(key, event.player(), inventory, new GuiVirtualInventory.PostUpdateEvent(event));
                 }
             });
         }

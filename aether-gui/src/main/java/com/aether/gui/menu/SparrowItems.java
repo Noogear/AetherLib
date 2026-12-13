@@ -17,8 +17,9 @@ public final class SparrowItems {
         private final ConcurrentHashMap<UUID, AtomicLong> revisions = new ConcurrentHashMap<>();
         private final MutableKeyedSignal<UUID, Long> signal = KeyedSignal.of(uuid ->
                 revisions.computeIfAbsent(uuid, _ -> new AtomicLong()).get());
+        private final KeyedAetherSignal<UUID, Long> wrappedSignal = new KeyedAetherSignal<>(signal);
 
-        public KeyedSignal<UUID, Long> signal() { return signal; }
+        public KeyedAetherSignal<UUID, Long> signal() { return wrappedSignal; }
 
         public void markDirty(UUID viewerId) {
             if (viewerId == null) return;

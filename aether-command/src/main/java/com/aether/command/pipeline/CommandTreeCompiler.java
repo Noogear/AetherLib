@@ -154,7 +154,7 @@ public final class CommandTreeCompiler {
                 }
             }
         } else if (seg instanceof CommandSpec.ArgSegment arg) {
-            String key = arg.name() + "|" + arg.type().getName() + "|" + arg.inlineGreedy();
+            String key = argDedupKey(arg);
             ArgChild holder = parent.argChildren.computeIfAbsent(key, k -> {
                 TrieNode n = new TrieNode();
                 return new ArgChild(arg, n);
@@ -168,6 +168,17 @@ public final class CommandTreeCompiler {
                 insertAt(child, segs, index + 1, proxy);
             }
         }
+    }
+
+    private static String argDedupKey(CommandSpec.ArgSegment arg) {
+        var meta = arg.argMeta();
+        double min = arg.inlineMin() != null ? arg.inlineMin()
+                : (meta != null ? meta.min() : Double.NEGATIVE_INFINITY);
+        double max = arg.inlineMax() != null ? arg.inlineMax()
+                : (meta != null ? meta.max() : Double.POSITIVE_INFINITY);
+        boolean greedy = arg.inlineGreedy() || (meta != null && meta.greedy());
+        boolean quoted = meta != null && meta.quoted();
+        return arg.name() + "|" + arg.type().getName() + "|" + greedy + "|" + quoted + "|" + min + "|" + max;
     }
 
     private static void attachChildren(

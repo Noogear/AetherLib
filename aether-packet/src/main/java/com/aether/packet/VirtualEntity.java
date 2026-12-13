@@ -42,9 +42,9 @@ public final class VirtualEntity {
     private final Map<Attribute, Double> attributes = new LinkedHashMap<>();
     private int[] passengerIds = new int[0];
 
-    private boolean equipmentDirty;
-    private boolean attributesDirty;
-    private boolean passengersDirty;
+    private volatile boolean equipmentDirty;
+    private volatile boolean attributesDirty;
+    private volatile boolean passengersDirty;
 
 
     private double lastSentX;
@@ -179,14 +179,14 @@ public final class VirtualEntity {
         }
     }
 
-    public void setAttribute(Attribute attribute, double value) {
+    public synchronized void setAttribute(Attribute attribute, double value) {
         Double prev = attributes.put(attribute, value);
         if (prev == null || Double.compare(prev, value) != 0) {
             attributesDirty = true;
         }
     }
 
-    public void setPassengers(int... ids) {
+    public synchronized void setPassengers(int... ids) {
         int[] next = ids == null ? new int[0] : ids.clone();
         if (!Arrays.equals(this.passengerIds, next)) {
             this.passengerIds = next;
@@ -225,18 +225,20 @@ public final class VirtualEntity {
             out.add(new WrapperPlayServerEntityMetadata(entityId, metaSnapshot));
         }
 
-        if (!attributes.isEmpty()) {
-            out.add(buildAttributesPacket());
-        }
+        synchronized (this) {
+            if (!attributes.isEmpty()) {
+                out.add(buildAttributesPacket());
+            }
 
-        if (!equipment.isEmpty() || !equipmentOverlay.isEmpty()) {
-            out.add(buildEquipmentPacket());
-        }
+            if (!equipment.isEmpty() || !equipmentOverlay.isEmpty()) {
+                out.add(buildEquipmentPacket());
+            }
 
-        out.add(new WrapperPlayServerEntityHeadLook(entityId, yaw));
+            out.add(new WrapperPlayServerEntityHeadLook(entityId, yaw));
 
-        if (passengerIds.length > 0) {
-            out.add(new WrapperPlayServerSetPassengers(entityId, passengerIds));
+            if (passengerIds.length > 0) {
+                out.add(new WrapperPlayServerSetPassengers(entityId, passengerIds.clone()));
+            }
         }
 
         if (!initializedPosition) {
@@ -333,23 +335,27 @@ public final class VirtualEntity {
                 out.add(new WrapperPlayServerEntityMetadata(entityId, dirty));
             }
         }
-        if (equipmentDirty) {
-            equipmentDirty = false;
-            out.add(buildEquipmentPacket());
-        }
-        if (attributesDirty) {
-            attributesDirty = false;
-            if (!attributes.isEmpty()) {
-                out.add(buildAttributesPacket());
+        if (equipmentDirty || attributesDirty || passengersDirty) {
+            synchronized (this) {
+                if (equipmentDirty) {
+                    equipmentDirty = false;
+                    out.add(buildEquipmentPacket());
+                }
+                if (attributesDirty) {
+                    attributesDirty = false;
+                    if (!attributes.isEmpty()) {
+                        out.add(buildAttributesPacket());
+                    }
+                }
+                if (passengersDirty) {
+                    passengersDirty = false;
+                    out.add(new WrapperPlayServerSetPassengers(entityId, passengerIds.clone()));
+                }
             }
-        }
-        if (passengersDirty) {
-            passengersDirty = false;
-            out.add(new WrapperPlayServerSetPassengers(entityId, passengerIds));
         }
     }
 
-    public void clearDirtyFlags() {
+    public synchronized void clearDirtyFlags() {
         if (metadata.hasDirty()) {
             metadata.drainDirty();
         }
@@ -381,7 +387,7 @@ public final class VirtualEntity {
         return new WrapperPlayServerEntityEquipment(entityId, list);
     }
 
-    private WrapperPlayServerUpdateAttributes buildAttributesPacket() {
+    private synchronized WrapperPlayServerUpdateAttributes buildAttributesPacket() {
         List<WrapperPlayServerUpdateAttributes.Property> props = new ArrayList<>(attributes.size());
         for (Map.Entry<Attribute, Double> entry : attributes.entrySet()) {
             props.add(new WrapperPlayServerUpdateAttributes.Property(

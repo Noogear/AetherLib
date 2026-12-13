@@ -61,9 +61,14 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
         }
     }
 
-    public void shutdownAll(long joinTimeoutPerShardMillis) {
+    public void shutdownAll(long joinTimeoutMillis) {
         for (ShardedEventLoop shard : shards) {
-            shard.shutdown(joinTimeoutPerShardMillis);
+            shard.initiateShutdown();
+        }
+        long deadlineNanos = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(Math.max(1L, joinTimeoutMillis));
+        for (ShardedEventLoop shard : shards) {
+            long remainingMs = Math.max(1L, java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
+            shard.awaitTerminationMillis(remainingMs);
         }
     }
 

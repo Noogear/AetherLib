@@ -1,7 +1,10 @@
 package com.aether.gui.menu;
 
-import com.aether.action.ReactionSpec;
+import com.aether.action.Action;
+import com.aether.action.ConditionExpr;
 import com.aether.action.EvalContext;
+import com.aether.action.ReactionPlan;
+import com.aether.action.ReactionSpec;
 import com.aether.action.TargetResolver;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
 import org.bukkit.entity.Player;
@@ -10,158 +13,236 @@ import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
+import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 
+/**
+ * Click-indexed GUI reaction table compiled directly onto {@code aether-action}'s unified
+ * {@link ReactionPlan} bytecode engine (zero duplicate VM or continuation stack).
+ */
 final class CompiledReactionPlan {
-    private record Resume(CompiledReaction[] code, int start, @Nullable Resume next) {}
 
     private static final ClickType[] CLICKS = ClickType.values();
-    private final CompiledReaction[] all;
-    private final CompiledReaction[][] byClick = new CompiledReaction[CLICKS.length][];
+    private final ReactionPlan all;
+    private final ReactionPlan[] byClick = new ReactionPlan[CLICKS.length];
 
     CompiledReactionPlan(Map<String, List<ReactionSpec>> actions, MenuRegistry registry) {
         List<ReactionSpec> common = new ArrayList<>();
-        Map<ClickType, List<ReactionSpec>> specific = new java.util.EnumMap<>(ClickType.class);
+        Map<ClickType, List<ReactionSpec>> specific = new EnumMap<>(ClickType.class);
         actions.forEach((key, reactions) -> {
-            if ("all".equalsIgnoreCase(key)) common.addAll(reactions);
-            else for (ClickType type : MenuAction.mapClickTypes(key)) {
-                specific.computeIfAbsent(type, unused -> new ArrayList<>()).addAll(reactions);
+            if ("all".equalsIgnoreCase(key)) {
+                common.addAll(reactions);
+            } else {
+                for (ClickType type : MenuAction.mapClickTypes(key)) {
+                    specific.computeIfAbsent(type, unused -> new ArrayList<>()).addAll(reactions);
+                }
             }
         });
-        all = compile(common, registry);
+        ReactionPlan.Compiler compiler = guiCompiler(registry);
+        all = ReactionPlan.compile(common, compiler);
         for (ClickType type : CLICKS) {
             List<ReactionSpec> extra = specific.get(type);
             if (extra == null) {
                 byClick[type.ordinal()] = all;
             } else {
-                List<CompiledReaction> code = new ArrayList<>(List.of(all));
-                append(extra, registry, code);
-                byClick[type.ordinal()] = code.toArray(CompiledReaction[]::new);
+                List<ReactionSpec> merged = new ArrayList<>(common.size() + extra.size());
+                merged.addAll(common);
+                merged.addAll(extra);
+                byClick[type.ordinal()] = ReactionPlan.compile(merged, compiler);
             }
         }
     }
 
-    CompiledReaction[] actions(@Nullable ClickType click) {
+    ReactionPlan actions(@Nullable ClickType click) {
         return click == null ? all : byClick[click.ordinal()];
     }
 
-    static CompiledReaction[] compile(List<ReactionSpec> specs, MenuRegistry registry) {
-        List<CompiledReaction> code = new ArrayList<>(specs.size());
-        append(specs, registry, code);
-        return code.toArray(CompiledReaction[]::new);
+    static ReactionPlan compile(List<ReactionSpec> specs, MenuRegistry registry) {
+        return ReactionPlan.compile(specs, guiCompiler(registry));
     }
 
-    private static void append(List<ReactionSpec> specs, MenuRegistry registry, List<CompiledReaction> code) {
-        for (ReactionSpec spec : specs) {
-            switch (spec) {
-                case ReactionSpec.ActionLine line -> {
-                    MenuAction action = MenuAction.compile(line.raw(), registry);
-                    if (action != MenuAction.NOOP) code.add(new CompiledReaction.Execute(action));
-                }
-                case ReactionSpec.WeightedRandom random -> code.add(new CompiledReaction.Draw(random,
-                        random.entries().stream().map(entry -> compile(entry.actions(), registry)).toList()));
-                case ReactionSpec.Targeted target -> code.add(new CompiledReaction.Targeted(target.selector(),
-                        MenuCondition.compile(target.filter(), registry.conditionEvaluators()), compile(target.actions(), registry)));
-                case ReactionSpec.Conditional branch -> {
-                    int test = code.size();
-                    code.add(null);
-                    append(branch.actions(), registry, code);
-                    int jump = code.size();
-                    code.add(null);
-                    code.set(test, new CompiledReaction.Branch(
-                            MenuCondition.compile(branch.condition(), registry.conditionEvaluators()), code.size()));
-                    append(branch.deny(), registry, code);
-                    code.set(jump, new CompiledReaction.Jump(code.size()));
-                }
-            }
+    static ActionResult execute(
+            ReactionPlan plan,
+            @Nullable ItemClick click,
+            @Nullable Player player,
+            MenuSession session,
+            MenuRegistry registry
+    ) {
+        if (plan == null || plan.isEmpty()) {
+            return ActionResult.OK;
         }
-    }
-
-    static ActionResult execute(CompiledReaction[] code, @Nullable ItemClick click, @Nullable Player player,
-                                MenuSession session, MenuRegistry registry) {
-        return executeFrom(code, 0, click, player, session, registry, null);
-    }
-
-    private static ActionResult executeFrom(CompiledReaction[] code, int pc, @Nullable ItemClick click,
-                                            @Nullable Player player, MenuSession session, MenuRegistry registry, @Nullable Resume next) {
-        int start = pc;
+        GuiEvalContext ctx = new GuiEvalContext(click, player, session, registry);
+        com.aether.action.ActionResult raw;
         try {
-            return registry.withPlaceholders(() -> run(code, start, click, player, session, registry, next));
+            raw = registry.withPlaceholders(() -> plan.execute(ctx));
         } finally {
             session.invalidateRenderFrame();
         }
+        return toGuiResult(raw);
     }
 
-    private static ActionResult run(CompiledReaction[] code, int pc, @Nullable ItemClick click,
-                                    @Nullable Player player, MenuSession session, MenuRegistry registry, @Nullable Resume next) {
-        while (true) {
-            if (pc == code.length) {
-                if (next == null) return ActionResult.OK;
-                code = next.code();
-                pc = next.start();
-                next = next.next();
-                continue;
-            }
-            switch (code[pc++]) {
-                case CompiledReaction.Branch branch -> {
-                    int slot = click != null ? click.windowSlot() : -1;
-                    if (!branch.condition().test(player, session, slot,
-                            branch.condition().usesSlotState() ? SlotStateController.from(click) : null,
-                            click != null ? click.clickType() : null)) {
-                        pc = branch.otherwise();
-                    }
+    private static ActionResult toGuiResult(com.aether.action.ActionResult raw) {
+        if (raw instanceof com.aether.action.ActionResult.Stop) {
+            return ActionResult.RETURN;
+        }
+        if (raw instanceof com.aether.action.ActionResult.Fail fail) {
+            return "SKIPPED".equals(fail.code()) ? ActionResult.SKIPPED : ActionResult.FAIL;
+        }
+        return ActionResult.OK;
+    }
+
+    private static ReactionPlan.Compiler guiCompiler(MenuRegistry registry) {
+        return new ReactionPlan.Compiler() {
+            @Override
+            public Action compileAction(String raw) {
+                MenuAction action = MenuAction.compile(raw, registry);
+                if (action == MenuAction.NOOP) {
+                    return Action.NOOP;
                 }
-                case CompiledReaction.Jump jump -> pc = jump.target();
-                case CompiledReaction.Draw draw -> {
-                    int[] picks = draw.random().select();
-                    if (pc < code.length) next = new Resume(code, pc, next);
-                    for (int index = picks.length - 1; index > 0; index--) {
-                        next = new Resume(draw.entries().get(picks[index]), 0, next);
-                    }
-                    code = draw.entries().get(picks[0]);
-                    pc = 0;
+                if (action instanceof MenuAction.DelayAction delay) {
+                    return ctx -> com.aether.action.ActionResult.delay(delay.ticks());
                 }
-                case CompiledReaction.Targeted target -> {
-                    var dispatchResult = TargetResolver.execute(target.selector(), EvalContext.of(registry.plugin(), player), recipient -> {
-                        Player viewer = recipient.player();
-                        if (viewer == null) return;
-                        boolean same = viewer == player;
-                        var audienceSession = same ? session : MenuSession.EMPTY;
-                        if (target.filter().test(viewer, audienceSession)) {
-                            execute(target.actions(), same ? click : null, viewer, audienceSession, registry);
+                if (action == MenuAction.BACK) {
+                    return ctx -> {
+                        if (!(ctx instanceof GuiEvalContext gui)) {
+                            return com.aether.action.ActionResult.CONTINUE;
                         }
-                    });
-                    if (dispatchResult instanceof com.aether.action.ActionResult.Stop) {
-                        return ActionResult.RETURN;
-                    }
-                    if (dispatchResult instanceof com.aether.action.ActionResult.Fail) {
-                        return ActionResult.FAIL;
-                    }
-                }
-                case CompiledReaction.Execute step -> {
-                    if (step.action() instanceof MenuAction.DelayAction delay) {
-                        Plugin plugin = registry.plugin();
-                        if ((pc < code.length || next != null) && player != null && plugin != null && plugin.isEnabled()) {
-                            var resume = new Resume(code, pc, next);
-                            player.getScheduler().runDelayed(plugin, task -> {
-                                if (click == null || click.window().isOpen()) {
-                                    executeFrom(resume.code(), resume.start(), click, player, session, registry, resume.next());
-                                }
-                            }, null, delay.ticks());
-                            return ActionResult.OK;
+                        if (gui.click != null && gui.session.get(MenuAction.BACK_HANDLER) == null) {
+                            ItemClick currentClick = gui.click;
+                            gui.click = null;
+                            return new com.aether.action.ActionResult.Pending(
+                                    currentClick.window().backOrClose().thenApply(unused -> com.aether.action.ActionResult.CONTINUE)
+                            );
                         }
-                    } else if (step.action() == MenuAction.BACK && click != null && (pc < code.length || next != null)
-                            && session.get(MenuAction.BACK_HANDLER) == null) {
-                        var resume = new Resume(code, pc, next);
-                        click.window().backOrClose().thenRun(() -> executeFrom(resume.code(), resume.start(), null, player, session, registry, resume.next()));
-                        return ActionResult.OK;
-                    } else {
-                        ActionResult result = step.action().executeWithResult(click, player, session, registry);
-                        if (result != ActionResult.OK) return result;
-                    }
+                        return fromGuiResult(MenuAction.BACK.executeWithResult(gui.click, gui.player, gui.session, gui.registry));
+                    };
                 }
+                return ctx -> {
+                    if (!(ctx instanceof GuiEvalContext gui)) {
+                        return com.aether.action.ActionResult.CONTINUE;
+                    }
+                    return fromGuiResult(action.executeWithResult(gui.click, gui.player, gui.session, gui.registry));
+                };
             }
+
+            @Override
+            public ConditionExpr compileCondition(@Nullable Object expression) {
+                MenuCondition condition = MenuCondition.compile(expression, registry.conditionEvaluators());
+                if (condition == MenuCondition.ALWAYS_TRUE) {
+                    return ConditionExpr.ALWAYS_TRUE;
+                }
+                if (condition == MenuCondition.ALWAYS_FALSE) {
+                    return ConditionExpr.ALWAYS_FALSE;
+                }
+                return ctx -> {
+                    if (ctx instanceof GuiEvalContext gui) {
+                        ItemClick click = gui.click;
+                        int slot = click != null ? click.windowSlot() : -1;
+                        return condition.test(
+                                gui.player,
+                                gui.session,
+                                slot,
+                                condition.usesSlotState() ? SlotStateController.from(click) : null,
+                                click != null ? click.clickType() : null
+                        );
+                    }
+                    return condition.test(ctx.player(), MenuSession.EMPTY);
+                };
+            }
+
+            @Override
+            public com.aether.action.ActionResult dispatch(
+                    String selector,
+                    EvalContext source,
+                    java.util.function.Consumer<EvalContext> continuation
+            ) {
+                GuiEvalContext gui = source instanceof GuiEvalContext g ? g : null;
+                return TargetResolver.execute(selector, EvalContext.of(registry.plugin(), source.player()), recipient -> {
+                    Player viewer = recipient.player();
+                    if (viewer == null) return;
+                    boolean same = gui != null && viewer == gui.player;
+                    MenuSession audienceSession = same ? gui.session : MenuSession.EMPTY;
+                    GuiEvalContext targetCtx = new GuiEvalContext(same ? gui.click : null, viewer, audienceSession, registry);
+                    try {
+                        registry.withPlaceholders(() -> {
+                            continuation.accept(targetCtx);
+                            return null;
+                        });
+                    } finally {
+                        audienceSession.invalidateRenderFrame();
+                    }
+                });
+            }
+        };
+    }
+
+    private static com.aether.action.ActionResult fromGuiResult(ActionResult result) {
+        return switch (result) {
+            case OK -> com.aether.action.ActionResult.CONTINUE;
+            case RETURN -> com.aether.action.ActionResult.STOP;
+            case FAIL -> com.aether.action.ActionResult.fail("GUI_ACTION_FAILED", null);
+            case SKIPPED -> com.aether.action.ActionResult.fail("SKIPPED", null);
+        };
+    }
+
+    private static final class GuiEvalContext implements EvalContext {
+        @Nullable ItemClick click;
+        final @Nullable Player player;
+        final MenuSession session;
+        final MenuRegistry registry;
+
+        GuiEvalContext(@Nullable ItemClick click, @Nullable Player player, MenuSession session, MenuRegistry registry) {
+            this.click = click;
+            this.player = player;
+            this.session = session;
+            this.registry = registry;
+        }
+
+        @Override
+        public @Nullable Player player() {
+            return player;
+        }
+
+        @Override
+        public @Nullable Plugin plugin() {
+            return registry.plugin();
+        }
+
+        @Override
+        public @Nullable String variable(String key) {
+            return session.findNormalizedConditionValue(key.trim().toLowerCase(java.util.Locale.ROOT), player);
+        }
+
+        @Override
+        public boolean hasContextTag(String tag) {
+            String active = session.contextTag();
+            return active != null && active.equalsIgnoreCase(tag);
+        }
+
+        @Override
+        public void scheduleReactionContinuation(long ticks, Runnable resume) {
+            Plugin plugin = registry.plugin();
+            if (player != null && plugin != null && plugin.isEnabled()) {
+                ItemClick capturedClick = this.click;
+                player.getScheduler().runDelayed(plugin, task -> {
+                    if (capturedClick == null || capturedClick.window().isOpen()) {
+                        try {
+                            registry.withPlaceholders(() -> {
+                                resume.run();
+                                return null;
+                            });
+                        } finally {
+                            session.invalidateRenderFrame();
+                        }
+                    }
+                }, null, Math.max(1L, ticks));
+            }
+        }
+
+        @Override
+        public void onDeferredReactionComplete(com.aether.action.ActionResult result) {
+            session.invalidateRenderFrame();
         }
     }
 }

@@ -93,7 +93,8 @@ public final class AetherCommands {
     private record SlotAttachment(
             Predicate<String> slotFilter,
             CommandSpec spec,
-            String ownerId
+            String ownerId,
+            List<AutoCloseable> permissionHandles
     ) {
     }
 
@@ -509,20 +510,23 @@ public final class AetherCommands {
     ) {
         Objects.requireNonNull(slotFilter, "slotFilter");
         Objects.requireNonNull(spec, "spec");
-        SlotAttachment att = new SlotAttachment(slotFilter, spec, spec.ownerId());
+        List<AutoCloseable> permHandles = List.of();
+        if (plugin != null && !spec.permissions().isEmpty() && plugin.getServer() != null) {
+            PluginManager manager = plugin.getServer().getPluginManager();
+            List<AutoCloseable> registered = new ArrayList<>(spec.permissions().size());
+            for (String node : spec.permissions()) {
+                registered.add(registerPermissionHandle(manager, node, spec.permissionDefault(),
+                        spec.permissionDescription(), Map.of(), spec.permissionBundles()));
+            }
+            permHandles = List.copyOf(registered);
+        }
+        SlotAttachment att = new SlotAttachment(slotFilter, spec, spec.ownerId(), permHandles);
         String branchKey = spec.branchKey();
         Map<DynamicBranchProxy, DynamicBranchProxy.BranchTarget> swaps = new LinkedHashMap<>();
         for (RootSlotDef slot : rootSlots.values()) {
             DynamicBranchProxy existing = activeProxies.get(proxyKey(slot.slotId(), branchKey));
             if (existing != null && slotFilter.test(slot.slotId())) {
                 swaps.put(existing, createBranchTarget(slot, att));
-            }
-        }
-        if (plugin != null && !spec.permissions().isEmpty() && plugin.getServer() != null) {
-            PluginManager manager = plugin.getServer().getPluginManager();
-            for (String node : spec.permissions()) {
-                registerPermission(manager, node, spec.permissionDefault(),
-                        spec.permissionDescription(), spec.permissionBundles());
             }
         }
         attachments.add(att);
@@ -551,11 +555,24 @@ public final class AetherCommands {
         refreshBranches(targetSet::contains);
         java.util.Set<String> clearedOwners = new java.util.HashSet<>();
         for (SlotAttachment att : batch) {
+            closePermissionHandles(att.permissionHandles());
             if (clearedOwners.add(att.ownerId())) {
                 confirms.clearOwner(att.ownerId());
             }
         }
         refreshOnlinePlayers();
+    }
+
+    private void closePermissionHandles(List<AutoCloseable> handles) {
+        for (AutoCloseable handle : handles) {
+            try {
+                handle.close();
+            } catch (Exception ex) {
+                if (plugin != null) {
+                    plugin.getSLF4JLogger().warn("Failed to unregister dynamic command permission", ex);
+                }
+            }
+        }
     }
 
     /**
@@ -574,9 +591,18 @@ public final class AetherCommands {
                 removed++;
             }
         }
-        int before = attachments.size();
-        attachments.removeIf(a -> ownerId.equals(a.ownerId()));
-        removed += (before - attachments.size());
+        List<SlotAttachment> removedAttachments = new ArrayList<>();
+        attachments.removeIf(a -> {
+            if (ownerId.equals(a.ownerId())) {
+                removedAttachments.add(a);
+                return true;
+            }
+            return false;
+        });
+        for (SlotAttachment att : removedAttachments) {
+            closePermissionHandles(att.permissionHandles());
+        }
+        removed += removedAttachments.size();
 
         var registrations = ownerRegistrations.remove(ownerId);
         if (registrations != null) {
@@ -976,6 +1002,23 @@ public final class AetherCommands {
 
                 CommandContext cmdCtx = context(brigCtx, presentArgCount, false);
 
+                // 1. High-risk confirmation gate BEFORE consuming cooldown so confirmation is never self-blocked
+                if (spec.confirmTimeoutSeconds() > 0 && promptConfirmation(cmdCtx, ownerId(),
+                        spec.confirmTimeoutSeconds(), spec.confirmMessageKey(),
+                        () -> executeAfterConfirmation(spec, meta, cmdCtx, sender, commandKey))) {
+                    return 1;
+                }
+
+                return executeAfterConfirmation(spec, meta, cmdCtx, sender, commandKey);
+            }
+
+            private int executeAfterConfirmation(
+                    CommandSpec spec,
+                    CommandMeta meta,
+                    CommandContext cmdCtx,
+                    CommandSender sender,
+                    String commandKey
+            ) {
                 long effCd = spec.cooldownMillis();
                 if (effCd > 0L) {
                     boolean bypassed = spec.cooldownBypass() != null && permissions.hasPermission(sender, spec.cooldownBypass());
@@ -993,14 +1036,6 @@ public final class AetherCommands {
                         }
                     }
                 }
-
-                // 2. High-risk confirmation gate
-                if (spec.confirmTimeoutSeconds() > 0 && promptConfirmation(cmdCtx, ownerId(),
-                        spec.confirmTimeoutSeconds(), spec.confirmMessageKey(),
-                        () -> invokeWithThreadPolicy(spec, meta, cmdCtx))) {
-                    return 1;
-                }
-
                 return invokeWithThreadPolicy(spec, meta, cmdCtx);
             }
 
@@ -1113,6 +1148,9 @@ public final class AetherCommands {
                         if (abort.component() != null) ctx.send(abort.component());
                         else if (abort.messageKey() != null) messages.send(ctx.sender(), abort.messageKey(), abort.args());
                     } else {
+                        if (plugin != null) {
+                            plugin.getSLF4JLogger().warn("Async command '{}' failed", meta.usage(), cause);
+                        }
                         String msg = cause.getMessage() != null ? cause.getMessage() : cause.getClass().getSimpleName();
                         messages.send(ctx.sender(), CommandMessages.KEY_INTERNAL_ERROR, TagArgs.of("error", msg));
                     }

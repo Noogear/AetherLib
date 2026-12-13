@@ -33,7 +33,7 @@ class AetherDatabaseTest {
             db.initialize();
             assertTrue(db.isInitialized());
             assertEquals(SqlDialect.SQLITE, db.dialect());
-            assertEquals(4, db.sqliteReaderCount());
+            assertEquals(2, db.sqliteReaderCount());
 
             assertEquals(1, SchemaMigrator.migrate(db, List.of(
                     SchemaMigration.of(1, tx -> tx.ensureTables(SampleWarpRowTable.INSTANCE, SampleFavoriteRowTable.INSTANCE))

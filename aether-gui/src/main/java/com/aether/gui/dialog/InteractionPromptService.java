@@ -1,5 +1,6 @@
 package com.aether.gui.dialog;
 
+import com.aether.gui.menu.GuiWindow;
 import com.aether.gui.menu.MenuRegistry;
 import com.aether.gui.menu.MenuSession;
 import com.aether.action.ActionResult;
@@ -8,7 +9,6 @@ import com.aether.dialog.DialogModule;
 import com.aether.dialog.DialogRegistry;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
-import net.momirealms.sparrow.ui.window.Window;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
@@ -54,7 +54,7 @@ public final class InteractionPromptService {
         this.registry = registry;
     }
 
-    public void openText(@Nullable Window parent, Player viewer, TextPromptSpec spec) {
+    public void openText(@Nullable GuiWindow parent, Player viewer, TextPromptSpec spec) {
         Component effectivePrompt = spec.prompt();
         if (!spec.presets().isEmpty()) {
             Component hint = Component.newline();
@@ -148,7 +148,7 @@ public final class InteractionPromptService {
         return host;
     }
 
-    public boolean openConfirm(@Nullable Window parent, Player viewer, MenuSession caller, String action,
+    public boolean openConfirm(@Nullable GuiWindow parent, Player viewer, MenuSession caller, String action,
                                Component title, Component body, boolean destructive) {
         MenuSession session = caller.child()
                 .args(List.of(action, "", "", destructive ? "danger" : "normal"))

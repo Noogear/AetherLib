@@ -217,7 +217,7 @@ public final class AetherDatabase implements AutoCloseable {
             writeExecutor = Executors.newSingleThreadExecutor(
                     Thread.ofPlatform().daemon().name(poolName + "-write").factory());
             if (wal && !memory) {
-                int count = 4;
+                int count = Math.max(1, Math.min(8, Integer.getInteger("aether.db.sqlite.readers", 2)));
                 for (int i = 0; i < count; i++) {
                     readers.add(openSqlite(url, true));
                 }
@@ -250,9 +250,12 @@ public final class AetherDatabase implements AutoCloseable {
         try (var statement = connection.createStatement()) {
             statement.execute("PRAGMA busy_timeout=" + config.sqliteBusyTimeoutMs());
             statement.execute("PRAGMA foreign_keys=" + (config.sqliteForeignKeys() ? "ON" : "OFF"));
-            statement.execute("PRAGMA cache_size=" + (readOnly ? -32768 : -65536));
+            int writerCacheKb = Math.max(2048, Integer.getInteger("aether.db.sqlite.writerCacheKb", 16384));
+            int readerCacheKb = Math.max(1024, Integer.getInteger("aether.db.sqlite.readerCacheKb", 8192));
+            long mmapBytes = Math.max(0L, Long.getLong("aether.db.sqlite.mmapBytes", 67_108_864L));
+            statement.execute("PRAGMA cache_size=" + -(readOnly ? readerCacheKb : writerCacheKb));
             statement.execute("PRAGMA temp_store=MEMORY");
-            statement.execute("PRAGMA mmap_size=268435456");
+            statement.execute("PRAGMA mmap_size=" + mmapBytes);
             if (readOnly) {
                 statement.execute("PRAGMA query_only=ON");
             } else {
@@ -694,6 +697,18 @@ public final class AetherDatabase implements AutoCloseable {
         }
     }
 
+    private static void awaitExecutorShutdown(ExecutorService executor, long timeoutMillis) {
+        try {
+            if (!executor.awaitTermination(timeoutMillis, TimeUnit.MILLISECONDS)) {
+                executor.shutdownNow();
+                executor.awaitTermination(2_000L, TimeUnit.MILLISECONDS);
+            }
+        } catch (InterruptedException ex) {
+            executor.shutdownNow();
+            Thread.currentThread().interrupt();
+        }
+    }
+
     @Override
     public synchronized void close() {
         if (scope.isBound()) {
@@ -723,10 +738,10 @@ public final class AetherDatabase implements AutoCloseable {
             reads.shutdown();
         }
         if (reads != null && reads != writes) {
-            reads.close();
+            awaitExecutorShutdown(reads, 10_000L);
         }
         if (writes != null) {
-            writes.close();
+            awaitExecutorShutdown(writes, 10_000L);
         }
         if (!groupedQueue.isEmpty() && writer != null) {
             // Flush any straggler enqueued right as acceptingGrouped flipped false.

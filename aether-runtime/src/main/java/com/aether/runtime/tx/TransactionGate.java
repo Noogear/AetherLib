@@ -7,6 +7,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.LongAdder;
@@ -33,6 +37,14 @@ public final class TransactionGate implements AutoCloseable {
     public record Metrics(String gateId, long acquired, long busyRejected, long leaseTimeouts,
                           double averageMs, long p95Ms) {}
 
+    private static final ScheduledExecutorService LEASE_TIMER = createLeaseTimer();
+
+    private static ScheduledExecutorService createLeaseTimer() {
+        var exec = new ScheduledThreadPoolExecutor(1, Thread.ofPlatform().daemon().name("AetherTx-Lease").factory());
+        exec.setRemoveOnCancelPolicy(true);
+        return exec;
+    }
+
     private final ConcurrentHashMap<Key, Permit> permits = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Counters> counters = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Long> delays = new ConcurrentHashMap<>();
@@ -45,6 +57,7 @@ public final class TransactionGate implements AutoCloseable {
         private final long startNanos = System.nanoTime();
         private final long leaseNanos;
         private volatile boolean released;
+        private volatile ScheduledFuture<?> timeoutTask;
         private boolean settlementStarted;
         private boolean timeoutRecorded;
 
@@ -82,6 +95,11 @@ public final class TransactionGate implements AutoCloseable {
                 if (settlementStarted) return;
             }
             released = true;
+            ScheduledFuture<?> scheduled = this.timeoutTask;
+            this.timeoutTask = null;
+            if (!timeout && scheduled != null) {
+                scheduled.cancel(false);
+            }
             if (!permits.remove(key, this)) return;
             long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
             counts.elapsedMs.add(elapsed);
@@ -101,9 +119,12 @@ public final class TransactionGate implements AutoCloseable {
                 stats.acquired.increment();
                 if (!closed.get()) {
                     long leaseMs = Math.max(1L, TimeUnit.NANOSECONDS.toMillis(leaseNanos));
-                    CompletableFuture.delayedExecutor(leaseMs, TimeUnit.MILLISECONDS).execute(() -> {
+                    next.timeoutTask = LEASE_TIMER.schedule(() -> {
                         if (!closed.get() && !next.released) next.release(true);
-                    });
+                    }, leaseMs, TimeUnit.MILLISECONDS);
+                    if (next.released && next.timeoutTask != null) {
+                        next.timeoutTask.cancel(false);
+                    }
                 }
                 return Optional.of(next);
             }
@@ -173,6 +194,10 @@ public final class TransactionGate implements AutoCloseable {
     @Override
     public void close() {
         closed.set(true);
+        for (Permit p : permits.values()) {
+            ScheduledFuture<?> task = p.timeoutTask;
+            if (task != null) task.cancel(false);
+        }
         permits.clear();
     }
 }

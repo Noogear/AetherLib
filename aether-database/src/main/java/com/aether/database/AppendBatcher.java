@@ -24,6 +24,9 @@ import java.util.function.Function;
 public final class AppendBatcher<T> implements AutoCloseable {
     private static final ScheduledExecutorService TIMER =
             Executors.newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("AetherDB-append").factory());
+    private static final java.util.concurrent.ExecutorService DISPATCH =
+            Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("AetherDB-append-io-", 0).factory());
+    private static final Duration DEFAULT_CLOSE_TIMEOUT = Duration.ofSeconds(10);
 
     private static final class Bucket<T> {
         final ArrayList<T> values;
@@ -46,8 +49,10 @@ public final class AppendBatcher<T> implements AutoCloseable {
     private final int maxRetries;
     private final long retryDelayMillis;
     private final @Nullable BiConsumer<List<T>, Throwable> deadLetterHandler;
+    private final int maxPendingItems;
     private final AtomicLong flushedBatches = new AtomicLong();
     private final AtomicLong deadLetterBatches = new AtomicLong();
+    private final AtomicLong droppedItems = new AtomicLong();
     private int pendingItems;
     private int lastFlushedSize;
     private ScheduledFuture<?> timer;
@@ -64,18 +69,27 @@ public final class AppendBatcher<T> implements AutoCloseable {
     public AppendBatcher(int capacity, Duration delay, Function<List<T>, CompletableFuture<Void>> write,
                          int maxRetries, Duration retryDelay,
                          @Nullable BiConsumer<List<T>, Throwable> deadLetterHandler) {
+        this(capacity, delay, write, maxRetries, retryDelay, deadLetterHandler, Math.max(capacity * 16, 16_384));
+    }
+
+    public AppendBatcher(int capacity, Duration delay, Function<List<T>, CompletableFuture<Void>> write,
+                         int maxRetries, Duration retryDelay,
+                         @Nullable BiConsumer<List<T>, Throwable> deadLetterHandler,
+                         int maxPendingItems) {
         this.capacity = capacity;
         this.delayMillis = delay.toMillis();
         this.write = Objects.requireNonNull(write);
         this.maxRetries = Math.max(0, maxRetries);
         this.retryDelayMillis = Math.max(1L, retryDelay != null ? retryDelay.toMillis() : 50L);
         this.deadLetterHandler = deadLetterHandler;
+        this.maxPendingItems = Math.max(capacity, maxPendingItems);
         if (capacity < 1 || delayMillis < 1) {
             throw new IllegalArgumentException("Batch capacity and delay must be positive");
         }
     }
 
     public long deadLetterBatchCount() { return deadLetterBatches.get(); }
+    public long droppedItemCount() { return droppedItems.get(); }
     public synchronized int pendingCount() { return pendingItems; }
     public long flushedBatchCount() { return flushedBatches.get(); }
 
@@ -94,6 +108,10 @@ public final class AppendBatcher<T> implements AutoCloseable {
     public synchronized boolean offer(T value) {
         Objects.requireNonNull(value, "value");
         if (closed) return false;
+        if (pendingItems >= maxPendingItems) {
+            droppedItems.incrementAndGet();
+            return false;
+        }
         tailForAdd().values.add(value);
         pendingItems++;
         schedule();
@@ -104,6 +122,10 @@ public final class AppendBatcher<T> implements AutoCloseable {
     public synchronized boolean offerAll(Collection<T> values) {
         if (closed) return false;
         if (values.isEmpty()) return true;
+        if (pendingItems + values.size() > maxPendingItems) {
+            droppedItems.addAndGet(values.size());
+            return false;
+        }
         for (T value : values) {
             Objects.requireNonNull(value, "value");
             tailForAdd().values.add(value);
@@ -116,6 +138,10 @@ public final class AppendBatcher<T> implements AutoCloseable {
     public synchronized CompletableFuture<Void> append(T value) {
         Objects.requireNonNull(value, "value");
         if (closed) return CompletableFuture.failedFuture(new IllegalStateException("Append batcher has closed"));
+        if (pendingItems >= maxPendingItems) {
+            droppedItems.incrementAndGet();
+            return CompletableFuture.failedFuture(new IllegalStateException("Append batcher queue full (" + maxPendingItems + ")"));
+        }
         Bucket<T> tail = tailForAdd();
         tail.values.add(value);
         pendingItems++;
@@ -184,13 +210,13 @@ public final class AppendBatcher<T> implements AutoCloseable {
             lastFlushedSize = size;
         }
         flushedBatches.incrementAndGet();
-        attemptWrite(bucket, 0);
+        DISPATCH.execute(() -> attemptWrite(bucket, 0));
     }
 
     private void attemptWrite(Bucket<T> bucket, int attempt) {
         try {
             write.apply(bucket.values).whenComplete((_, failure) -> handleWriteResult(bucket, attempt, failure));
-        } catch (RuntimeException ex) {
+        } catch (Throwable ex) {
             handleWriteResult(bucket, attempt, ex);
         }
     }
@@ -198,7 +224,7 @@ public final class AppendBatcher<T> implements AutoCloseable {
     private void handleWriteResult(Bucket<T> bucket, int attempt, Throwable failure) {
         if (failure != null && attempt < maxRetries) {
             long backoff = retryDelayMillis * (1L << Math.min(attempt, 6));
-            TIMER.schedule(() -> attemptWrite(bucket, attempt + 1), backoff, TimeUnit.MILLISECONDS);
+            TIMER.schedule(() -> DISPATCH.execute(() -> attemptWrite(bucket, attempt + 1)), backoff, TimeUnit.MILLISECONDS);
             return;
         }
         if (failure != null && deadLetterHandler != null) {
@@ -231,11 +257,22 @@ public final class AppendBatcher<T> implements AutoCloseable {
 
     @Override
     public void close() {
+        close(DEFAULT_CLOSE_TIMEOUT);
+    }
+
+    public void close(Duration timeout) {
+        Objects.requireNonNull(timeout, "timeout");
         CompletableFuture<Void> completion;
         synchronized (this) {
             closed = true;
             completion = flushAll();
         }
-        completion.join();
+        try {
+            completion.get(Math.max(1L, timeout.toMillis()), TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        } catch (java.util.concurrent.TimeoutException | java.util.concurrent.ExecutionException ignored) {
+            // Bounded shutdown must never hang server stop indefinitely.
+        }
     }
 }

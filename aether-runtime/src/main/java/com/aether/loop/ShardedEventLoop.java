@@ -157,6 +157,24 @@ public final class ShardedEventLoop extends SingleThreadEventExecutor {
         }
     }
 
+    void initiateShutdown() {
+        if (!running.compareAndSet(true, false)) {
+            return;
+        }
+        if (inEventLoop()) {
+            cancelTickDriver();
+        } else {
+            super.execute(this::cancelTickDriver);
+        }
+        shutdownGracefully(0L, 250L, TimeUnit.MILLISECONDS);
+    }
+
+    void awaitTerminationMillis(long timeoutMillis) {
+        if (!inEventLoop() && timeoutMillis > 0L) {
+            terminationFuture().awaitUninterruptibly(timeoutMillis, TimeUnit.MILLISECONDS);
+        }
+    }
+
     public boolean isRunning() {
         return running.get() && !isShuttingDown();
     }
@@ -277,9 +295,13 @@ public final class ShardedEventLoop extends SingleThreadEventExecutor {
     private void flushFrame() {
         IntSupplier hook = this.frameEndHook;
         if (hook != null) {
-            int flushed = hook.getAsInt();
-            if (flushed > 0) {
-                lastFlushedCount = flushed;
+            try {
+                int flushed = hook.getAsInt();
+                if (flushed > 0) {
+                    lastFlushedCount = flushed;
+                }
+            } catch (Throwable ex) {
+                errorHandler.accept(ex);
             }
         }
     }

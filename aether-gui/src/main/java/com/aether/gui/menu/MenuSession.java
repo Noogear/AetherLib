@@ -102,15 +102,15 @@ public final class MenuSession {
     private final List<Signal<?>> signals;
     private final List<KeyedSignal<UUID, ?>> viewerSignals;
     private final Map<String, VirtualInventory> virtualInventories;
-    private final @Nullable Consumer<NormalWindow.Builder> windowCustomizer;
+    private final Consumer<NormalWindow.Builder> windowCustomizer;
     private final int initialPage;
     private final @Nullable String initialTab;
     private final WindowSession.Kind sessionKind;
     private final boolean offhandFrozen;
-    private final @Nullable Consumer<WindowOutsideClick> outsideClickHandler;
-    private final @Nullable Consumer<WindowCloseReason> sessionEndHandler;
-    private volatile @Nullable ConcurrentHashMap<String, Page<?>> boundPages;
-    private volatile @Nullable ConcurrentHashMap<String, Tab<?>> boundTabs;
+    private final Consumer<WindowOutsideClick> outsideClickHandler;
+    private final Consumer<WindowCloseReason> sessionEndHandler;
+    private volatile ConcurrentHashMap<String, Page<?>> boundPages;
+    private volatile ConcurrentHashMap<String, Tab<?>> boundTabs;
 
     public MenuSession(
             @Nullable String contextTag,
@@ -135,15 +135,15 @@ public final class MenuSession {
             List<Signal<?>> signals,
             List<KeyedSignal<UUID, ?>> viewerSignals,
             Map<String, VirtualInventory> virtualInventories,
-            @Nullable Consumer<NormalWindow.Builder> windowCustomizer,
+            Consumer<NormalWindow.Builder> windowCustomizer,
             int initialPage,
             @Nullable String initialTab,
             WindowSession.Kind sessionKind,
             boolean offhandFrozen,
-            @Nullable Consumer<WindowOutsideClick> outsideClickHandler,
-            @Nullable Consumer<WindowCloseReason> sessionEndHandler,
-            @Nullable ConcurrentHashMap<String, Page<?>> boundPages,
-            @Nullable ConcurrentHashMap<String, Tab<?>> boundTabs,
+            Consumer<WindowOutsideClick> outsideClickHandler,
+            Consumer<WindowCloseReason> sessionEndHandler,
+            ConcurrentHashMap<String, Page<?>> boundPages,
+            ConcurrentHashMap<String, Tab<?>> boundTabs,
             boolean trustedImmutable
     ) {
         this.parent = parent;
@@ -311,7 +311,7 @@ public final class MenuSession {
         return val;
     }
 
-    public List<Signal<?>> signals() {
+    List<Signal<?>> signals() {
         if (parent == null) {
             return signals;
         }
@@ -324,7 +324,7 @@ public final class MenuSession {
         return all;
     }
 
-    public List<KeyedSignal<UUID, ?>> viewerSignals() {
+    List<KeyedSignal<UUID, ?>> viewerSignals() {
         if (parent == null) {
             return viewerSignals;
         }
@@ -337,7 +337,7 @@ public final class MenuSession {
         return all;
     }
 
-    public @Nullable VirtualInventory virtualInventory(@Nullable String id) {
+    VirtualInventory virtualInventory(@Nullable String id) {
         String key = (id == null || id.isBlank()) ? "default" : id.trim().toLowerCase(Locale.ROOT);
         VirtualInventory found = virtualInventories.get(key);
         if (found != null) {
@@ -349,7 +349,7 @@ public final class MenuSession {
         return parent != null ? parent.virtualInventory(id) : null;
     }
 
-    public @Nullable Consumer<NormalWindow.Builder> windowCustomizer() {
+    Consumer<NormalWindow.Builder> windowCustomizer() {
         return windowCustomizer;
     }
 
@@ -374,7 +374,7 @@ public final class MenuSession {
         return initialTab();
     }
 
-    public WindowSession.Kind sessionKind() {
+    WindowSession.Kind sessionKind() {
         return sessionKind;
     }
 
@@ -382,11 +382,11 @@ public final class MenuSession {
         return offhandFrozen;
     }
 
-    public @Nullable Consumer<WindowOutsideClick> outsideClickHandler() {
+    Consumer<WindowOutsideClick> outsideClickHandler() {
         return outsideClickHandler;
     }
 
-    public @Nullable Consumer<WindowCloseReason> sessionEndHandler() {
+    Consumer<WindowCloseReason> sessionEndHandler() {
         return sessionEndHandler;
     }
 
@@ -398,14 +398,14 @@ public final class MenuSession {
         return parent != null && parent.hasPerOpenBindings();
     }
 
-    public void bindTab(@Nullable String tabId, Tab<?> tab) {
+    void bindTab(@Nullable String tabId, Tab<?> tab) {
         String key = (tabId == null || tabId.isBlank()) ? DEFAULT_PAGE_KEY : tabId.trim().toLowerCase(Locale.ROOT);
         var map = tabsMap();
         map.put(key, Objects.requireNonNull(tab, "tab"));
         map.putIfAbsent(DEFAULT_PAGE_KEY, tab);
     }
 
-    public @Nullable Tab<?> tab(@Nullable String tabId) {
+    Tab<?> tab(@Nullable String tabId) {
         var map = boundTabs;
         if (map != null) {
             String key = (tabId == null || tabId.isBlank()) ? DEFAULT_PAGE_KEY : tabId.trim().toLowerCase(Locale.ROOT);
@@ -431,7 +431,7 @@ public final class MenuSession {
         }
     }
 
-    public @Nullable Page<?> page(@Nullable String sourceId) {
+    Page<?> page(@Nullable String sourceId) {
         var map = boundPages;
         if (map != null) {
             if (sourceId == null || sourceId.isBlank()) {
@@ -718,13 +718,13 @@ public final class MenuSession {
         private final List<Signal<?>> signals = new ArrayList<>();
         private final List<KeyedSignal<UUID, ?>> viewerSignals = new ArrayList<>();
         private final Map<String, VirtualInventory> virtualInventories = new LinkedHashMap<>();
-        private @Nullable Consumer<NormalWindow.Builder> windowCustomizer;
+        private Consumer<NormalWindow.Builder> windowCustomizer;
         private int initialPage = 0;
         private @Nullable String initialTab;
         private WindowSession.Kind sessionKind = WindowSession.Kind.RETAINED_STACK;
         private boolean offhandFrozen = true;
-        private @Nullable Consumer<WindowOutsideClick> outsideClickHandler;
-        private @Nullable Consumer<WindowCloseReason> sessionEndHandler;
+        private Consumer<WindowOutsideClick> outsideClickHandler;
+        private Consumer<WindowCloseReason> sessionEndHandler;
         private final Map<String, Tab<?>> tabs = new LinkedHashMap<>();
 
         private Builder(@Nullable MenuSession parent) {
@@ -814,28 +814,42 @@ public final class MenuSession {
             return this;
         }
 
-        public Builder signal(Signal<?> signal) {
+        public Builder signal(@Nullable AetherSignal<?> signal) {
             if (signal != null) {
-                this.signals.add(signal);
+                this.signals.add(signal.unwrap());
             }
             return this;
         }
 
-        public Builder viewerSignal(KeyedSignal<UUID, ?> viewerSignal) {
+        public Builder viewerSignal(@Nullable KeyedAetherSignal<UUID, ?> viewerSignal) {
             if (viewerSignal != null) {
-                this.viewerSignals.add(viewerSignal);
+                this.viewerSignals.add(viewerSignal.unwrap());
             }
             return this;
         }
 
-        public Builder virtualInventory(String id, VirtualInventory inventory) {
+        public Builder virtualInventory(String id, com.aether.gui.inventory.GuiVirtualInventory inventory) {
             Objects.requireNonNull(inventory, "inventory");
             String key = (id == null || id.isBlank()) ? "default" : id.trim().toLowerCase(Locale.ROOT);
-            this.virtualInventories.put(key, inventory);
+            this.virtualInventories.put(key, (VirtualInventory) inventory.rawHandle());
             return this;
         }
 
-        public Builder windowCustomizer(@Nullable Consumer<NormalWindow.Builder> customizer) {
+        public Builder onWindowOpen(@Nullable Consumer<GuiWindow> handler) {
+            if (handler != null) {
+                windowCustomizer(w -> w.addOpenHandler(opened -> handler.accept(GuiWindow.wrap(opened))));
+            }
+            return this;
+        }
+
+        public Builder onWindowClose(@Nullable Consumer<GuiWindow> handler) {
+            if (handler != null) {
+                windowCustomizer(w -> w.addCloseHandler((closed, reason) -> handler.accept(GuiWindow.wrap(closed))));
+            }
+            return this;
+        }
+
+        Builder windowCustomizer(Consumer<NormalWindow.Builder> customizer) {
             if (customizer != null) {
                 Consumer<NormalWindow.Builder> prev = this.windowCustomizer;
                 this.windowCustomizer = prev == null ? customizer : prev.andThen(customizer);
@@ -853,7 +867,7 @@ public final class MenuSession {
             return this;
         }
 
-        public Builder sessionKind(WindowSession.Kind sessionKind) {
+        Builder sessionKind(WindowSession.Kind sessionKind) {
             if (sessionKind != null) {
                 this.sessionKind = sessionKind;
             }
@@ -865,17 +879,17 @@ public final class MenuSession {
             return this;
         }
 
-        public Builder outsideClickHandler(@Nullable Consumer<WindowOutsideClick> handler) {
+        Builder outsideClickHandler(Consumer<WindowOutsideClick> handler) {
             this.outsideClickHandler = handler;
             return this;
         }
 
-        public Builder sessionEndHandler(@Nullable Consumer<WindowCloseReason> handler) {
-            this.sessionEndHandler = handler;
+        public Builder sessionEndHandler(@Nullable Consumer<String> handler) {
+            this.sessionEndHandler = handler == null ? null : reason -> handler.accept(reason != null ? reason.name() : "");
             return this;
         }
 
-        public Builder tab(String id, Tab<?> tab) {
+        Builder tab(String id, Tab<?> tab) {
             Objects.requireNonNull(tab, "tab");
             String key = (id == null || id.isBlank()) ? DEFAULT_PAGE_KEY : id.trim().toLowerCase(Locale.ROOT);
             this.tabs.put(key, tab);

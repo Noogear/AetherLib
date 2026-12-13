@@ -1,4 +1,8 @@
 [versions]
+aetherChests = "1.0.0"
+aetherSky = "1.0.0"
+aetherQuests = "0.1.0"
+mockito = "5.23.0"
 aetherLib = "1.0.0"
 paper = "26.3.build.273-stable"
 packetevents = "2.14.0"
@@ -14,6 +18,7 @@ netty = "4.2.16.Final"
 caffeine = "3.2.3"
 gson = "2.14.0"
 jedis = "6.2.0"
+bluemap = "2.7.4"
 
 [libraries]
 aether-bom = { module = "com.aether:aether-bom", version.ref = "aetherLib" }
@@ -32,3 +37,29 @@ netty-buffer = { module = "io.netty:netty-buffer", version.ref = "netty" }
 caffeine = { module = "com.github.ben-manes.caffeine:caffeine", version.ref = "caffeine" }
 gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
 jedis = { module = "redis.clients:jedis", version.ref = "jedis" }
+bluemap-api = { module = "de.bluecolored:bluemap-api", version.ref = "bluemap" }
+mockito-core = { module = "org.mockito:mockito-core", version.ref = "mockito" }
+aether-chests-api = { module = "com.aether.chests:api", version.ref = "aetherChests" }
+aether-sky-api = { module = "com.aether.sky:api", version.ref = "aetherSky" }
+aether-quests-api = { module = "com.aether.quests:api", version.ref = "aetherQuests" }
+aether-kernel = { module = "com.aether:aether-kernel", version.ref = "aetherLib" }
+aether-extension = { module = "com.aether:aether-extension", version.ref = "aetherLib" }
+aether-world = { module = "com.aether:aether-world", version.ref = "aetherLib" }
+aether-dialog-canvas = { module = "com.aether:aether-dialog-canvas", version.ref = "aetherLib" }
+aether-config = { module = "com.aether:aether-config", version.ref = "aetherLib" }
+aether-database = { module = "com.aether:aether-database", version.ref = "aetherLib" }
+aether-database-apt = { module = "com.aether:aether-database-apt", version.ref = "aetherLib" }
+aether-runtime = { module = "com.aether:aether-runtime", version.ref = "aetherLib" }
+aether-text = { module = "com.aether:aether-text", version.ref = "aetherLib" }
+aether-hook = { module = "com.aether:aether-hook", version.ref = "aetherLib" }
+aether-packet = { module = "com.aether:aether-packet", version.ref = "aetherLib" }
+aether-item = { module = "com.aether:aether-item", version.ref = "aetherLib" }
+aether-gui = { module = "com.aether:aether-gui", version.ref = "aetherLib" }
+aether-command = { module = "com.aether:aether-command", version.ref = "aetherLib" }
+aether-math = { module = "com.aether:aether-math", version.ref = "aetherLib" }
+aether-protection = { module = "com.aether:aether-protection", version.ref = "aetherLib" }
+aether-economy = { module = "com.aether:aether-economy", version.ref = "aetherLib" }
+aether-dialog = { module = "com.aether:aether-dialog", version.ref = "aetherLib" }
+aether-action = { module = "com.aether:aether-action", version.ref = "aetherLib" }
+aether-advancement = { module = "com.aether:aether-advancement", version.ref = "aetherLib" }
+aether-trigger = { module = "com.aether:aether-trigger", version.ref = "aetherLib" }

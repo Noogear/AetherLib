@@ -318,10 +318,12 @@ public final class PaperDirectWorldOps {
                     }
                 }
                 if (!oldState.isAir()) {
-                    BoundingBox cell = new BoundingBox(wx, wy, wz, wx, wy, wz);
-                    level.getBlockTicks().clearArea(cell);
-                    if (!oldState.getFluidState().isEmpty()) {
-                        level.getFluidTicks().clearArea(cell);
+                    boolean clearBlockTicks = level.getBlockTicks().count() > 0;
+                    boolean clearFluidTicks = !oldState.getFluidState().isEmpty() && level.getFluidTicks().count() > 0;
+                    if (clearBlockTicks || clearFluidTicks) {
+                        BoundingBox cell = new BoundingBox(wx, wy, wz, wx, wy, wz);
+                        if (clearBlockTicks) level.getBlockTicks().clearArea(cell);
+                        if (clearFluidTicks) level.getFluidTicks().clearArea(cell);
                     }
                 }
             }

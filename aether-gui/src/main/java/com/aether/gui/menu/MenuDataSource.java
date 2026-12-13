@@ -1,9 +1,6 @@
 package com.aether.gui.menu;
 
-import net.momirealms.sparrow.ui.state.KeyedSignal;
-import net.momirealms.sparrow.ui.state.Signal;
 import org.bukkit.entity.Player;
-import org.jetbrains.annotations.Nullable;
 
 import java.util.List;
 import java.util.Objects;
@@ -13,8 +10,8 @@ import java.util.function.BiFunction;
 
 /**
  * Declarative bulk/list data provider registered in {@link MenuRegistry} and referenced from YAML
- * via {@code source: <id>}. Supports static lists, live {@link Signal} lists, per-viewer reactive
- * {@link KeyedSignal} lists, and non-blocking async paginated DB/IO queries.
+ * via {@code source: <id>}. Supports static lists, live {@link AetherSignal} lists, per-viewer reactive
+ * {@link KeyedAetherSignal} lists, and non-blocking async paginated DB/IO queries.
  */
 public sealed interface MenuDataSource<T> permits
         MenuDataSource.ListSource,
@@ -50,7 +47,7 @@ public sealed interface MenuDataSource<T> permits
     }
 
     static <T> MenuDataSource<T> ofSignal(
-            BiFunction<Player, MenuSession, Signal<List<T>>> signalFactory,
+            BiFunction<Player, MenuSession, AetherSignal<List<T>>> signalFactory,
             EntryProjector<T> projector
     ) {
         return new SignalSource<>(
@@ -60,7 +57,7 @@ public sealed interface MenuDataSource<T> permits
     }
 
     static <T> MenuDataSource<T> ofViewerSignal(
-            KeyedSignal<UUID, ?> viewerSignal,
+            KeyedAetherSignal<UUID, ?> viewerSignal,
             BiFunction<Player, MenuSession, List<T>> loader,
             EntryProjector<T> projector
     ) {
@@ -94,13 +91,13 @@ public sealed interface MenuDataSource<T> permits
     }
 
     record SignalSource<T>(
-            BiFunction<Player, MenuSession, Signal<List<T>>> signalFactory,
+            BiFunction<Player, MenuSession, AetherSignal<List<T>>> signalFactory,
             EntryProjector<T> projector
     ) implements MenuDataSource<T> {
     }
 
     record ViewerReactiveSource<T>(
-            KeyedSignal<UUID, ?> viewerSignal,
+            KeyedAetherSignal<UUID, ?> viewerSignal,
             BiFunction<Player, MenuSession, List<T>> loader,
             EntryProjector<T> projector
     ) implements MenuDataSource<T> {

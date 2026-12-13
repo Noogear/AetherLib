@@ -81,9 +81,11 @@ public final class MessageBundle {
     private volatile @Nullable MessageBundle parent;
     private volatile @Nullable java.util.function.Function<Player, Locale> localeResolver;
     private volatile @Nullable com.aether.text.placeholder.registry.PlaceholderPolicy placeholderPolicy;
-    private volatile long version;
-    private final ConcurrentHashMap<Locale, List<String>> localeCandidates = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<Locale, ResolvedLocale> resolvedLocales = new ConcurrentHashMap<>();
+    private final java.util.concurrent.atomic.AtomicLong version = new java.util.concurrent.atomic.AtomicLong();
+    private final com.github.benmanes.caffeine.cache.Cache<Locale, List<String>> localeCandidates =
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder().maximumSize(128).build();
+    private final com.github.benmanes.caffeine.cache.Cache<Locale, ResolvedLocale> resolvedLocales =
+            com.github.benmanes.caffeine.cache.Caffeine.newBuilder().maximumSize(64).build();
     private final ConcurrentHashMap<String, MessageBundle> mountedNamespaces = new ConcurrentHashMap<>();
     private volatile String missingKeyFormat = "<err>Missing message key: {key}</err>";
     private volatile boolean customMissingKeyFormat;
@@ -154,9 +156,9 @@ public final class MessageBundle {
     }
 
     private void invalidateCaches() {
-        version++;
-        localeCandidates.clear();
-        resolvedLocales.clear();
+        version.incrementAndGet();
+        localeCandidates.invalidateAll();
+        resolvedLocales.invalidateAll();
     }
 
     public long version() {
@@ -164,7 +166,7 @@ public final class MessageBundle {
     }
 
     private long effectiveStamp(int depth) {
-        long h = version;
+        long h = version.get();
         MessageBundle p = this.parent;
         if (p != null && p != this && depth < 16) {
             h = h * 31L + System.identityHashCode(p) * 17L + p.effectiveStamp(depth + 1);
@@ -172,10 +174,38 @@ public final class MessageBundle {
         return h;
     }
 
+    private Locale canonicalCacheLocale(@Nullable Locale locale) {
+        if (locale == null || locale.equals(defaultLocale)) {
+            return defaultLocale;
+        }
+        if (directory == null) {
+            return parent != null ? parent.canonicalCacheLocale(locale) : defaultLocale;
+        }
+        Map<String, LocaleEntries> all = directory.all();
+        String lang = locale.getLanguage().toLowerCase(Locale.ROOT);
+        if (lang.isEmpty()) {
+            return defaultLocale;
+        }
+        String country = locale.getCountry().toUpperCase(Locale.ROOT);
+        if (!country.isEmpty() && all.containsKey(lang + "_" + country)) {
+            return locale;
+        }
+        if (all.containsKey(lang)) {
+            return Locale.of(lang);
+        }
+        String prefix = lang + "_";
+        for (String key : all.keySet()) {
+            if (key.startsWith(prefix)) {
+                return Locale.of(lang);
+            }
+        }
+        return parent != null ? parent.canonicalCacheLocale(locale) : defaultLocale;
+    }
+
     private ResolvedLocale resolved(@Nullable Locale locale) {
-        Locale eff = locale != null ? locale : defaultLocale;
+        Locale eff = canonicalCacheLocale(locale);
         long stamp = effectiveStamp(0);
-        ResolvedLocale cached = resolvedLocales.get(eff);
+        ResolvedLocale cached = resolvedLocales.getIfPresent(eff);
         if (cached != null && cached.stamp() == stamp) {
             return cached;
         }
@@ -717,7 +747,7 @@ public final class MessageBundle {
     }
 
     private List<String> candidateLocaleKeys(Locale locale) {
-        return localeCandidates.computeIfAbsent(locale, this::computeLocaleKeys);
+        return localeCandidates.get(locale, this::computeLocaleKeys);
     }
 
     private List<String> computeLocaleKeys(Locale locale) {

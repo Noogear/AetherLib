@@ -76,8 +76,11 @@ public final class ProtectionService {
     private final LongSupplier clockMillis;
     private final boolean cacheJitterEnabled;
 
+    private static final AtomicLong INSTANCE_SEQ = new AtomicLong();
+    private final long instanceId = INSTANCE_SEQ.incrementAndGet();
     private final ServiceProviderCache<ProtectionProvider> providerCache;
-    private final Set<String> excludedPluginNames = ConcurrentHashMap.newKeySet();
+    private final Set<String> manualExcludedPluginNames = ConcurrentHashMap.newKeySet();
+    private volatile Set<String> configuredExcludedPluginNames = Set.of();
     private final ScopedValue<ProbeFrame> probeFrame = ScopedValue.newInstance();
 
     private static final class ProbeFrame {
@@ -108,7 +111,7 @@ public final class ProtectionService {
             List<String> ignoredPrefixes,
             List<String> ignoredPatternTexts,
             Set<String> excludedPlugins,
-            int localProviderOwnerHash
+            long localProviderOwnerId
     ) {}
 
     private volatile CacheScope cacheScope;
@@ -184,6 +187,20 @@ public final class ProtectionService {
         this.cacheScope = computeCacheScope();
     }
 
+    private Set<String> effectiveExcludedPlugins() {
+        Set<String> configured = this.configuredExcludedPluginNames;
+        if (manualExcludedPluginNames.isEmpty()) {
+            return configured;
+        }
+        if (configured.isEmpty()) {
+            return Set.copyOf(manualExcludedPluginNames);
+        }
+        Set<String> merged = new HashSet<>(manualExcludedPluginNames.size() + configured.size());
+        merged.addAll(manualExcludedPluginNames);
+        merged.addAll(configured);
+        return Set.copyOf(merged);
+    }
+
     private CacheScope computeCacheScope() {
         ProtectionConfig active = this.config;
         return new CacheScope(
@@ -195,8 +212,8 @@ public final class ProtectionService {
                 ignoredPluginNames,
                 ignoredClassPrefixes,
                 ignoredPatternTexts,
-                Set.copyOf(excludedPluginNames),
-                providerCache.hasLocalProviders() ? System.identityHashCode(this) : 0
+                effectiveExcludedPlugins(),
+                providerCache.hasLocalProviders() ? instanceId : 0L
         );
     }
 
@@ -219,7 +236,7 @@ public final class ProtectionService {
      */
     public void excludePlugin(String pluginName) {
         if (pluginName != null && !pluginName.isBlank()) {
-            excludedPluginNames.add(pluginName.toLowerCase(Locale.ROOT));
+            manualExcludedPluginNames.add(pluginName.toLowerCase(Locale.ROOT));
             filterEpoch.incrementAndGet();
             cacheScope = computeCacheScope();
             invalidateCache();
@@ -231,11 +248,13 @@ public final class ProtectionService {
         this.config = next != null ? next : ProtectionConfig.DEFAULT;
         compileIgnoredWorlds(this.config.ignoredWorlds());
         compileIgnoreRules(this.config.ignoredListeners());
+        Set<String> nextExcluded = new HashSet<>();
         for (String pluginName : this.config.excludedPlugins()) {
             if (pluginName != null && !pluginName.isBlank()) {
-                excludedPluginNames.add(pluginName.toLowerCase(Locale.ROOT));
+                nextExcluded.add(pluginName.toLowerCase(Locale.ROOT));
             }
         }
+        this.configuredExcludedPluginNames = nextExcluded.isEmpty() ? Set.of() : Set.copyOf(nextExcluded);
         filterEpoch.incrementAndGet();
         providerCache.invalidate();
         CacheScope oldScope = this.cacheScope;
@@ -909,6 +928,7 @@ public final class ProtectionService {
         if (this.ownerPlugin != null && listenerPlugin == this.ownerPlugin) {
             return true;
         }
-        return excludedPluginNames.contains(listenerPlugin.getName().toLowerCase(Locale.ROOT));
+        String lower = listenerPlugin.getName().toLowerCase(Locale.ROOT);
+        return manualExcludedPluginNames.contains(lower) || configuredExcludedPluginNames.contains(lower);
     }
 }

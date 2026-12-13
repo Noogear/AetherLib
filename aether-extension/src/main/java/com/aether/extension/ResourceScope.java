@@ -11,7 +11,6 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
@@ -22,7 +21,7 @@ import java.util.function.Consumer;
  */
 public final class ResourceScope implements AutoCloseable {
 
-    private final List<AutoCloseable> cleanups = new CopyOnWriteArrayList<>();
+    private final List<AutoCloseable> cleanups = new ArrayList<>();
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final @Nullable Consumer<Throwable> errorHandler;
 
@@ -39,19 +38,18 @@ public final class ResourceScope implements AutoCloseable {
     }
 
     public int trackedCount() {
-        return cleanups.size();
+        synchronized (cleanups) { return cleanups.size(); }
     }
 
     public <T extends AutoCloseable> T track(T handle) {
         Objects.requireNonNull(handle, "handle");
-        if (closed.get()) {
-            closeSafely(handle);
-            return handle;
+        synchronized (cleanups) {
+            if (!closed.get()) {
+                cleanups.add(handle);
+                return handle;
+            }
         }
-        cleanups.add(handle);
-        if (closed.get() && cleanups.remove(handle)) {
-            closeSafely(handle);
-        }
+        closeSafely(handle);
         return handle;
     }
 
@@ -97,11 +95,12 @@ public final class ResourceScope implements AutoCloseable {
 
     @Override
     public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
+        List<AutoCloseable> snapshot;
+        synchronized (cleanups) {
+            if (!closed.compareAndSet(false, true)) return;
+            snapshot = new ArrayList<>(cleanups);
+            cleanups.clear();
         }
-        List<AutoCloseable> snapshot = new ArrayList<>(cleanups);
-        cleanups.clear();
         Collections.reverse(snapshot);
         for (AutoCloseable handle : snapshot) {
             closeSafely(handle);

@@ -18,11 +18,12 @@ import java.util.Set;
 import java.util.HashSet;
 import io.papermc.paper.datacomponent.item.TooltipDisplay;
 import java.util.ArrayList;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReferenceArray;
 
 @SuppressWarnings("UnstableApiUsage")
 public final class ItemComponents {
-    private static final ConcurrentHashMap<Material, ItemStack> DEFAULT_ITEMS = new ConcurrentHashMap<>();
+    private static final AtomicReferenceArray<ItemStack> DEFAULT_ITEMS =
+            new AtomicReferenceArray<>(Material.values().length);
 
     private ItemComponents() {
     }
@@ -119,7 +120,16 @@ public final class ItemComponents {
 
     public static boolean hasComponentOverrides(ItemStack stack) {
         Material type = stack.getType();
-        return !isAir(type) && !stack.isSimilar(DEFAULT_ITEMS.computeIfAbsent(type, ItemStack::of));
+        if (isAir(type)) {
+            return false;
+        }
+        int ord = type.ordinal();
+        ItemStack prototype = DEFAULT_ITEMS.get(ord);
+        if (prototype == null) {
+            ItemStack created = ItemStack.of(type);
+            prototype = DEFAULT_ITEMS.compareAndSet(ord, null, created) ? created : DEFAULT_ITEMS.get(ord);
+        }
+        return !stack.isSimilar(prototype);
     }
 
     public static boolean hasCustomName(@Nullable ItemStack stack) {

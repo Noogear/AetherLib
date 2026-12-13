@@ -29,14 +29,14 @@ import java.util.function.Supplier;
  */
 public final class ActionContext {
 
-    private final @Nullable ItemClick click;
+    private final ItemClick click;
     private final Player player;
     private final MenuSession session;
     private final MenuRegistry registry;
     private final List<String> args;
 
-    public ActionContext(
-            @Nullable ItemClick click,
+    ActionContext(
+            ItemClick click,
             Player player,
             MenuSession session,
             MenuRegistry registry,
@@ -49,12 +49,38 @@ public final class ActionContext {
         this.args = args != null ? List.copyOf(args) : List.of();
     }
 
-    public @Nullable ItemClick click() {
+    ItemClick rawClick() {
         return click;
     }
 
-    public @Nullable Window window() {
+    Window rawWindow() {
         return click != null ? click.window() : null;
+    }
+
+    public boolean hasClick() {
+        return click != null;
+    }
+
+    public int clickSlot() {
+        return click != null ? click.windowSlot() : -1;
+    }
+
+    public @Nullable org.bukkit.event.inventory.ClickType clickType() {
+        return click != null ? click.clickType() : null;
+    }
+
+    public boolean isShiftClick() {
+        return click != null && click.clickType() != null && click.clickType().isShiftClick();
+    }
+
+    public @Nullable GuiWindow window() {
+        return click != null ? GuiWindow.wrap(click.window()) : null;
+    }
+
+    public void playSuccessRipple() {
+        if (click != null && click.window() != null) {
+            com.aether.gui.window.SparrowWindows.playSuccessRipple(click.window(), new int[]{click.windowSlot()});
+        }
     }
 
     public Player player() {
@@ -145,7 +171,7 @@ public final class ActionContext {
             Supplier<CompletableFuture<T>> asyncTask
     ) {
         Objects.requireNonNull(asyncTask, "asyncTask");
-        Window w = window();
+        Window w = rawWindow();
         if (click == null || w == null) {
             return asyncTask.get();
         }
@@ -187,7 +213,7 @@ public final class ActionContext {
             Supplier<T> onBusy
     ) {
         Objects.requireNonNull(gate, "gate");
-        Window w = window();
+        Window w = rawWindow();
         if (click == null || w == null) {
             return gate.executeGuarded(gateId, resourceKey, lease, asyncTask, onBusy);
         }
@@ -205,8 +231,8 @@ public final class ActionContext {
                 .whenComplete((res, err) -> restoreSlotLockSafe(w, slot, previousVisualizer));
     }
 
-    public @Nullable AnimationHandle playSlotAnimation(AnimationDefinition animation) {
-        Window w = window();
+    AnimationHandle playSlotAnimation(AnimationDefinition animation) {
+        Window w = rawWindow();
         return (w != null && animation != null) ? w.visual().play(animation) : null;
     }
 
@@ -232,7 +258,7 @@ public final class ActionContext {
         );
     }
 
-    private void restoreSlotLockSafe(Window window, int slot, @Nullable Function<ItemStack, ItemProvider> previousVisualizer) {
+    private void restoreSlotLockSafe(Window window, int slot, Function<ItemStack, ItemProvider> previousVisualizer) {
         if (org.bukkit.Bukkit.getServer() == null || org.bukkit.Bukkit.isOwnedByCurrentRegion(player)) {
             restoreSlotLock(window, slot, previousVisualizer);
             return;
@@ -248,7 +274,7 @@ public final class ActionContext {
         }
     }
 
-    private static void restoreSlotLock(Window window, int slot, @Nullable Function<ItemStack, ItemProvider> previousVisualizer) {
+    private static void restoreSlotLock(Window window, int slot, Function<ItemStack, ItemProvider> previousVisualizer) {
         try {
             window.setVisualizerProvider(slot, previousVisualizer);
             window.frozenAt(slot, false);

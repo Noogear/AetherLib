@@ -82,10 +82,23 @@ public final class MathNodeEmitter {
             if (value == 2.0) { emit(b.left(), mv, varEmitter, safeMath); mv.dup2().dmul(); return; }
             if (value == 3.0) { emit(b.left(), mv, varEmitter, safeMath); mv.dup2().dup2().dmul().dmul(); return; }
             if (value == 4.0) { emit(b.left(), mv, varEmitter, safeMath); mv.dup2().dmul().dup2().dmul(); return; }
-            if (value == -1.0) { mv.dconst_1(); emit(b.left(), mv, varEmitter, safeMath); mv.ddiv(); return; }
+            if (value == -1.0) {
+                mv.dconst_1();
+                emit(b.left(), mv, varEmitter, safeMath);
+                if (safeMath) {
+                    mv.invokestatic(MathFunction.CD_FUNCTION, "safeDiv", MethodTypeDesc.of(CD_double, CD_double, CD_double));
+                } else {
+                    mv.ddiv();
+                }
+                return;
+            }
             if (value == 0.5) {
                 emit(b.left(), mv, varEmitter, safeMath);
-                mv.invokestatic(MathFunction.CD_Math, "sqrt", MethodTypeDesc.of(CD_double, CD_double));
+                if (safeMath) {
+                    mv.invokestatic(MathFunction.CD_FUNCTION, "safeSqrt", MethodTypeDesc.of(CD_double, CD_double));
+                } else {
+                    mv.invokestatic(MathFunction.CD_Math, "sqrt", MethodTypeDesc.of(CD_double, CD_double));
+                }
                 return;
             }
             if (Double.isFinite(value) && value == Math.rint(value) && value >= -16.0 && value <= 16.0 && value != 0.0) {
@@ -107,8 +120,16 @@ public final class MathNodeEmitter {
                     exp >>>= 1;
                     if (exp > 0) mv.dload(baseSlot).dup2().dmul().dstore(baseSlot);
                 }
-                if (intExp < 0) mv.dconst_1().dload(accSlot).ddiv();
-                else mv.dload(accSlot);
+                if (intExp < 0) {
+                    mv.dconst_1().dload(accSlot);
+                    if (safeMath) {
+                        mv.invokestatic(MathFunction.CD_FUNCTION, "safeDiv", MethodTypeDesc.of(CD_double, CD_double, CD_double));
+                    } else {
+                        mv.ddiv();
+                    }
+                } else {
+                    mv.dload(accSlot);
+                }
                 return;
             }
         }

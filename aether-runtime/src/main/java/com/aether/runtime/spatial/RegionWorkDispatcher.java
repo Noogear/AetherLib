@@ -47,20 +47,39 @@ public final class RegionWorkDispatcher implements AutoCloseable {
         if (!loadedChunks.isLoaded(key)) {
             return false;
         }
-        ChunkQueue queue = chunkQueues.computeIfAbsent(key, ignored -> new ChunkQueue());
-        queue.tasks.offer(regionTask);
-        scheduleDrain(key, queue);
+        ChunkQueue[] toSchedule = new ChunkQueue[1];
+        chunkQueues.compute(key, (_, existing) -> {
+            if (!acceptingWork.get() || !loadedChunks.isLoaded(key)) {
+                return existing;
+            }
+            ChunkQueue queue = existing != null ? existing : new ChunkQueue();
+            queue.tasks.offer(regionTask);
+            if (queue.scheduled.compareAndSet(false, true)) {
+                toSchedule[0] = queue;
+            }
+            return queue;
+        });
+        if (toSchedule[0] != null) {
+            dispatchDrain(key, toSchedule[0]);
+        }
         return true;
     }
 
-    private void scheduleDrain(ChunkKey key, ChunkQueue queue) {
-        if (!queue.scheduled.compareAndSet(false, true)) {
-            return;
-        }
+    public int queuedChunkCount() {
+        return chunkQueues.size();
+    }
+
+    private void dispatchDrain(ChunkKey key, ChunkQueue queue) {
         World world = Bukkit.getWorld(key.worldName());
         if (world == null || !plugin.isEnabled()) {
-            queue.scheduled.set(false);
-            chunkQueues.remove(key, queue);
+            chunkQueues.computeIfPresent(key, (_, current) -> {
+                if (current == queue) {
+                    current.tasks.clear();
+                    current.scheduled.set(false);
+                    return null;
+                }
+                return current;
+            });
             return;
         }
         Bukkit.getRegionScheduler().execute(plugin, world, key.chunkX(), key.chunkZ(), () -> drainChunk(key, queue));
@@ -84,11 +103,25 @@ public final class RegionWorkDispatcher implements AutoCloseable {
                 }
             }
         } finally {
-            queue.scheduled.set(false);
-            if (!queue.tasks.isEmpty() && acceptingWork.get() && loadedChunks.isLoaded(key)) {
-                scheduleDrain(key, queue);
-            } else if (queue.tasks.isEmpty()) {
-                chunkQueues.remove(key, queue);
+            boolean[] reschedule = {false};
+            chunkQueues.computeIfPresent(key, (_, current) -> {
+                if (current != queue) {
+                    return current;
+                }
+                if (!acceptingWork.get() || !loadedChunks.isLoaded(key)) {
+                    current.tasks.clear();
+                    current.scheduled.set(false);
+                    return null;
+                }
+                if (!current.tasks.isEmpty()) {
+                    reschedule[0] = true;
+                    return current;
+                }
+                current.scheduled.set(false);
+                return null;
+            });
+            if (reschedule[0]) {
+                dispatchDrain(key, queue);
             }
         }
     }

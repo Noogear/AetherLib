@@ -67,3 +67,9 @@ subprojects {
         }
     }
 }
+
+tasks.register("verifyLibrary") {
+    group = "verification"
+    dependsOn(subprojects.filter { it.name != "aether-bom" }.map { it.tasks.named("test") })
+    dependsOn(":aether-plugin:build")
+}

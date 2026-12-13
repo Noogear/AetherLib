@@ -3,7 +3,9 @@ rootProject.name = "AetherLib"
 include(
     "aether-bom",
     "aether-runtime",
+    "aether-kernel",
     "aether-text",
+    "aether-hook",
     "aether-config",
     "aether-protection",
     "aether-extension",

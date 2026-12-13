@@ -103,8 +103,6 @@ import java.util.function.IntPredicate;
 import java.util.stream.IntStream;
 
 public final class AdvancementEngine implements AdvancementService, Listener, AutoCloseable {
-    private static final boolean ECONOMY_PRESENT = isClassPresent("com.aether.economy.ledger.EconomyLedgerService");
-
     private record Definition(AdvancementPack pack, Settings settings) {}
 
     private record RefreshRequest(boolean toast, boolean projections) {
@@ -128,6 +126,9 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
     private final @Nullable LKeyProjectionHub projections;
     private final ObjectiveRegistry objectives;
     private final TeamPolicyRegistry teamPolicies = new TeamPolicyRegistry();
+    private final InteractiveObjectiveExecutor interactiveExecutor;
+    private final AdvancementClaimCoordinator claimCoordinator;
+    private final AdvancementScopeLifecycle scopeLifecycle;
 
     private final Map<Object, Definition> packs = new LinkedHashMap<>();
     private final Map<Object, AutoCloseable> packHandles = new HashMap<>();
@@ -199,6 +200,9 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         this.teamLeaderboards.put(ScopeType.ISLAND, TeamLeaderboard.EMPTY);
         this.teamLeaderboards.put(ScopeType.TEAM, TeamLeaderboard.EMPTY);
         this.rewards = new RewardClaimService(host, storage, scopes, teamPolicies, delivery, actionLibrary::enrich);
+        this.interactiveExecutor = new InteractiveObjectiveExecutor(this, host, storage);
+        this.claimCoordinator = new AdvancementClaimCoordinator(this, host, storage, rewards, actionLibrary, bridge, messages);
+        this.scopeLifecycle = new AdvancementScopeLifecycle(this, host, storage, scopes, scheduler);
 
         var channels = bus.registrar(host);
         engineHandles.add(channels.declare(InteractiveTriggerChannel.CHECKMARK));
@@ -210,7 +214,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
 
         registerActionWords();
 
-        engineHandles.add(scopes.listen(host, this::onScopeEvent));
+        engineHandles.add(scopes.listen(host, scopeLifecycle::onScopeEvent));
 
         if (attachServerHooks && host.getServer() != null) {
             this.maintenance = scheduler.runAsyncTimer(_ -> maintain(), 2, 2, TimeUnit.SECONDS);
@@ -518,7 +522,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         return override != null ? override : node.enabled();
     }
 
-    private boolean isNodeEffectivelyEnabled(Catalog snapshot, AdvancementNodeDef node) {
+    boolean isNodeEffectivelyEnabled(Catalog snapshot, AdvancementNodeDef node) {
         var tab = snapshot.tabs().get(node.tabId());
         if (tab == null || !isTabEnabled(tab)) return false;
         Boolean override = enabledOverrides.get(node.id());
@@ -630,7 +634,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         advance(player, node, owner, ref.index(), Math.max(0.0, value), replace, toast, null);
     }
 
-    private boolean allowsTeamContribution(AdvancementNodeDef node, Owner owner, UUID playerId) {
+    boolean allowsTeamContribution(AdvancementNodeDef node, Owner owner, UUID playerId) {
         if (owner.type() != ScopeType.ISLAND && owner.type() != ScopeType.TEAM) return true;
         var policy = teamPolicies.find(owner.type()).orElse(null);
         if (policy == null) return true;
@@ -657,14 +661,14 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         return signal.amount();
     }
 
-    private boolean requirements(AdvancementNodeDef node, Player player, EvalContext context) {
+    boolean requirements(AdvancementNodeDef node, Player player, EvalContext context) {
         var tab = catalog.tabs().get(node.tabId());
         return tab != null && isTabEnabled(tab) && isEnabled(node)
                 && (tab.permission().isBlank() || player.hasPermission(tab.permission()))
                 && tab.requirements().test(context) && node.rules().requirements().test(context);
     }
 
-    private boolean advance(Player player, AdvancementNodeDef node, Owner owner, int index, double delta,
+    boolean advance(Player player, AdvancementNodeDef node, Owner owner, int index, double delta,
                             boolean replace, boolean toast, @Nullable IntPredicate payment) {
         boolean[] changed = {false, false};
         double[] values = {0.0, 0.0};
@@ -700,7 +704,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         return changed[0];
     }
 
-    private void onProgressChanged(@Nullable Player player, AdvancementNodeDef node, Owner owner,
+    void onProgressChanged(@Nullable Player player, AdvancementNodeDef node, Owner owner,
                                    int objectiveIndex, double previousValue, double newValue,
                                    boolean completed, long now, boolean toast) {
         boolean async = PaperRuntime.isCurrentThreadAsync();
@@ -785,12 +789,12 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
                 player, tab, tabOwner.type(), tabOwner.scopeKey(), PaperRuntime.isCurrentThreadAsync()));
     }
 
-    private EvalContext hookContext(Player player, AdvancementNodeDef node, Owner owner) {
+    EvalContext hookContext(Player player, AdvancementNodeDef node, Owner owner) {
         return actionLibrary.enrich(new RewardClaimService.ScopedContext(
                 host, player, node.id(), owner, Map.of(RewardClaimService.SCOPE_KEY, owner.scopeKey())));
     }
 
-    private void runDeny(Player player, AdvancementNodeDef node, @Nullable Owner owner) {
+    void runDeny(Player player, AdvancementNodeDef node, @Nullable Owner owner) {
         if (node.onDeny().isEmpty()) return;
         Owner effective = owner != null ? owner : new Owner(ScopeType.PLAYER, player.getUniqueId());
         node.onDeny().execute(hookContext(player, node, effective));
@@ -798,345 +802,12 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
 
     @Override
     public boolean interact(Player player, String nodeId, int index) {
-        var snapshot = catalog;
-        var node = snapshot.nodes().get(nodeId);
-        UUID id = player.getUniqueId();
-        if (node == null || !isNodeEffectivelyEnabled(snapshot, node)
-                || index < 0 || index >= node.objectives().size()
-                || !parentsComplete(snapshot, node, id)) {
-            return false;
-        }
-        var owner = owner(node, id);
-        if (owner == null) return false;
-        var ctx = hookContext(player, node, owner);
-        if (!requirements(node, player, ctx) || !allowsTeamContribution(node, owner, id)) {
-            runDeny(player, node, owner);
-            return false;
-        }
-        var progress = storage.progress(owner, node.id());
-        if (progress != null && progress.done()) return false;
-        var objective = node.objectives().get(index);
-        double current = progress == null ? 0.0 : progress.current(index);
-        double remaining = objective.target() - current;
-        if (remaining <= 0) return false;
-
-        return switch (objective.triggerId()) {
-            case InteractiveTriggerChannel.CHECKMARK -> {
-                var signal = InteractiveTriggerChannel.checkmark(player, node.objectiveId(index));
-                if (!ObjectiveMatcher.matches(objective, signal, signal)) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                yield advance(player, node, owner, index, objective.target(), false, true, null);
-            }
-            case InteractiveTriggerChannel.SUBMIT_ITEM -> {
-                var matcher = ItemMatcher.parseObject(objective.params().get("item"));
-                boolean consume = !Boolean.FALSE.equals(objective.params().get("consume"));
-                int needed = (int) Math.ceil(remaining);
-                int available = InventoryOps.count(player.getInventory(), matcher, needed);
-                if (available <= 0 || (!consume && available < needed)) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                var signal = InteractiveTriggerChannel.submit(player, node.objectiveId(index),
-                        String.valueOf(objective.params().get("item")), available);
-                if (!ObjectiveMatcher.matches(objective, signal, signal)) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                yield advance(player, node, owner, index, available, false, true,
-                        consume ? count -> InventoryOps.take(player.getInventory(), matcher, count) : null);
-            }
-            case InteractiveTriggerChannel.SUBMIT_EXP -> {
-                boolean consume = !Boolean.FALSE.equals(objective.params().get("consume"));
-                boolean levels = isLevelExpUnit(objective.params());
-                int needed = (int) Math.ceil(remaining);
-                int available = levels ? player.getLevel() : player.calculateTotalExperiencePoints();
-                int take = Math.min(available, needed);
-                if (take <= 0 || (!consume && available < needed)) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                var signal = InteractiveTriggerChannel.submitExp(player, node.objectiveId(index), take);
-                if (!ObjectiveMatcher.matches(objective, signal, signal)) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                yield advance(player, node, owner, index, take, false, true,
-                        consume ? count -> deductExp(player, count, levels) : null);
-            }
-            case InteractiveTriggerChannel.SUBMIT_CURRENCY -> {
-                if (!ECONOMY_PRESENT) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                String currencyKey = objective.params().get("currency") instanceof String s && !s.isBlank() ? s : null;
-                boolean consume = !Boolean.FALSE.equals(objective.params().get("consume"));
-                var check = new EconomyBridge.CurrencyCheck(currencyKey, BigDecimal.valueOf(remaining));
-                if (!EconomyBridge.hasAllCurrencies(host, player, List.of(check))) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                var signal = InteractiveTriggerChannel.submitCurrency(player, node.objectiveId(index), currencyKey, remaining);
-                if (!ObjectiveMatcher.matches(objective, signal, signal)) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                if (consume && !EconomyBridge.deductAllCurrencies(host, player, List.of(check), "adv:" + node.id())) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                yield advance(player, node, owner, index, remaining, false, true, null);
-            }
-            case InteractiveTriggerChannel.NEARBY_SCAN -> {
-                NearbyScanHook hook = objectives.nearbyScanHook();
-                if (hook == null || !hook.scan(player, objective.params())) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                var signal = InteractiveTriggerChannel.nearbyScan(player, node.objectiveId(index));
-                if (!ObjectiveMatcher.matches(objective, signal, signal)) {
-                    runDeny(player, node, owner);
-                    yield false;
-                }
-                yield advance(player, node, owner, index, objective.target(), false, true, null);
-            }
-            default -> false;
-        };
+        return interactiveExecutor.interact(player, nodeId, index);
     }
 
     @Override
     public boolean interactAllAtomic(Player player, String nodeId) {
-        var snapshot = catalog;
-        var node = snapshot.nodes().get(nodeId);
-        UUID id = player.getUniqueId();
-        if (node == null || !isNodeEffectivelyEnabled(snapshot, node) || !parentsComplete(snapshot, node, id)) {
-            return false;
-        }
-        var owner = owner(node, id);
-        if (owner == null) return false;
-        var ctx = hookContext(player, node, owner);
-        if (!requirements(node, player, ctx) || !allowsTeamContribution(node, owner, id)) {
-            runDeny(player, node, owner);
-            return false;
-        }
-
-        record ItemDeduction(ItemMatcher matcher, int amount, boolean consume) {}
-        synchronized (lock(owner)) {
-            if (!owner.equals(owner(node, id))) return false;
-            var old = storage.progress(owner, node.id());
-            if (old != null && old.done()) return false;
-
-            var objectivesList = node.objectives();
-            var itemDeductions = new ArrayList<ItemDeduction>();
-            var currencyChecks = new ArrayList<EconomyBridge.CurrencyCheck>();
-            var currencyConsumes = new ArrayList<EconomyBridge.CurrencyCheck>();
-            int totalExpPointsNeeded = 0;
-            int totalExpPointsConsume = 0;
-            int totalExpLevelsNeeded = 0;
-            int totalExpLevelsConsume = 0;
-            var nearbyParams = new ArrayList<Map<String, Object>>();
-            var activeIndices = new ArrayList<Integer>();
-
-            for (int i = 0; i < objectivesList.size(); i++) {
-                var spec = objectivesList.get(i);
-                double cur = old == null ? 0.0 : old.current(i);
-                if (cur >= spec.target()) continue;
-                if (!InteractiveTriggerChannel.isInteractive(spec.triggerId())) {
-                    runDeny(player, node, owner);
-                    return false;
-                }
-                double rem = spec.target() - cur;
-                boolean consume = !Boolean.FALSE.equals(spec.params().get("consume"));
-                TriggerSignal signal;
-                switch (spec.triggerId()) {
-                    case InteractiveTriggerChannel.CHECKMARK -> {
-                        signal = InteractiveTriggerChannel.checkmark(player, node.objectiveId(i));
-                    }
-                    case InteractiveTriggerChannel.SUBMIT_ITEM -> {
-                        int needed = (int) Math.ceil(rem);
-                        var matcher = ItemMatcher.parseObject(spec.params().get("item"));
-                        itemDeductions.add(new ItemDeduction(matcher, needed, consume));
-                        signal = InteractiveTriggerChannel.submit(player, node.objectiveId(i),
-                                String.valueOf(spec.params().get("item")), needed);
-                    }
-                    case InteractiveTriggerChannel.SUBMIT_EXP -> {
-                        int needed = (int) Math.ceil(rem);
-                        if (isLevelExpUnit(spec.params())) {
-                            totalExpLevelsNeeded += needed;
-                            if (consume) totalExpLevelsConsume += needed;
-                        } else {
-                            totalExpPointsNeeded += needed;
-                            if (consume) totalExpPointsConsume += needed;
-                        }
-                        signal = InteractiveTriggerChannel.submitExp(player, node.objectiveId(i), needed);
-                    }
-                    case InteractiveTriggerChannel.SUBMIT_CURRENCY -> {
-                        if (!ECONOMY_PRESENT) {
-                            runDeny(player, node, owner);
-                            return false;
-                        }
-                        String currencyKey = spec.params().get("currency") instanceof String s && !s.isBlank() ? s : null;
-                        var check = new EconomyBridge.CurrencyCheck(currencyKey, BigDecimal.valueOf(rem));
-                        currencyChecks.add(check);
-                        if (consume) currencyConsumes.add(check);
-                        signal = InteractiveTriggerChannel.submitCurrency(player, node.objectiveId(i), currencyKey, rem);
-                    }
-                    case InteractiveTriggerChannel.NEARBY_SCAN -> {
-                        nearbyParams.add(spec.params());
-                        signal = InteractiveTriggerChannel.nearbyScan(player, node.objectiveId(i));
-                    }
-                    default -> {
-                        runDeny(player, node, owner);
-                        return false;
-                    }
-                }
-                if (!ObjectiveMatcher.matches(spec, signal, signal)) {
-                    runDeny(player, node, owner);
-                    return false;
-                }
-                activeIndices.add(i);
-            }
-            if (activeIndices.isEmpty()) return false;
-
-            // Preflight items on a simulated inventory copy (handles duplicate/overlapping item objectives!)
-            if (!itemDeductions.isEmpty()) {
-                ItemStack[] rawContents = player.getInventory().getStorageContents();
-                ItemStack[] sim = new ItemStack[rawContents.length];
-                for (int i = 0; i < rawContents.length; i++) {
-                    sim[i] = rawContents[i] == null ? null : rawContents[i].clone();
-                }
-                for (var req : itemDeductions) {
-                    if (!simulateTake(sim, req.matcher, req.amount, req.consume)) {
-                        runDeny(player, node, owner);
-                        return false;
-                    }
-                }
-            }
-            // Preflight EXP
-            if (totalExpPointsNeeded > 0 && player.calculateTotalExperiencePoints() < totalExpPointsNeeded) {
-                runDeny(player, node, owner);
-                return false;
-            }
-            if (totalExpLevelsNeeded > 0 && player.getLevel() < totalExpLevelsNeeded) {
-                runDeny(player, node, owner);
-                return false;
-            }
-            // Preflight Currency
-            if (!currencyChecks.isEmpty() && !EconomyBridge.hasAllCurrencies(host, player, currencyChecks)) {
-                runDeny(player, node, owner);
-                return false;
-            }
-            // Preflight Nearby Scan
-            if (!nearbyParams.isEmpty()) {
-                NearbyScanHook hook = objectives.nearbyScanHook();
-                if (hook == null) {
-                    runDeny(player, node, owner);
-                    return false;
-                }
-                for (var params : nearbyParams) {
-                    if (!hook.scan(player, params)) {
-                        runDeny(player, node, owner);
-                        return false;
-                    }
-                }
-            }
-
-            // Commit phase: currency first (atomic), then exp, then items
-            if (!currencyConsumes.isEmpty()
-                    && !EconomyBridge.deductAllCurrencies(host, player, currencyConsumes, "adv:" + node.id())) {
-                runDeny(player, node, owner);
-                return false;
-            }
-            if (totalExpPointsConsume > 0 && !deductExp(player, totalExpPointsConsume, false)) {
-                runDeny(player, node, owner);
-                return false;
-            }
-            if (totalExpLevelsConsume > 0 && !deductExp(player, totalExpLevelsConsume, true)) {
-                runDeny(player, node, owner);
-                return false;
-            }
-            for (var req : itemDeductions) {
-                if (req.consume && !InventoryOps.take(player.getInventory(), req.matcher, req.amount)) {
-                    runDeny(player, node, owner);
-                    return false;
-                }
-            }
-
-            long now = System.currentTimeMillis();
-            double[] beforeVals = new double[objectivesList.size()];
-            double[] afterVals = new double[objectivesList.size()];
-            boolean[] completed = {false};
-            storage.update(owner, node.id(), prev -> {
-                var criteria = new ArrayList<Double>(objectivesList.size());
-                for (int i = 0; i < objectivesList.size(); i++) {
-                    double b = prev == null ? 0.0 : prev.current(i);
-                    beforeVals[i] = b;
-                    criteria.add(b);
-                }
-                for (int idx : activeIndices) {
-                    double t = objectivesList.get(idx).target();
-                    criteria.set(idx, t);
-                    afterVals[idx] = t;
-                }
-                completed[0] = node.goalsComplete(criteria);
-                return new Progress(criteria, completed[0] ? now : 0, completed[0] ? id : null,
-                        prev == null ? 1 : prev.version() + 1);
-            });
-            double totalContributed = 0.0;
-            for (int idx : activeIndices) {
-                totalContributed += Math.max(0.0, afterVals[idx] - beforeVals[idx]);
-            }
-            if (totalContributed > 0 && (node.trackContributions() || node.claimPolicy() == ClaimPolicy.CONTRIBUTED_MIN)) {
-                storage.addContribution(owner, node.id(), id, totalContributed);
-            }
-            int lastIdx = activeIndices.getLast();
-            for (int i = 0; i < activeIndices.size() - 1; i++) {
-                int idx = activeIndices.get(i);
-                PaperRuntime.callEvent(new AdvancementProgressEvent(
-                        player, node, owner.type(), owner.scopeKey(), idx,
-                        beforeVals[idx], afterVals[idx], objectivesList.get(idx).target(),
-                        PaperRuntime.isCurrentThreadAsync()));
-            }
-            onProgressChanged(player, node, owner, lastIdx, beforeVals[lastIdx], afterVals[lastIdx],
-                    completed[0], now, true);
-            return true;
-        }
-    }
-
-    private static boolean simulateTake(ItemStack[] sim, ItemMatcher matcher, int needed, boolean consume) {
-        int remaining = needed;
-        for (int i = 0; i < sim.length && remaining > 0; i++) {
-            ItemStack stack = sim[i];
-            if (stack == null || stack.isEmpty() || !matcher.matches(stack)) continue;
-            int take = Math.min(remaining, stack.getAmount());
-            remaining -= take;
-            if (consume) {
-                int left = stack.getAmount() - take;
-                if (left <= 0) sim[i] = null;
-                else stack.setAmount(left);
-            }
-        }
-        return remaining == 0;
-    }
-
-    private static boolean isLevelExpUnit(Map<String, Object> params) {
-        Object unit = params.get("unit");
-        return unit != null && ("level".equalsIgnoreCase(unit.toString()) || "levels".equalsIgnoreCase(unit.toString()));
-    }
-
-    private static boolean deductExp(Player player, int amount, boolean levels) {
-        if (amount <= 0) return true;
-        if (levels) {
-            int current = player.getLevel();
-            if (current < amount) return false;
-            player.setLevel(current - amount);
-            return true;
-        }
-        int total = player.calculateTotalExperiencePoints();
-        if (total < amount) return false;
-        player.setExperienceLevelAndProgress(total - amount);
-        return true;
+        return interactiveExecutor.interactAllAtomic(player, nodeId);
     }
 
     private void notifyOwner(Owner owner, @Nullable Player actor, boolean toast, boolean completed) {
@@ -1186,7 +857,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         };
     }
 
-    private @Nullable Owner tabOwner(AdvancementTabDef tab, UUID playerId) {
+    @Nullable Owner tabOwner(AdvancementTabDef tab, UUID playerId) {
         return switch (tab.defaultScope()) {
             case PLAYER, SERVER -> new Owner(ScopeType.PLAYER, playerId);
             case ISLAND, TEAM -> {
@@ -1196,7 +867,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         };
     }
 
-    private boolean parentsComplete(Catalog snapshot, AdvancementNodeDef node, UUID player) {
+    boolean parentsComplete(Catalog snapshot, AdvancementNodeDef node, UUID player) {
         int needed = node.rules().minParents();
         if (needed == 0) return true;
         for (String parent : node.parents()) {
@@ -1248,138 +919,39 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
 
     @Override
     public ClaimOutcome claimAll(Player player) {
-        return autoClaim(player, true, false, false);
+        return claimCoordinator.autoClaim(player, true, false, false);
     }
 
     @Override
     public ClaimOutcome claimNode(Player player, String nodeId) {
-        var node = catalog.nodes().get(nodeId);
-        if (node == null) return new ClaimOutcome(0, 0);
-        UUID id = player.getUniqueId();
-        int[] totals = new int[2];
-        claimView(player, view(id, node), true, totals);
-
-        // Also check tab completion reward for this node's tab and attained point milestones
-        var tab = catalog.tabs().get(node.tabId());
-        if (tab != null && !tab.rewards().isEmpty() && isTabEnabled(tab) && isTabCompleted(tab, id)) {
-            claimTabReward(player, tab, true, totals);
-        }
-        int points = totalPoints(id);
-        claimMilestones(player, points, true, totals);
-
-        if (totals[0] > 0 || totals[1] > 0) refreshSnapshot(player);
-        return new ClaimOutcome(totals[0], totals[1]);
+        return claimCoordinator.claimNode(player, nodeId);
     }
 
-    private int totalPoints(UUID playerId) {
-        int points = 0;
-        for (var node : catalog.nodes().values()) {
-            if (!isEnabled(node)) continue;
-            var progress = storage.progress(owner(node, playerId), node.id());
-            if (progress != null && progress.done()) {
-                points = Math.clamp((long) points + node.points(), 0, Integer.MAX_VALUE);
-            }
-        }
-        return points;
-    }
-
-    private boolean isTabCompleted(AdvancementTabDef tab, UUID playerId) {
-        var tabNodes = catalog.tabNodes().getOrDefault(tab.id(), List.of());
-        boolean anyEnabled = false;
-        for (var n : tabNodes) {
-            if (!isEnabled(n)) continue;
-            anyEnabled = true;
-            if (!done(playerId, n.id())) return false;
-        }
-        return anyEnabled;
-    }
-
-    private ClaimOutcome autoClaim(Player player, boolean manual, boolean notifyClaimed, boolean notifyOverflow) {
-        UUID id = player.getUniqueId();
-        int[] totals = new int[2];
-        int points = 0;
-        var completedTabs = new HashMap<String, Boolean>();
-        for (var view : nodes(id)) {
-            var node = view.node();
-            var tab = catalog.tabs().get(node.tabId());
-            if (tab != null && !tab.rewards().isEmpty() && isEnabled(node)) {
-                completedTabs.merge(tab.id(), view.done(), (left, right) -> left && right);
-            }
-            if (view.done() && isEnabled(node)) {
-                points = Math.clamp((long) points + node.points(), 0, Integer.MAX_VALUE);
-            }
-            claimView(player, view, manual, totals);
-        }
-        for (var entry : completedTabs.entrySet()) {
-            if (!entry.getValue()) continue;
-            var tab = catalog.tabs().get(entry.getKey());
-            if (tab == null || !isTabEnabled(tab)) continue;
-            claimTabReward(player, tab, manual, totals);
-        }
-        claimMilestones(player, points, manual, totals);
-        if (totals[0] > 0 || totals[1] > 0) refreshSnapshot(player);
-        if (notifyClaimed && totals[0] > 0 && messages != null) {
-            messages.sendArgs(player, "advancement.claimed", "count", totals[0]);
-        }
-        if (notifyOverflow && totals[1] > 0 && messages != null) {
-            messages.sendArgs(player, "advancement.overflow", "count", totals[1]);
-        }
-        return new ClaimOutcome(totals[0], totals[1]);
-    }
-
-    private void claimTabReward(Player player, AdvancementTabDef tab, boolean manual, int[] totals) {
-        var context = actionLibrary.enrich(EvalContext.of(host, player));
-        if ((!tab.permission().isBlank() && !player.hasPermission(tab.permission()))
-                || !tab.requirements().test(context)) {
-            return;
-        }
-        UUID id = player.getUniqueId();
-        Owner tabOwner = tabOwner(tab, id);
-        Component title = bridge != null ? bridge.render(player, tab.title()) : Component.text(tab.title());
-        var result = rewards.claimTab(player, tab, tabOwner, title, settings.claimMode(), settings.overflowChannel(),
-                manual, () -> catalog.tabs().get(tab.id()) == tab && isTabEnabled(tab) && isTabCompleted(tab, id));
-        recordClaimResult(result, manual, settings.claimMode(), totals);
-    }
-
-    private void claimMilestones(Player player, int attained, boolean manual, int[] totals) {
-        for (PointMilestoneDef milestone : catalog.milestones()) {
-            if (milestone.points() > attained) break;
-            Component title = bridge != null ? bridge.render(player, milestone.title()) : Component.text(milestone.title());
-            var result = rewards.milestone(player, milestone.claimKey(), title,
-                    milestone.claimMode(), milestone.overflowChannel(), milestone.rewards(), manual,
-                    () -> attained >= milestone.points());
-            recordClaimResult(result, manual, milestone.claimMode(), totals);
-        }
-    }
-
-    private void claimView(Player player, NodeView view, boolean manual, int[] totals) {
-        var node = view.node();
-        if (view.owner() == null) return;
-        Component title = bridge != null
-                ? bridge.render(player, node.title(), node.templateVars())
-                : Component.text(node.title());
-        if (view.playerClaim()) {
-            recordClaimResult(rewards.claim(player, node, view.owner(), title, false, manual), manual, node.claimMode(), totals);
-        }
-        if (view.teamClaim()) {
-            recordClaimResult(rewards.claim(player, node, view.owner(), title, true, manual), manual, node.claimMode(), totals);
-        }
+    ClaimOutcome autoClaim(Player player, boolean manual, boolean notifyClaimed, boolean notifyOverflow) {
+        return claimCoordinator.autoClaim(player, manual, notifyClaimed, notifyOverflow);
     }
 
     static void recordClaimResult(DeliveryResult result, boolean manual, ClaimMode mode, int[] totals) {
-        if (result == DeliveryResult.DELIVERED) {
-            totals[0]++;
-        } else if (result == DeliveryResult.QUEUED_CLAIM_BOX
-                || (result == DeliveryResult.DEFERRED_CLAIM_BOX && (manual || mode == ClaimMode.AUTO))) {
-            totals[1]++;
-        }
+        AdvancementClaimCoordinator.recordClaimResult(result, manual, mode, totals);
+    }
+
+    Settings currentSettings() {
+        return settings;
+    }
+
+    boolean isClosed() {
+        return closed;
+    }
+
+    void clearPlayerInterest(UUID playerId) {
+        playerInterest.remove(playerId);
     }
 
     public void requestRefresh(Player player, boolean toast) {
         requestRefresh(player, toast, false);
     }
 
-    private void requestRefresh(Player player, boolean toast, boolean includeProjections) {
+    void requestRefresh(Player player, boolean toast, boolean includeProjections) {
         if (closed) return;
         if (Bukkit.getServer() == null) {
             refresh(player, toast, includeProjections);
@@ -1407,7 +979,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         refresh(player, toast, false);
     }
 
-    private void refresh(Player player, boolean toast, boolean includeProjections) {
+    void refresh(Player player, boolean toast, boolean includeProjections) {
         var definition = catalog;
         UUID id = player.getUniqueId();
         var all = new ArrayList<NodeView>(definition.nodes().size());
@@ -1424,7 +996,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         if (includeProjections) syncProjections(player, showToast);
     }
 
-    private void refreshSnapshot(Player player) {
+    void refreshSnapshot(Player player) {
         var definition = catalog;
         UUID id = player.getUniqueId();
         var all = new ArrayList<NodeView>(definition.nodes().size());
@@ -1675,163 +1247,23 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
 
     @Override
     public CompletableFuture<Void> resetScope(ScopeType scope, Object scopeKey, ResetOptions options) {
-        Objects.requireNonNull(scope, "scope");
-        Objects.requireNonNull(scopeKey, "scopeKey");
-        Objects.requireNonNull(options, "options");
-        Object normalized = ScopedStateStore.normalizeScopeKey(scope, scopeKey);
-        var owner = new Owner(scope, normalized);
-        var future = new CompletableFuture<Void>();
-        runAsyncOrInline(() -> {
-            try {
-                synchronized (lock(owner)) {
-                    storage.reset(owner, options);
-                }
-                PaperRuntime.callEvent(new AdvancementResetEvent(scope, normalized, options,
-                        PaperRuntime.isCurrentThreadAsync()));
-                refreshScopeMembers(scope, normalized);
-                future.complete(null);
-            } catch (SQLException | RuntimeException error) {
-                future.completeExceptionally(error);
-            }
-        });
-        return future;
+        return scopeLifecycle.resetScope(scope, scopeKey, options);
     }
 
     @Override
     public CompletableFuture<Void> resetClaims(String claimScope, Object claimerKey, @Nullable String nodeId) {
-        Objects.requireNonNull(claimScope, "claimScope");
-        Objects.requireNonNull(claimerKey, "claimerKey");
-        Object normalized = Claim.normalizeClaimerKey(claimScope, claimerKey);
-        var future = new CompletableFuture<Void>();
-        runAsyncOrInline(() -> {
-            try {
-                storage.clearClaims(claimScope, normalized, nodeId);
-                if (Bukkit.getServer() != null) {
-                    if ("PLAYER".equals(claimScope) || "MILESTONE".equals(claimScope)) {
-                        if (normalized instanceof UUID uuid) {
-                            Player online = Bukkit.getPlayer(uuid);
-                            if (online != null) requestRefresh(online, false, false);
-                        }
-                    } else if ("ISLAND".equals(claimScope)) {
-                        refreshScopeMembers(ScopeType.ISLAND, normalized);
-                    } else if ("TEAM".equals(claimScope)) {
-                        refreshScopeMembers(ScopeType.TEAM, normalized);
-                    }
-                }
-                future.complete(null);
-            } catch (SQLException | RuntimeException error) {
-                future.completeExceptionally(error);
-            }
-        });
-        return future;
-    }
-
-    private void onScopeEvent(ScopeRegistry.ScopeEvent event) {
-        if (closed) return;
-        switch (event.change()) {
-            case JOINED -> {
-                if (event.playerId() != null) memberChanged(event.playerId());
-            }
-            case LEFT -> {
-                UUID leavingPlayer = event.playerId();
-                var affectedNodes = new ArrayList<AdvancementNodeDef>();
-                for (var node : catalog.nodes().values()) {
-                    if (node.scope() == event.scope() && node.leavePolicy() != MemberLeavePolicy.KEEP) {
-                        affectedNodes.add(node);
-                    }
-                }
-                if (!affectedNodes.isEmpty()) {
-                    var owner = new Owner(event.scope(), event.scopeKey());
-                    runAsyncOrInline(() -> {
-                        try {
-                            for (var node : affectedNodes) {
-                                boolean shouldReset = switch (node.leavePolicy()) {
-                                    case KEEP -> false;
-                                    case RESET_ALWAYS -> true;
-                                    case RESET_IF_INCOMPLETE -> {
-                                        var prog = storage.progress(owner, node.id());
-                                        yield prog != null && !prog.done();
-                                    }
-                                };
-                                if (shouldReset) {
-                                    synchronized (lock(owner)) {
-                                        storage.reset(owner, ResetOptions.node(node.id(), false));
-                                    }
-                                    PaperRuntime.callEvent(new AdvancementResetEvent(
-                                            owner.type(), owner.scopeKey(), ResetOptions.node(node.id(), false),
-                                            PaperRuntime.isCurrentThreadAsync()));
-                                }
-                            }
-                            refreshScopeMembers(event.scope(), event.scopeKey());
-                        } catch (SQLException | RuntimeException error) {
-                            host.getSLF4JLogger().warn("Failed to apply leave policy for {}", event, error);
-                        }
-                    });
-                }
-                if (leavingPlayer != null) memberChanged(leavingPlayer);
-            }
-            case RESET, DELETED -> {
-                var nodesToReset = new ArrayList<AdvancementNodeDef>();
-                boolean hasKeepNode = false;
-                for (var node : catalog.nodes().values()) {
-                    if (node.scope() != event.scope()) continue;
-                    if (node.disbandPolicy() == TeamDisbandPolicy.KEEP) {
-                        hasKeepNode = true;
-                    } else {
-                        nodesToReset.add(node);
-                    }
-                }
-                if (!hasKeepNode) {
-                    resetScope(event.scope(), event.scopeKey(), ResetOptions.all());
-                } else {
-                    var owner = new Owner(event.scope(), event.scopeKey());
-                    runAsyncOrInline(() -> {
-                        try {
-                            for (var node : nodesToReset) {
-                                var opts = ResetOptions.node(node.id(), false);
-                                synchronized (lock(owner)) {
-                                    storage.reset(owner, opts);
-                                }
-                                PaperRuntime.callEvent(new AdvancementResetEvent(
-                                        owner.type(), owner.scopeKey(), opts, PaperRuntime.isCurrentThreadAsync()));
-                            }
-                            refreshScopeMembers(event.scope(), event.scopeKey());
-                        } catch (SQLException | RuntimeException error) {
-                            host.getSLF4JLogger().warn("Failed to apply disband policy for {}", event, error);
-                        }
-                    });
-                }
-            }
-        }
-    }
-
-    private void refreshScopeMembers(ScopeType scope, Object scopeKey) {
-        if (Bukkit.getServer() == null) return;
-        for (UUID memberId : scopes.onlineMembers(scope, scopeKey)) {
-            playerInterest.remove(memberId);
-            memberChanged(memberId);
-        }
+        return scopeLifecycle.resetClaims(claimScope, claimerKey, nodeId);
     }
 
     public void memberChanged(UUID playerId) {
-        playerInterest.remove(playerId);
-        if (Bukkit.getServer() == null) return;
-        var online = Bukkit.getPlayer(playerId);
-        if (online != null) {
-            scheduler.runForEntity(online, () -> {
-                if (closed || !online.isOnline()) return;
-                scan(online);
-                refresh(online, false, false);
-                autoClaim(online, false, false, false);
-            }, null);
-        }
+        scopeLifecycle.memberChanged(playerId);
     }
 
-    private Object lock(Object key) {
+    Object lock(Object key) {
         return persistenceLocks.get(Math.floorMod(key.hashCode(), persistenceLocks.size()));
     }
 
-    private void runAsyncOrInline(Runnable task) {
+    void runAsyncOrInline(Runnable task) {
         if (Bukkit.getServer() != null) {
             scheduler.runAsync(task);
         } else {
@@ -1911,87 +1343,5 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         refreshes.clear();
         playerInterest.clear();
         enabledOverrides.clear();
-    }
-
-    private static boolean isClassPresent(String name) {
-        try {
-            Class.forName(name, false, AdvancementEngine.class.getClassLoader());
-            return true;
-        } catch (ClassNotFoundException | LinkageError missing) {
-            return false;
-        }
-    }
-
-    /** Optional bridge to {@code aether-economy}; class-loaded only when {@code ECONOMY_PRESENT} is true. */
-    private static final class EconomyBridge {
-        record CurrencyCheck(@Nullable String currencyKey, BigDecimal amount) {}
-
-        private static @Nullable com.aether.economy.ledger.CurrencySpec resolveCurrency(
-                com.aether.economy.ledger.EconomyLedgerService ledger,
-                @Nullable String currencyKey
-        ) {
-            if (currencyKey == null) return ledger.currencies().primary();
-            return ledger.currencies().find(currencyKey).orElse(null);
-        }
-
-        private static @Nullable Map<com.aether.economy.ledger.CurrencySpec, Long> aggregate(
-                com.aether.economy.ledger.EconomyLedgerService ledger,
-                List<CurrencyCheck> checks
-        ) {
-            var totals = new LinkedHashMap<com.aether.economy.ledger.CurrencySpec, Long>();
-            for (var check : checks) {
-                var spec = resolveCurrency(ledger, check.currencyKey());
-                if (spec == null) return null;
-                long minor;
-                try {
-                    minor = check.amount().movePointRight(spec.scale()).longValueExact();
-                } catch (ArithmeticException overflow) {
-                    return null;
-                }
-                if (minor <= 0) return null;
-                totals.merge(spec, minor, Math::addExact);
-            }
-            return totals;
-        }
-
-        static boolean hasAllCurrencies(Plugin host, Player player, List<CurrencyCheck> checks) {
-            if (host.getServer() == null) return false;
-            var ledger = host.getServer().getServicesManager().load(com.aether.economy.ledger.EconomyLedgerService.class);
-            if (ledger == null) return false;
-            var totals = aggregate(ledger, checks);
-            if (totals == null) return false;
-            var account = com.aether.economy.ledger.AccountId.player(player.getUniqueId());
-            for (var entry : totals.entrySet()) {
-                if (ledger.balanceMinor(account, entry.getKey().id()) < entry.getValue()) return false;
-            }
-            return true;
-        }
-
-        static boolean deductAllCurrencies(Plugin host, Player player, List<CurrencyCheck> checks, String reason) {
-            if (host.getServer() == null) return false;
-            var ledger = host.getServer().getServicesManager().load(com.aether.economy.ledger.EconomyLedgerService.class);
-            if (ledger == null) return false;
-            var totals = aggregate(ledger, checks);
-            if (totals == null || totals.isEmpty()) return false;
-            UUID playerId = player.getUniqueId();
-            var playerAccount = com.aether.economy.ledger.AccountId.player(playerId);
-            var sink = com.aether.economy.ledger.AccountId.taxSink("aether-advancement");
-            var legs = new ArrayList<com.aether.economy.ledger.LedgerLeg>(totals.size() * 2);
-            for (var entry : totals.entrySet()) {
-                var spec = entry.getKey();
-                long minor = entry.getValue();
-                legs.add(new com.aether.economy.ledger.LedgerLeg(playerAccount, spec.id(), -minor, true, spec.maxBalanceMinor()));
-                legs.add(new com.aether.economy.ledger.LedgerLeg(sink, spec.id(), minor, false, Long.MAX_VALUE));
-            }
-            var receipt = ledger.executeAtomic(new com.aether.economy.ledger.MultiLegTransfer(
-                    UUID.randomUUID(),
-                    com.aether.economy.ledger.TxChannel.ADMIN,
-                    host.getName(),
-                    playerId,
-                    legs,
-                    false,
-                    reason));
-            return receipt.success();
-        }
     }
 }

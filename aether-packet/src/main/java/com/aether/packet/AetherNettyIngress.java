@@ -22,15 +22,17 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientTe
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
 import org.bukkit.plugin.Plugin;
 
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArraySet;
 import java.util.concurrent.atomic.LongAdder;
 
 public final class AetherNettyIngress extends PacketListenerAbstract implements AutoCloseable {
+    private static final Int2ObjectOpenHashMap<PacketInteractionRouter<?>> EMPTY_ROUTES = new Int2ObjectOpenHashMap<>(0);
     private final AsyncSpatialEngine spatial;
-    private final ConcurrentHashMap<Integer, PacketInteractionRouter<?>> routes = new ConcurrentHashMap<>();
+    private final Object routeLock = new Object();
+    private volatile Int2ObjectOpenHashMap<PacketInteractionRouter<?>> routes = EMPTY_ROUTES;
     private final Set<PacketInteractionRouter<?>> pulseRouters = new CopyOnWriteArraySet<>();
     private final LongAdder decoded = new LongAdder();
     private final LongAdder skipped = new LongAdder();
@@ -102,11 +104,34 @@ public final class AetherNettyIngress extends PacketListenerAbstract implements 
     }
 
     boolean register(int entityId, PacketInteractionRouter<?> router) {
-        var existing = routes.putIfAbsent(entityId, router);
-        return existing == null || existing == router;
+        synchronized (routeLock) {
+            var current = this.routes;
+            var existing = current.get(entityId);
+            if (existing != null) {
+                return existing == router;
+            }
+            var next = current.isEmpty() ? new Int2ObjectOpenHashMap<PacketInteractionRouter<?>>(8) : current.clone();
+            next.put(entityId, router);
+            this.routes = next;
+            return true;
+        }
     }
 
-    void unregister(int entityId, PacketInteractionRouter<?> router) { routes.remove(entityId, router); }
+    void unregister(int entityId, PacketInteractionRouter<?> router) {
+        synchronized (routeLock) {
+            var current = this.routes;
+            if (current.get(entityId) != router) {
+                return;
+            }
+            if (current.size() == 1) {
+                this.routes = EMPTY_ROUTES;
+                return;
+            }
+            var next = current.clone();
+            next.remove(entityId);
+            this.routes = next;
+        }
+    }
 
     public int routeCount() { return routes.size(); }
     public synchronized int listenerCount() { return registered == null ? 0 : 1; }
@@ -166,9 +191,10 @@ public final class AetherNettyIngress extends PacketListenerAbstract implements 
         if (id == null) return;
 
         if (type == PacketType.Play.Client.INTERACT_ENTITY) {
-            if (routes.isEmpty()) return;
+            var currentRoutes = this.routes;
+            if (currentRoutes.isEmpty()) return;
             var packet = new WrapperPlayClientInteractEntity(event);
-            var route = routes.get(packet.getEntityId());
+            var route = currentRoutes.get(packet.getEntityId());
             if (route != null) route.dispatchInteraction(event, packet);
             return;
         }

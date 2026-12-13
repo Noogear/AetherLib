@@ -236,18 +236,6 @@ public final class MenuRegistry {
         return this;
     }
 
-    public MenuRegistry registerAction(String id, BiConsumer<ItemClick, MenuSession> handler) {
-        Objects.requireNonNull(handler, "handler");
-        String norm = id.trim().toLowerCase(Locale.ROOT);
-        actionHandlers.put(norm, new ActionEntry(ctx -> {
-            if (ctx.click() != null) {
-                handler.accept(ctx.click(), ctx.session());
-            }
-            return ActionResult.OK;
-        }, List.of()));
-        return this;
-    }
-
     public MenuRegistry registerAction(String id, Consumer<ActionContext> handler, ContextKey<?>... requiredKeys) {
         Objects.requireNonNull(handler, "handler");
         return registerAction(id, ctx -> {
@@ -431,16 +419,27 @@ public final class MenuRegistry {
         return withPlaceholders(() -> compiled.test(player, session != null ? session : MenuSession.EMPTY));
     }
 
-    public MenuRegistry bindSignals(String menuId, char symbol, Signal<?>... signals) {
-        symbolSignals.put(signalKey(menuId, symbol), signals != null ? signals : new Signal<?>[0]);
+    public MenuRegistry bindSignals(String menuId, char symbol, AetherSignal<?>... signals) {
+        Signal<?>[] unwrapped = new Signal<?>[signals != null ? signals.length : 0];
+        if (signals != null) {
+            for (int i = 0; i < signals.length; i++) {
+                unwrapped[i] = signals[i].unwrap();
+            }
+        }
+        symbolSignals.put(signalKey(menuId, symbol), unwrapped);
         return this;
     }
 
     @SafeVarargs
-    public final MenuRegistry bindViewerSignals(String menuId, char symbol, KeyedSignal<UUID, ?>... signals) {
+    public final MenuRegistry bindViewerSignals(String menuId, char symbol, KeyedAetherSignal<UUID, ?>... signals) {
         @SuppressWarnings("unchecked")
-        KeyedSignal<UUID, ?>[] safeSignals = signals != null ? signals : (KeyedSignal<UUID, ?>[]) new KeyedSignal<?, ?>[0];
-        viewerSignals.put(signalKey(menuId, symbol), safeSignals);
+        KeyedSignal<UUID, ?>[] unwrapped = (KeyedSignal<UUID, ?>[]) new KeyedSignal<?, ?>[signals != null ? signals.length : 0];
+        if (signals != null) {
+            for (int i = 0; i < signals.length; i++) {
+                unwrapped[i] = signals[i].unwrap();
+            }
+        }
+        viewerSignals.put(signalKey(menuId, symbol), unwrapped);
         return this;
     }
 
@@ -459,11 +458,11 @@ public final class MenuRegistry {
         return menus.get(id.trim().toLowerCase(Locale.ROOT));
     }
 
-    public boolean openDialogConfirmation(@Nullable Window parent, Player player, MenuSession session) {
-        return openDialogConfirmation(parent, null, player, session);
+    public boolean openDialogConfirmation(@Nullable GuiWindow parent, Player player, MenuSession session) {
+        return openDialogConfirmationRaw(GuiWindow.unwrap(parent), null, player, session);
     }
 
-    public boolean openDialogConfirmation(@Nullable Window parent, @Nullable ItemClick click, Player player, MenuSession session) {
+    boolean openDialogConfirmationRaw(Window parent, ItemClick click, Player player, MenuSession session) {
         if (plugin == null || org.bukkit.Bukkit.getServer() == null) return false;
         Runnable back = parent == null ? session.get(MenuAction.BACK_HANDLER) : () -> {
             if (player.isOnline()) parent.open();
@@ -505,12 +504,16 @@ public final class MenuRegistry {
         return true;
     }
 
-    public boolean openOrNavigate(String menuId, @Nullable Window parent, Player player, MenuSession session) {
+    public boolean openOrNavigate(String menuId, @Nullable GuiWindow parent, Player player, MenuSession session) {
+        return openOrNavigateRaw(menuId, GuiWindow.unwrap(parent), player, session);
+    }
+
+    boolean openOrNavigateRaw(String menuId, Window parent, Player player, MenuSession session) {
         CompiledMenu menu = menu(menuId);
         if (menu == null) {
             return false;
         }
-        menu.openOrNavigate(parent, player, session);
+        menu.openOrNavigateRaw(parent, player, session);
         return true;
     }
 

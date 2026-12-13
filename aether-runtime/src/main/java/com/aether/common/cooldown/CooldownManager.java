@@ -28,8 +28,8 @@ public final class CooldownManager {
 
     public CooldownManager(int maxEntries) {
         cache = Caffeine.newBuilder().maximumSize(Math.max(64, maxEntries))
-                .expireAfter(Expiry.<Key, Long>writing((_, deadline) ->
-                        Duration.ofMillis(Math.max(0L, deadline - System.currentTimeMillis()))))
+                .expireAfter(Expiry.<Key, Long>writing((_, deadlineNanos) ->
+                        Duration.ofNanos(Math.max(0L, deadlineNanos - System.nanoTime()))))
                 .build();
         expiries = cache.asMap();
     }
@@ -46,8 +46,8 @@ public final class CooldownManager {
             expiries.remove(new Key(subject, action));
             return;
         }
-        long now = System.currentTimeMillis();
-        expiries.put(new Key(subject, action), now + durationMillis);
+        long deadlineNanos = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(durationMillis);
+        expiries.put(new Key(subject, action), deadlineNanos);
     }
 
     public boolean isOnCooldown(UUID subject, String action) {
@@ -58,16 +58,16 @@ public final class CooldownManager {
         Objects.requireNonNull(subject, "subject");
         Objects.requireNonNull(action, "action");
         Key key = new Key(subject, action);
-        Long expiry = expiries.get(key);
-        if (expiry == null) {
+        Long expiryNanos = expiries.get(key);
+        if (expiryNanos == null) {
             return 0L;
         }
-        long remaining = expiry - System.currentTimeMillis();
-        if (remaining <= 0L) {
-            expiries.remove(key, expiry);
+        long remainingNanos = expiryNanos - System.nanoTime();
+        if (remainingNanos <= 0L) {
+            expiries.remove(key, expiryNanos);
             return 0L;
         }
-        return remaining;
+        return Math.max(1L, (remainingNanos + 999_999L) / 1_000_000L);
     }
 
     /**
@@ -96,14 +96,18 @@ public final class CooldownManager {
             return 0L;
         }
         Key key = new Key(subject, action);
-        long now = System.currentTimeMillis();
+        long nowNanos = System.nanoTime();
+        long durationNanos = java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(durationMillis);
         long[] remaining = {0L};
         expiries.compute(key, (_, existing) -> {
-            if (existing != null && existing > now) {
-                remaining[0] = existing - now;
-                return existing;
+            if (existing != null) {
+                long diff = existing - nowNanos;
+                if (diff > 0L) {
+                    remaining[0] = Math.max(1L, (diff + 999_999L) / 1_000_000L);
+                    return existing;
+                }
             }
-            return now + durationMillis;
+            return nowNanos + durationNanos;
         });
         return remaining[0];
     }

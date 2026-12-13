@@ -221,7 +221,9 @@ public final class CompiledPlaceholderTemplate {
     private final boolean hasAttributeTokens;
     private final Map<NativeKey, Integer> nativeTags;
     private final boolean requiresViewer;
-    private volatile @Nullable FastSplice cachedSplice;
+    private static final int MAX_SPLICE_SLOTS = 4;
+    private volatile FastSplice[] cachedSplices = new FastSplice[0];
+    private volatile boolean spliceUnsupported;
 
     private record FastSplice(@Nullable MiniMessage mm, @Nullable Component[] staticParts,
                               int[] tokenIndices, Style[] tokenStyles) {
@@ -819,13 +821,15 @@ public final class CompiledPlaceholderTemplate {
     private record NativeTagMatch(NativeKey key, CompiledToken token) { }
 
     private @Nullable FastSplice resolveFastSplice(MiniMessage mm) {
-        FastSplice current = cachedSplice;
-        if (current == FastSplice.UNSUPPORTED) return null;
-        if (current != null && current.mm == mm) return current;
+        if (spliceUnsupported) return null;
+        FastSplice[] slots = cachedSplices;
+        for (FastSplice entry : slots) {
+            if (entry.mm == mm) return entry;
+        }
         String lower = miniMessageBodyTemplate.toLowerCase(Locale.ROOT);
         if (lower.contains("<gradient") || lower.contains("<rainbow")
                 || lower.contains("<transition") || lower.contains("<pride")) {
-            cachedSplice = FastSplice.UNSUPPORTED;
+            spliceUnsupported = true;
             return null;
         }
         TagResolver.Builder tb = TagResolver.builder();
@@ -838,11 +842,21 @@ public final class CompiledPlaceholderTemplate {
         Style[] tokStyle = new Style[tokens.length];
         int[] seen = new int[1];
         if (!flattenProbe(probe, Style.empty(), parts, tokIdx, tokStyle, seen) || seen[0] != tokens.length) {
-            cachedSplice = FastSplice.UNSUPPORTED;
+            spliceUnsupported = true;
             return null;
         }
         FastSplice built = new FastSplice(mm, parts.toArray(Component[]::new), tokIdx, tokStyle);
-        cachedSplice = built;
+        synchronized (this) {
+            FastSplice[] current = cachedSplices;
+            for (FastSplice entry : current) {
+                if (entry.mm == mm) return entry;
+            }
+            int nextLen = Math.min(MAX_SPLICE_SLOTS, current.length + 1);
+            FastSplice[] next = new FastSplice[nextLen];
+            next[0] = built;
+            System.arraycopy(current, 0, next, 1, nextLen - 1);
+            cachedSplices = next;
+        }
         return built;
     }
 

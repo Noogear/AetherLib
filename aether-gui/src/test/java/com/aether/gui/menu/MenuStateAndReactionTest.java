@@ -94,7 +94,7 @@ class MenuStateAndReactionTest {
         MenuRegistry registry = new MenuRegistry(plugin);
         List<String> trace = new ArrayList<>();
         registry.registerAction("trace", ctx -> { trace.add(ctx.arg(0)); });
-        CompiledReaction[] code = CompiledReactionPlan.compile(List.of(
+        com.aether.action.ReactionPlan code = CompiledReactionPlan.compile(List.of(
                 new ReactionSpec.Conditional("true", List.of(
                         new ReactionSpec.ActionLine("call: trace before"),
                         new ReactionSpec.ActionLine("delay: 2"),
@@ -331,13 +331,13 @@ class MenuStateAndReactionTest {
                     actions: ['back']
                 """));
         shown.set(null);
-        backConfirm.openOrNavigate(dialogParent, viewer, caller.child().args(List.of("shop:buy 10%", "T", "B")).build());
+        backConfirm.openOrNavigateRaw(dialogParent, viewer, caller.child().args(List.of("shop:buy 10%", "T", "B")).build());
         ((DialogPresenter.DialogOptions) shown.get()[6]).onCancel().run();
         assertEquals(1, parentReopened.get());
 
         shown.set(null);
         trace.clear();
-        backConfirm.openOrNavigate(dialogParent, viewer, caller.child().args(List.of("shop:buy 10%", "T", "B")).build());
+        backConfirm.openOrNavigateRaw(dialogParent, viewer, caller.child().args(List.of("shop:buy 10%", "T", "B")).build());
         ((Runnable) shown.get()[7]).run();
         assertEquals(1, parentReopened.get());
         assertEquals(List.of("flower 10%"), trace);
