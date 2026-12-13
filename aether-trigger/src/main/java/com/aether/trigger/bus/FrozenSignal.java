@@ -1,7 +1,7 @@
 package com.aether.trigger.bus;
 
 import com.aether.action.EvalContext;
-import com.aether.action.TypedKey;
+import com.aether.runtime.TypedKey;
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.trigger.TriggerService;
 import org.bukkit.Bukkit;

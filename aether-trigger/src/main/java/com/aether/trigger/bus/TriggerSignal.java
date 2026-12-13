@@ -1,7 +1,7 @@
 package com.aether.trigger.bus;
 
 import com.aether.action.EvalContext;
-import com.aether.action.TypedKey;
+import com.aether.runtime.TypedKey;
 import org.bukkit.Material;
 import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;

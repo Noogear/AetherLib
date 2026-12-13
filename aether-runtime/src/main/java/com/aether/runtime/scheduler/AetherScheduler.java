@@ -18,26 +18,26 @@ import java.util.function.Consumer;
  */
 public final class AetherScheduler implements AutoCloseable {
 
-    private final Plugin plugin;
+    private final ScopedScheduler delegate;
 
     public AetherScheduler(Plugin plugin) {
-        this.plugin = Objects.requireNonNull(plugin, "plugin");
+        this.delegate = new ScopedScheduler(Objects.requireNonNull(plugin, "plugin"));
     }
 
     public Plugin plugin() {
-        return plugin;
+        return delegate.plugin();
+    }
+
+    public ScopedScheduler scoped() {
+        return delegate;
     }
 
     public void runForEntity(Entity entity, Runnable task, @Nullable Runnable retired) {
-        entity.getScheduler().run(plugin, ignored -> task.run(), retired);
+        delegate.runForEntity(entity, task, retired);
     }
 
     public void runHereOrForEntity(Entity entity, Runnable task, @Nullable Runnable retired) {
-        if (Bukkit.isOwnedByCurrentRegion(entity)) {
-            task.run();
-        } else {
-            runForEntity(entity, task, retired);
-        }
+        delegate.runHereOrForEntity(entity, task, retired);
     }
 
     public @Nullable ScheduledTask runForEntityLater(
@@ -46,12 +46,7 @@ public final class AetherScheduler implements AutoCloseable {
             @Nullable Runnable retired,
             long delayTicks
     ) {
-        return entity.getScheduler().runDelayed(
-                plugin,
-                ignored -> task.run(),
-                retired,
-                Math.max(1L, delayTicks)
-        );
+        return delegate.runForEntityLater(entity, task, retired, delayTicks);
     }
 
     public @Nullable ScheduledTask runForEntityTimer(
@@ -61,45 +56,31 @@ public final class AetherScheduler implements AutoCloseable {
             long delayTicks,
             long periodTicks
     ) {
-        return entity.getScheduler().runAtFixedRate(
-                plugin,
-                task,
-                retired,
-                Math.max(1L, delayTicks),
-                Math.max(1L, periodTicks)
-        );
+        return delegate.runForEntityTimer(entity, task, retired, delayTicks, periodTicks);
     }
 
     public void runAtLocation(Location location, Runnable task) {
-        Bukkit.getRegionScheduler().execute(plugin, location, task);
+        delegate.runAtLocation(location, task);
     }
 
     public void runHereOrAtLocation(Location location, Runnable task) {
-        if (Bukkit.isOwnedByCurrentRegion(location)) {
-            task.run();
-        } else {
-            runAtLocation(location, task);
-        }
+        delegate.runHereOrAtLocation(location, task);
     }
 
     public void runAtChunk(World world, int chunkX, int chunkZ, Runnable task) {
-        Bukkit.getRegionScheduler().execute(plugin, world, chunkX, chunkZ, task);
+        delegate.runAtChunk(world, chunkX, chunkZ, task);
     }
 
     public void runHereOrAtChunk(World world, int chunkX, int chunkZ, Runnable task) {
-        if (Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ)) {
-            task.run();
-        } else {
-            runAtChunk(world, chunkX, chunkZ, task);
-        }
+        delegate.runHereOrAtChunk(world, chunkX, chunkZ, task);
     }
 
     public ScheduledTask runAtLocationLater(Location location, Runnable task, long delayTicks) {
-        return Bukkit.getRegionScheduler().runDelayed(plugin, location, ignored -> task.run(), Math.max(1L, delayTicks));
+        return delegate.runAtLocationLater(location, task, delayTicks);
     }
 
     public ScheduledTask runAtChunkLater(World world, int chunkX, int chunkZ, Runnable task, long delayTicks) {
-        return Bukkit.getRegionScheduler().runDelayed(plugin, world, chunkX, chunkZ, ignored -> task.run(), Math.max(1L, delayTicks));
+        return delegate.runAtChunkLater(world, chunkX, chunkZ, task, delayTicks);
     }
 
     public ScheduledTask runAtLocationTimer(
@@ -108,59 +89,44 @@ public final class AetherScheduler implements AutoCloseable {
             long delayTicks,
             long periodTicks
     ) {
-        return Bukkit.getRegionScheduler().runAtFixedRate(
-                plugin,
-                location,
-                task,
-                Math.max(1L, delayTicks),
-                Math.max(1L, periodTicks)
-        );
+        return delegate.runAtLocationTimer(location, task, delayTicks, periodTicks);
     }
 
     public ScheduledTask runGlobal(Runnable task) {
-        return Bukkit.getGlobalRegionScheduler().run(plugin, ignored -> task.run());
+        return delegate.runGlobal(task);
     }
 
     public ScheduledTask runGlobalLater(Runnable task, long delayTicks) {
-        return Bukkit.getGlobalRegionScheduler().runDelayed(plugin, ignored -> task.run(), Math.max(1L, delayTicks));
+        return delegate.runGlobalLater(task, delayTicks);
     }
 
     public ScheduledTask runGlobalTimer(Consumer<ScheduledTask> task, long delayTicks, long periodTicks) {
-        return Bukkit.getGlobalRegionScheduler().runAtFixedRate(
-                plugin,
-                task,
-                Math.max(1L, delayTicks),
-                Math.max(1L, periodTicks)
-        );
+        return delegate.runGlobalTimer(task, delayTicks, periodTicks);
     }
 
     public ScheduledTask runAsync(Runnable task) {
-        return Bukkit.getAsyncScheduler().runNow(plugin, ignored -> task.run());
+        return delegate.runAsync(task);
     }
 
     public ScheduledTask runAsyncLater(Runnable task, long delay, TimeUnit unit) {
-        return Bukkit.getAsyncScheduler().runDelayed(plugin, ignored -> task.run(), Math.max(0L, delay), unit);
+        return delegate.runAsyncLater(task, delay, unit);
     }
 
     public ScheduledTask runAsyncTimer(Consumer<ScheduledTask> task, long initialDelay, long period, TimeUnit unit) {
-        return Bukkit.getAsyncScheduler().runAtFixedRate(
-                plugin,
-                task,
-                Math.max(0L, initialDelay),
-                Math.max(1L, period),
-                unit
-        );
+        return delegate.runAsyncTimer(task, initialDelay, period, unit);
     }
 
     public void cancelAll() {
+        delegate.cancelActiveTasks();
         if (Bukkit.getServer() != null) {
-            Bukkit.getGlobalRegionScheduler().cancelTasks(plugin);
-            Bukkit.getAsyncScheduler().cancelTasks(plugin);
+            Bukkit.getGlobalRegionScheduler().cancelTasks(delegate.plugin());
+            Bukkit.getAsyncScheduler().cancelTasks(delegate.plugin());
         }
     }
 
     @Override
     public void close() {
         cancelAll();
+        delegate.close();
     }
 }

@@ -6,7 +6,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
 
-/** Result of consulting {@link IslandRoutingPolicyProvider} before executing an atomic transfer. */
+/** Result of consulting {@link IncomeRoutingPolicyProvider} before executing an atomic transfer. */
 public record RoutingPlan(
         boolean allowed,
         @Nullable EconomyError error,

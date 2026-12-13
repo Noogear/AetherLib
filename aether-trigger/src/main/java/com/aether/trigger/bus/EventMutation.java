@@ -1,6 +1,6 @@
 package com.aether.trigger.bus;
 
-import com.aether.action.TypedKey;
+import com.aether.runtime.TypedKey;
 import org.bukkit.event.Cancellable;
 import org.jetbrains.annotations.Nullable;
 

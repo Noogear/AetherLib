@@ -3,7 +3,7 @@ package com.aether.trigger.action;
 import com.aether.action.Action;
 import com.aether.action.ActionResult;
 import com.aether.action.EvalContext;
-import com.aether.action.TypedKey;
+import com.aether.runtime.TypedKey;
 import com.aether.item.InventoryOps;
 import com.aether.item.ItemMatcher;
 import com.aether.item.RegistryKeys;

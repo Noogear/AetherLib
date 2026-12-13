@@ -200,6 +200,29 @@ public sealed interface ConfigNode permits
             return e != null ? e.value() : null;
         }
 
+        /** Traverses a dot-separated path (e.g. {@code "commands.help.desc"}), returning {@code null} if missing. */
+        public @Nullable ConfigNode childAtPath(@Nullable String dotPath) {
+            if (dotPath == null || dotPath.isEmpty()) return null;
+            ConfigNode cur = this;
+            int start = 0;
+            int len = dotPath.length();
+            while (start <= len) {
+                if (!(cur instanceof MapNode map)) return null;
+                int dot = dotPath.indexOf('.', start);
+                String seg = dot < 0 ? dotPath.substring(start) : dotPath.substring(start, dot);
+                cur = map.child(seg);
+                if (cur == null) return null;
+                if (dot < 0) return cur;
+                start = dot + 1;
+            }
+            return null;
+        }
+
+        /** Returns {@code true} if the dot-separated path resolves to a {@link ScalarNode} holding a {@link String}. */
+        public boolean isString(@Nullable String dotPath) {
+            return childAtPath(dotPath) instanceof ScalarNode s && s.value() instanceof String;
+        }
+
         @Override
         public Map<String, Object> rawValue() {
             Map<String, Object> raw = new LinkedHashMap<>(entries.size());

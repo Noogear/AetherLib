@@ -38,13 +38,13 @@ public interface EconomyLedgerService {
     <T> CompletionStage<T> transact(LedgerWork<T> work);
 
     /** Registers or clears the optional island governance/routing policy (e.g. AetherSky bank). */
-    default void registerRoutingPolicy(@Nullable IslandRoutingPolicyProvider provider) {}
+    default void registerRoutingPolicy(@Nullable IncomeRoutingPolicyProvider provider) {}
 
-    default @Nullable IslandRoutingPolicyProvider routingPolicy() { return null; }
+    default @Nullable IncomeRoutingPolicyProvider routingPolicy() { return null; }
 
     /** Routes an expense across player wallet and optional island treasury in a single atomic transfer. */
     default RoutedTransferReceipt routeExpense(ExpenseRequest request) {
-        IslandRoutingPolicyProvider policy = routingPolicy();
+        IncomeRoutingPolicyProvider policy = routingPolicy();
         if (policy != null) {
             RoutingPlan plan = policy.planExpense(request, this);
             if (!plan.allowed()) {
@@ -89,7 +89,7 @@ public interface EconomyLedgerService {
     default IncomeBatchReceipt routeIncomeBatch(List<IncomeRequest> requests) {
         if (requests.isEmpty()) throw new IllegalArgumentException("Empty income batch");
         IncomeRequest sale = requests.getFirst();
-        IslandRoutingPolicyProvider policy = routingPolicy();
+        IncomeRoutingPolicyProvider policy = routingPolicy();
         var plans = new LinkedHashMap<CurrencyId, RoutingPlan>();
         var legs = new ArrayList<LedgerLeg>();
         for (IncomeRequest request : requests) {
@@ -140,7 +140,7 @@ public interface EconomyLedgerService {
     }
 
     default long spendableMinor(UUID playerId, @Nullable UUID islandId, CurrencyId currency) {
-        IslandRoutingPolicyProvider policy = routingPolicy();
+        IncomeRoutingPolicyProvider policy = routingPolicy();
         if (policy != null) {
             return policy.spendableMinor(playerId, islandId, currency, this);
         }

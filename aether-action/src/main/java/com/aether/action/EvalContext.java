@@ -1,5 +1,6 @@
 package com.aether.action;
 
+import com.aether.runtime.TypedKey;
 import com.aether.text.AetherText;
 import com.aether.text.TagArgs;
 import net.kyori.adventure.text.Component;

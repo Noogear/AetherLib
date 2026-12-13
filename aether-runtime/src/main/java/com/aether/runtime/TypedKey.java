@@ -1,5 +1,7 @@
 package com.aether.runtime;
 
+import org.jetbrains.annotations.Nullable;
+
 import java.util.Objects;
 
 /**
@@ -17,5 +19,10 @@ public record TypedKey<T>(String name, Class<T> type) {
 
     public static <T> TypedKey<T> of(String name, Class<T> type) {
         return new TypedKey<>(name, type);
+    }
+
+    /** Safely casts {@code value} to {@link #type()} or returns {@code null} if absent/incompatible. */
+    public @Nullable T cast(@Nullable Object value) {
+        return type.isInstance(value) ? type.cast(value) : null;
     }
 }

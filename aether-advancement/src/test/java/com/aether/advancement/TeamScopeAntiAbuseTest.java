@@ -6,7 +6,7 @@ import com.aether.action.ConditionExpr;
 import com.aether.action.EvalContext;
 import com.aether.action.ReactionPlan;
 import com.aether.action.ReactionSpec;
-import com.aether.action.TypedKey;
+import com.aether.runtime.TypedKey;
 import com.aether.advancement.AdvancementService.NodeView;
 import com.aether.advancement.config.AdvancementValidator;
 import com.aether.advancement.delivery.DeliveryResult;

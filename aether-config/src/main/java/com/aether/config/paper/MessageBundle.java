@@ -415,6 +415,10 @@ public final class MessageBundle {
         return player.locale();
     }
 
+    public Locale resolveLocale(@Nullable CommandSender sender) {
+        return sender instanceof Player p ? resolveLocale(p) : defaultLocale;
+    }
+
     public AutoCloseable mountNamespace(String namespace, MessageBundle child) {
         Objects.requireNonNull(namespace, "namespace");
         Objects.requireNonNull(child, "child");
@@ -553,9 +557,37 @@ public final class MessageBundle {
         return raw(defaultLocale, key);
     }
 
+    public String raw(String key, String fallback) {
+        return raw(defaultLocale, key, fallback);
+    }
+
     public String raw(@Nullable Locale locale, String key) {
         String raw = rawOrNull(locale, key);
         return raw == null ? "" : raw;
+    }
+
+    public String raw(@Nullable Locale locale, String key, String fallback) {
+        String raw = rawOrNull(locale, key);
+        return (raw != null && !raw.isBlank()) ? raw : fallback;
+    }
+
+    public String raw(@Nullable CommandSender sender, String key) {
+        return raw(resolveLocale(sender), key);
+    }
+
+    public String raw(@Nullable CommandSender sender, String key, String fallback) {
+        return raw(resolveLocale(sender), key, fallback);
+    }
+
+    /** Resolves inline MiniMessage or {@code lang:<key>} references against this bundle. */
+    public String resolveMarkup(@Nullable Locale locale, @Nullable String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return "";
+        }
+        if (raw.startsWith("lang:")) {
+            return raw(locale, raw.substring("lang:".length()).trim());
+        }
+        return raw;
     }
 
     public @Nullable String rawOrNull(@Nullable Locale locale, String key) {
@@ -580,6 +612,10 @@ public final class MessageBundle {
         return render(defaultLocale, key, resolvers);
     }
 
+    public Component render(@Nullable CommandSender sender, String key, TagResolver... resolvers) {
+        return render(resolveLocale(sender), key, resolvers);
+    }
+
     public Component render(@Nullable Locale locale, String key, TagResolver... resolvers) {
         Locale eff = locale != null ? locale : defaultLocale;
         CompiledMessage tpl = template(eff, key);
@@ -588,6 +624,14 @@ public final class MessageBundle {
         }
         Component pref = tpl.hasExplicitPrefixTag() ? prefixComponent(eff, null, null) : null;
         return tpl.renderWithPrefix(eff, pref, effectiveExternalPlaceholderBackend(), null, null, resolvers);
+    }
+
+    public Component renderArgs(@Nullable Locale locale, String key, Object... keyValues) {
+        return render(locale, key, TagArgs.of(keyValues));
+    }
+
+    public Component renderArgs(@Nullable CommandSender sender, String key, Object... keyValues) {
+        return render(resolveLocale(sender), key, TagArgs.of(keyValues));
     }
 
     public Component message(String key, TagResolver... resolvers) {
@@ -711,6 +755,10 @@ public final class MessageBundle {
 
     public static TagResolver unparsed(String key, String value) {
         return Placeholder.unparsed(key, value != null ? value : "");
+    }
+
+    public static TagResolver unparsed(String key, @Nullable Object value) {
+        return Placeholder.unparsed(key, value != null ? String.valueOf(value) : "");
     }
 
     public static TagResolver parsed(String key, String value) {

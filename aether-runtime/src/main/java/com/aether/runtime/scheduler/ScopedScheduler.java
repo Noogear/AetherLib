@@ -110,6 +110,22 @@ public final class ScopedScheduler implements AutoCloseable {
         }));
     }
 
+    public void runHereOrAtChunk(World world, int chunkX, int chunkZ, Runnable task) {
+        if (closed.get()) return;
+        if (Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ)) {
+            task.run();
+        } else {
+            runAtChunk(world, chunkX, chunkZ, task);
+        }
+    }
+
+    public @Nullable ScheduledTask runAtChunkLater(World world, int chunkX, int chunkZ, Runnable task, long delayTicks) {
+        if (closed.get()) return null;
+        return track(Bukkit.getRegionScheduler().runDelayed(plugin, world, chunkX, chunkZ, st -> {
+            try { task.run(); } finally { activeTasks.remove(st); }
+        }, Math.max(1L, delayTicks)));
+    }
+
     public @Nullable ScheduledTask runAtLocationLater(Location location, Runnable task, long delayTicks) {
         if (closed.get()) return null;
         return track(Bukkit.getRegionScheduler().runDelayed(plugin, location, st -> {
@@ -215,11 +231,7 @@ public final class ScopedScheduler implements AutoCloseable {
         }
     }
 
-    @Override
-    public void close() {
-        if (!closed.compareAndSet(false, true)) {
-            return;
-        }
+    void cancelActiveTasks() {
         for (ScheduledTask task : activeTasks) {
             try {
                 task.cancel();
@@ -227,5 +239,13 @@ public final class ScopedScheduler implements AutoCloseable {
             }
         }
         activeTasks.clear();
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        cancelActiveTasks();
     }
 }
