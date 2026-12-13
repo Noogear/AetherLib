@@ -132,7 +132,7 @@ final class DialogActionEngine {
     }
 
     Plan compile(List<ReactionSpec> reactions) {
-        inspect(reactions);
+        inspect(reactions, false);
         boolean hasCmd = containsCommand(reactions);
         boolean preflight = hasCmd && !containsDynamicStep(reactions);
         return new Plan(actions.compilePlan(reactions), preflight);
@@ -141,6 +141,9 @@ final class DialogActionEngine {
     private boolean containsCommand(List<ReactionSpec> reactions) {
         for (var reaction : reactions) {
             if (reaction instanceof ReactionSpec.ActionLine line && actions.compile(line.raw()) instanceof CommandAction) return true;
+            if (reaction instanceof ReactionSpec.WeightedRandom random
+                    && random.entries().stream().anyMatch(entry -> containsCommand(entry.actions()))) return true;
+            if (reaction instanceof ReactionSpec.Targeted target && containsCommand(target.actions())) return true;
             if (reaction instanceof ReactionSpec.Conditional branch
                     && (containsCommand(branch.actions()) || containsCommand(branch.deny()))) return true;
         }
@@ -156,6 +159,11 @@ final class DialogActionEngine {
                     String prefix = raw.substring(0, colon).strip().toLowerCase(Locale.ROOT);
                     if (prefix.equals("call") || prefix.equals("delay")) return true;
                 }
+            } else if (reaction instanceof ReactionSpec.Targeted) {
+                return true;
+            } else if (reaction instanceof ReactionSpec.WeightedRandom random
+                    && random.entries().stream().anyMatch(entry -> containsDynamicStep(entry.actions()))) {
+                return true;
             } else if (reaction instanceof ReactionSpec.Conditional branch
                     && (containsDynamicStep(branch.actions()) || containsDynamicStep(branch.deny()))) {
                 return true;
@@ -188,18 +196,24 @@ final class DialogActionEngine {
         }
     }
 
-    private void inspect(List<ReactionSpec> reactions) {
+    private void inspect(List<ReactionSpec> reactions, boolean remote) {
         for (var reaction : reactions) {
             switch (reaction) {
+                case ReactionSpec.WeightedRandom random -> random.entries().forEach(entry -> inspect(entry.actions(), remote));
+                case ReactionSpec.Targeted target -> inspect(target.actions(), remote || !target.selector().equalsIgnoreCase("self"));
                 case ReactionSpec.Conditional branch -> {
-                    inspect(branch.actions());
-                    inspect(branch.deny());
+                    inspect(branch.actions(), remote);
+                    inspect(branch.deny(), remote);
                 }
                 case ReactionSpec.ActionLine line -> {
                     var raw = line.raw().strip();
                     if (raw.isEmpty()) continue;
                     int colon = raw.indexOf(':');
                     String prefix = colon < 0 ? "" : raw.substring(0, colon).strip().toLowerCase(Locale.ROOT);
+                    if (remote && Set.of("open", "close", "close-inv", "call", "back", "page", "refresh", "redraw", "set",
+                            "clear", "error", "command", "player", "cmd", "console").contains(colon < 0 ? raw.toLowerCase(Locale.ROOT) : prefix)) {
+                        throw new IllegalArgumentException("Dialog session actions require target self: " + raw);
+                    }
                     if (prefix.equals("command") || prefix.equals("player") || prefix.equals("cmd") || prefix.equals("console")) {
                         continue;
                     }

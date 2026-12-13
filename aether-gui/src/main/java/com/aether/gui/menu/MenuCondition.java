@@ -18,7 +18,6 @@ import java.util.regex.Pattern;
  */
 public final class MenuCondition {
 
-    private static final Pattern VARIABLE = Pattern.compile("\\{\\s*([a-zA-Z0-9_.-]+)\\s*}");
     static final Pattern STATE = Pattern.compile("\\{\\s*state(?:[._]seconds)?\\s*}", Pattern.CASE_INSENSITIVE);
 
     public static final MenuCondition ALWAYS_TRUE = new MenuCondition(ConditionExpr.ALWAYS_TRUE, false);
@@ -48,11 +47,18 @@ public final class MenuCondition {
                 usesSlotState && state != null ? state.at(slot) : null, click));
     }
 
-    public static MenuCondition compile(
-            @Nullable String expression,
+    public static MenuCondition compileObject(
+            @Nullable Object expression,
             Map<String, BiPredicate<Player, String>> customEvaluators
     ) {
-        if (expression == null || expression.isBlank()) {
+        return compile(expression, customEvaluators);
+    }
+
+    public static MenuCondition compile(
+            @Nullable Object expression,
+            Map<String, BiPredicate<Player, String>> customEvaluators
+    ) {
+        if (expression == null || expression instanceof String text && text.isBlank()) {
             return ALWAYS_TRUE;
         }
         Map<String, BiPredicate<EvalContext, String>> adapted = null;
@@ -65,10 +71,8 @@ public final class MenuCondition {
                 }
             }
         }
-        String normalized = VARIABLE.matcher(expression).replaceAll(
-                match -> "{" + match.group(1).toLowerCase(Locale.ROOT) + "}");
-        ConditionExpr compiled = ConditionExpr.compile(normalized, adapted);
-        return new MenuCondition(compiled, STATE.matcher(normalized).find());
+        ConditionExpr compiled = ConditionExpr.compileObject(expression, adapted);
+        return new MenuCondition(compiled, STATE.matcher(expression.toString()).find());
     }
 
     private record SlotEvalContext(@Nullable Player player, MenuSession session,
@@ -76,11 +80,12 @@ public final class MenuCondition {
                                    @Nullable ClickType click) implements EvalContext {
         @Override
         public @Nullable String variable(String key) {
-            return switch (key) {
+            String normalized = key.trim().toLowerCase(Locale.ROOT);
+            return switch (normalized) {
                 case "click" -> click != null ? click.name() : null;
                 case "state" -> state != null ? state.name() : null;
                 case "state.seconds", "state_seconds" -> state != null ? Integer.toString(state.seconds()) : null;
-                default -> session.findNormalizedConditionValue(key, player);
+                default -> session.findNormalizedConditionValue(normalized, player);
             };
         }
 

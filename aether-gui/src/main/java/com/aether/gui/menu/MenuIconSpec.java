@@ -20,7 +20,7 @@ import java.util.Map;
  */
 public record MenuIconSpec(
         char symbol,
-        @Nullable String condition,
+        @Nullable Object condition,
         @Nullable GuiItemSpec display,
         int updateTicks,
         boolean refreshOnClick,
@@ -33,7 +33,7 @@ public record MenuIconSpec(
         boolean appendLore,
         @Nullable String slotType,
         @Nullable String inventoryId,
-        @Nullable String visibleIf,
+        @Nullable Object visibleIf,
         @Nullable String extensionRef
 ) {
     public MenuIconSpec {
@@ -50,7 +50,8 @@ public record MenuIconSpec(
         source = (source == null || source.isBlank()) ? null : source.trim().toLowerCase(java.util.Locale.ROOT);
         slotType = (slotType == null || slotType.isBlank()) ? null : slotType.trim().toLowerCase(java.util.Locale.ROOT);
         inventoryId = (inventoryId == null || inventoryId.isBlank()) ? null : inventoryId.trim().toLowerCase(java.util.Locale.ROOT);
-        visibleIf = (visibleIf == null || visibleIf.isBlank()) ? null : visibleIf.trim();
+        if (visibleIf instanceof String text) visibleIf = text.isBlank() ? null : text.trim();
+        if (condition instanceof String text) condition = text.isBlank() ? null : text.trim();
         if (extensionRef == null || extensionRef.isBlank()) {
             extensionRef = null;
         } else {
@@ -96,8 +97,7 @@ public record MenuIconSpec(
 
     public boolean isPureStaticDisplay() {
         if (source != null || slotType != null || extensionRef != null) return false;
-        if (condition != null && !condition.isBlank()) return false;
-        if (visibleIf != null && !visibleIf.isBlank()) return false;
+        if (condition != null || visibleIf != null) return false;
         if (permission != null && !permission.isBlank()) return false;
         if (!subIcons.isEmpty()) return false;
         if (updateTicks > 0 || refreshOnClick) return false;

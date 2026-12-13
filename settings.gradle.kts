@@ -19,5 +19,7 @@ include(
     "aether-item",
     "aether-gui",
     "aether-packet",
+    "aether-trigger",
+    "aether-advancement",
     "aether-plugin"
 )

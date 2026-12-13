@@ -10,3 +10,7 @@ admin:
   placeholders-header: "<gray>占位符扩展 <white>{count}</white></gray>"
   placeholders-entry: "<gray>{id} exact=<white>{exact}</white> patterns=<white>{patterns}</white> papi=<white>{papi}</white> hit=<white>{hit}%</white> epochs=<white>{epochs}</white></gray>"
   gc-caches-done: "<green>已清理皮肤、保护判定和占位符缓存</green>"
+  trigger-entry: "<gray>{id} <white>{demand}</white></gray>"
+  trigger-debug-on: "<green>正在为 {player} 追踪 {trigger}。</green>"
+  trigger-debug-off: "<gray>触发器追踪已关闭。</gray>"
+  trigger-debug-invalid: "<red>找不到在线玩家或触发器。</red>"

@@ -159,6 +159,10 @@ public final class MessageBundle {
         resolvedLocales.clear();
     }
 
+    public long version() {
+        return effectiveStamp(0);
+    }
+
     private long effectiveStamp(int depth) {
         long h = version;
         MessageBundle p = this.parent;

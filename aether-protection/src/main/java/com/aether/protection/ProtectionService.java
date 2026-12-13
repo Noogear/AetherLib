@@ -311,7 +311,7 @@ public final class ProtectionService {
         @Nullable BlockFace face
     ) {
         if (action == null) {
-            return Verdict.deny(VerdictSource.INVALID_ARG, "null-action", null, "null-action");
+            return Verdict.deny(VerdictSource.INVALID_ARG, VerdictReason.NULL_ACTION);
         }
         return switch (action) {
             case PLACE -> canPlaceDetailed(player, block, block != null ? block.getLocation() : null);
@@ -395,7 +395,7 @@ public final class ProtectionService {
     private Verdict evaluateBlock(ProtectionAction action, @Nullable Player player, @Nullable Block block,
                                   @Nullable BlockFace face, BlockFallback fallback) {
         if (player == null || block == null) {
-            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
+            return Verdict.deny(VerdictSource.INVALID_ARG, VerdictReason.NULL_ARGUMENT);
         }
         World world = block.getWorld();
         Verdict precheck = precheck(player, block, world);
@@ -414,7 +414,7 @@ public final class ProtectionService {
     private Verdict evaluateLocation(ProtectionAction action, @Nullable Player player, @Nullable Location location,
                                      LocationFallback fallback) {
         if (player == null || location == null) {
-            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
+            return Verdict.deny(VerdictSource.INVALID_ARG, VerdictReason.NULL_ARGUMENT);
         }
         Verdict precheck = precheck(player, location);
         if (precheck != null) return precheck;
@@ -439,7 +439,7 @@ public final class ProtectionService {
         @Nullable Location location
     ) {
         if (action == null || playerId == null || location == null) {
-            return Verdict.deny(VerdictSource.INVALID_ARG, "null-argument", null, "null-argument");
+            return Verdict.deny(VerdictSource.INVALID_ARG, VerdictReason.NULL_ARGUMENT);
         }
         if (!enabledFor(location)) {
             return Verdict.allow(VerdictSource.DISABLED);
@@ -500,21 +500,21 @@ public final class ProtectionService {
         int chunkX = block.getX() >> 4;
         int chunkZ = block.getZ() >> 4;
         if (!world.isChunkLoaded(chunkX, chunkZ)) {
-            return Verdict.deny(VerdictSource.GUARD, "chunk-not-loaded", null, "chunk-not-loaded");
+            return Verdict.deny(VerdictSource.GUARD, VerdictReason.CHUNK_NOT_LOADED);
         }
         return Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ) ? null
-                : Verdict.deny(VerdictSource.GUARD, "foreign-region", null, "foreign-region");
+                : Verdict.deny(VerdictSource.GUARD, VerdictReason.FOREIGN_REGION);
     }
 
     private @Nullable Verdict checkLocality(Location loc) {
         if (loc.getWorld() == null) {
-            return Verdict.deny(VerdictSource.GUARD, "world-null", null, "world-null");
+            return Verdict.deny(VerdictSource.GUARD, VerdictReason.WORLD_NULL);
         }
         if (!loc.isChunkLoaded()) {
-            return Verdict.deny(VerdictSource.GUARD, "chunk-not-loaded", null, "chunk-not-loaded");
+            return Verdict.deny(VerdictSource.GUARD, VerdictReason.CHUNK_NOT_LOADED);
         }
         if (!regionOwnershipCheck.test(loc)) {
-            return Verdict.deny(VerdictSource.GUARD, "foreign-region", null, "foreign-region");
+            return Verdict.deny(VerdictSource.GUARD, VerdictReason.FOREIGN_REGION);
         }
         return null;
     }
@@ -618,7 +618,7 @@ public final class ProtectionService {
             }
             if (decision == ProviderDecision.DENY) {
                 Verdict denied = Verdict.deny(VerdictSource.PROVIDER, provider.name(),
-                        provider.getClass().getName(), offline ? "provider-offline-denied" : "provider-denied");
+                        provider.getClass().getName(), offline ? VerdictReason.PROVIDER_OFFLINE_DENIED : VerdictReason.PROVIDER_DENIED);
                 logDenial(action, loc, denied);
                 return denied;
             }
@@ -657,7 +657,7 @@ public final class ProtectionService {
         ProbeDenial denial = config.reportCulprit() ? frame.denial : null;
         String culprit = denial != null ? denial.pluginName() : null;
         String listenerClass = denial != null ? denial.listenerClass() : null;
-        String reason = denial != null ? denial.reason() : denialReason(event);
+        VerdictReason reason = denial != null ? denial.reason() : denialReason(event);
         Verdict verdict = Verdict.deny(VerdictSource.PROBE, culprit, listenerClass, reason);
         logDenial(action, loc, verdict);
         return verdict;
@@ -779,12 +779,12 @@ public final class ProtectionService {
         return event instanceof Cancellable c && c.isCancelled();
     }
 
-    private static String denialReason(Event event) {
+    private static VerdictReason denialReason(Event event) {
         if (event instanceof PlayerInteractEvent interact
             && interact.useInteractedBlock() == Event.Result.DENY) {
-            return "useInteractedBlock=DENY";
+            return VerdictReason.INTERACT_BLOCK_DENIED;
         }
-        return "cancelled";
+        return VerdictReason.EVENT_CANCELLED;
     }
 
     boolean isIgnoredListener(Plugin listenerPlugin, RegisteredListener registered) {
@@ -811,7 +811,7 @@ public final class ProtectionService {
         return false;
     }
 
-    private record ProbeDenial(String pluginName, @Nullable String listenerClass, String reason) {
+    private record ProbeDenial(String pluginName, @Nullable String listenerClass, VerdictReason reason) {
     }
 
     private record FilteredListeners(RegisteredListener[] rawRef, long epoch, RegisteredListener[] filtered) {

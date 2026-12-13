@@ -33,6 +33,10 @@ public final class PacketItemFactory {
     private final Cache<GuiItemSpec, ItemStack> packetCache = Caffeine.newBuilder().maximumSize(2_048).build();
     private final Cache<SkullKey, org.bukkit.inventory.ItemStack> skullCache = Caffeine.newBuilder().maximumSize(2_048).build();
     private final Cache<SkullKey, ItemStack> packetSkullCache = Caffeine.newBuilder().maximumSize(2_048).build();
+    private final Cache<GuiItemSpec, ItemStack> namedPacketSkullCache = Caffeine.newBuilder()
+            .maximumSize(2_048)
+            .expireAfterWrite(java.time.Duration.ofSeconds(30))
+            .build();
     private volatile @Nullable SkinService skinService;
 
     public PacketItemFactory() {
@@ -61,6 +65,7 @@ public final class PacketItemFactory {
         packetCache.invalidateAll();
         skullCache.invalidateAll();
         packetSkullCache.invalidateAll();
+        namedPacketSkullCache.invalidateAll();
     }
 
     public org.bukkit.inventory.ItemStack toBukkit(@Nullable GuiItemSpec spec, @Nullable Player owner, TagResolver... resolvers) {
@@ -114,7 +119,11 @@ public final class PacketItemFactory {
             return packetSkullCache.get(key, ignored -> SpigotConversionUtil.fromBukkitItemStack(
                     skullCache.get(key, k -> buildBukkitUncached(spec, mat, source, ownerId, ownerName))));
         }
-        if (source instanceof SkinSource.Mirror || source instanceof SkinSource.Named) {
+        if (source instanceof SkinSource.Named) {
+            return namedPacketSkullCache.get(spec, s -> SpigotConversionUtil.fromBukkitItemStack(
+                    buildBukkitUncached(s, mat, source, ownerId, ownerName)));
+        }
+        if (source instanceof SkinSource.Mirror) {
             return SpigotConversionUtil.fromBukkitItemStack(buildBukkitUncached(spec, mat, source, ownerId, ownerName));
         }
         return packetCache.get(spec, s -> SpigotConversionUtil.fromBukkitItemStack(

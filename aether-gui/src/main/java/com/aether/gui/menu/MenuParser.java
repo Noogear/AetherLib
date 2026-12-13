@@ -151,7 +151,7 @@ public final class MenuParser {
             throw new IllegalArgumentException("Legacy confirm block at " + sec.basePath()
                     + ". Use slot state or open a confirmation menu before executing the action.");
         }
-        String condition = blankToNull(sec.getString("condition", null));
+        Object condition = rawValue(sec, "condition");
         int updateTicks = sec.getInt("update", 0);
         boolean refreshOnClick = sec.getBoolean("refresh", false);
         long throttleMs = sec.has("throttle") ? sec.getLong("throttle", -1L) : -1L;
@@ -196,7 +196,7 @@ public final class MenuParser {
         boolean appendLore = "append".equalsIgnoreCase(loreMode);
         String slotType = blankToNull(sec.getString("slot-type", null));
         String inventoryId = blankToNull(sec.getString("inventory", null));
-        String visibleIf = blankToNull(sec.getString("visible-if", null));
+        Object visibleIf = rawValue(sec, "visible-if");
         String extensionRef = blankToNull(sec.getString("extension", null));
         return new MenuIconSpec(
                 symbol, condition, display, updateTicks, refreshOnClick, throttleMs,
@@ -263,13 +263,20 @@ public final class MenuParser {
         if (!"confirmation".equalsIgnoreCase(type) || yes.length() != 1 || no.length() != 1 || yes.equals(no)) {
             throw new IllegalArgumentException("Invalid confirmation dialog at " + section.basePath());
         }
-        return new MenuSpec.DialogSpec(section.getString("body", ""), yes.charAt(0), no.charAt(0),
-                blankToNull(section.getString("destructive-if", null)));
+        Object destructiveIf = rawValue(section, "destructive-if");
+        if (destructiveIf instanceof String text) {
+            destructiveIf = blankToNull(text);
+        }
+        if (destructiveIf != null) {
+            MenuCondition.compileObject(destructiveIf, Map.of());
+        }
+        return new MenuSpec.DialogSpec(section.getString("body", ""), yes.charAt(0), no.charAt(0), destructiveIf);
     }
 
     private static Map<String, List<ReactionSpec>> parseActions(ConfigSection sec) {
         ConfigNode raw = nodeOf(sec, "actions");
-        if (raw instanceof ConfigNode.MapNode map && !map.entries().containsKey("condition")) {
+        if (raw instanceof ConfigNode.MapNode map && !map.entries().containsKey("condition")
+                && !map.entries().containsKey("weighted-random") && !map.entries().containsKey("target")) {
             Map<String, List<ReactionSpec>> result = new LinkedHashMap<>();
             for (ConfigNode.MapEntry entry : map.entries().values()) {
                 result.put(entry.key().trim().toLowerCase(Locale.ROOT), parseReactions(sec, entry.value()));
@@ -281,28 +288,16 @@ public final class MenuParser {
     }
 
     private static List<ReactionSpec> parseReactions(ConfigSection sec, @Nullable ConfigNode raw) {
-        if (raw == null) return List.of();
-        if (raw instanceof ConfigNode.ListNode list) {
-            List<ReactionSpec> reactions = new ArrayList<>();
-            for (ConfigNode element : list.elements()) {
-                reactions.addAll(parseReactions(sec, element));
-            }
-            return List.copyOf(reactions);
+        try {
+            return ReactionSpec.parseObject(raw == null ? null : raw.rawValue());
+        } catch (IllegalArgumentException error) {
+            throw new IllegalArgumentException("Invalid menu reaction at " + sec.basePath() + ": " + error.getMessage(), error);
         }
-        if (raw instanceof ConfigNode.ScalarNode scalar) {
-            String line = scalarToString(scalar);
-            return line == null || line.isBlank() ? List.of() : List.of(new ReactionSpec.ActionLine(line.trim()));
-        }
-        if (raw instanceof ConfigNode.MapNode map) {
-            ConfigSection branch = ConfigSection.ofNode(sec.source(), sec.basePath(), map, sec.diagnostics(), sec.codecs());
-            String condition = blankToNull(branch.getString("condition", null));
-            if (condition != null && branch.keys().stream().allMatch(
-                    key -> key.equals("condition") || key.equals("actions") || key.equals("deny"))) {
-                return List.of(new ReactionSpec.Conditional(condition,
-                        parseReactions(branch, nodeOf(branch, "actions")), parseReactions(branch, nodeOf(branch, "deny"))));
-            }
-        }
-        throw new IllegalArgumentException("Invalid menu reaction at " + sec.basePath());
+    }
+
+    private static @Nullable Object rawValue(ConfigSection section, String key) {
+        ConfigNode node = nodeOf(section, key);
+        return node == null ? null : node.rawValue();
     }
 
     private static List<String> parseTitles(ConfigSection root) {

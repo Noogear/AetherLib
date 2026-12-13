@@ -39,4 +39,11 @@ public interface CustomItemProvider {
      * or {@code null} if the item does not belong to this provider.
      */
     @Nullable String identifyItem(ItemStack stack);
+
+    default boolean matchesItem(ItemStack stack, String itemId) {
+        String actual = identifyItem(stack);
+        return actual != null && actual.equalsIgnoreCase(itemId);
+    }
+
+    default boolean matchesPlainItems() { return false; }
 }

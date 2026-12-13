@@ -99,14 +99,25 @@ public enum MathFunction {
 
         @Override
         public double apply(double[] args) {
-            return ThreadLocalRandom.current().nextDouble() * args[0];
+            return switch (args.length) {
+                case 0 -> ThreadLocalRandom.current().nextDouble();
+                case 1 -> ThreadLocalRandom.current().nextDouble() * args[0];
+                default -> randRange(args[0], args[1]);
+            };
         }
 
         @Override
         public void emit(CodeBuilder mv, int argCount) {
-            mv.invokestatic(CD_RANDOM, "current", MethodTypeDesc.of(CD_RANDOM));
-            mv.invokevirtual(CD_RANDOM, "nextDouble", MethodTypeDesc.of(CD_double));
-            mv.dmul();
+            if (argCount == 0) {
+                mv.invokestatic(CD_RANDOM, "current", MethodTypeDesc.of(CD_RANDOM));
+                mv.invokevirtual(CD_RANDOM, "nextDouble", MethodTypeDesc.of(CD_double));
+            } else if (argCount == 1) {
+                mv.invokestatic(CD_RANDOM, "current", MethodTypeDesc.of(CD_RANDOM));
+                mv.invokevirtual(CD_RANDOM, "nextDouble", MethodTypeDesc.of(CD_double));
+                mv.dmul();
+            } else {
+                mv.invokestatic(CD_FUNCTION, "randRange", MethodTypeDesc.of(CD_double, CD_double, CD_double));
+            }
         }
     };
 
@@ -169,6 +180,10 @@ public enum MathFunction {
 
     public static double safeSqrt(double a) {
         return a <= 0.0 ? 0.0 : Math.sqrt(a);
+    }
+
+    public static double randRange(double min, double max) {
+        return min + ThreadLocalRandom.current().nextDouble() * (max - min);
     }
 
     public static double map(double x, double inMin, double inMax, double outMin, double outMax) {

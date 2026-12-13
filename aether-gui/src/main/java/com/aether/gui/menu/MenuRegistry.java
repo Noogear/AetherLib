@@ -52,7 +52,7 @@ public final class MenuRegistry {
     private final ConcurrentHashMap<String, BiFunction<String, MenuRegistry, MenuAction>> actionPrefixes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, MenuDataSource<?>> dataSources = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, BiPredicate<Player, String>> conditionEvaluators = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, MenuCondition> compiledConditions = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<Object, MenuCondition> compiledConditions = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Locale, UnaryOperator<String>> langPre = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Signal<?>[]> symbolSignals = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, KeyedSignal<UUID, ?>[]> viewerSignals = new ConcurrentHashMap<>();
@@ -420,12 +420,12 @@ public final class MenuRegistry {
         return com.aether.text.AetherText.withPlaceholderBackend(backend, render);
     }
 
-    public boolean evaluateCondition(@Nullable String expression, @Nullable Player player, MenuSession session) {
-        if (expression == null || expression.isBlank()) {
+    public boolean evaluateCondition(@Nullable Object expression, @Nullable Player player, MenuSession session) {
+        if (expression == null || expression instanceof String text && text.isBlank()) {
             return true;
         }
         MenuCondition compiled = compiledConditions.computeIfAbsent(
-                expression.trim(),
+                expression,
                 expr -> MenuCondition.compile(expr, conditionEvaluators())
         );
         return withPlaceholders(() -> compiled.test(player, session != null ? session : MenuSession.EMPTY));
@@ -659,6 +659,14 @@ public final class MenuRegistry {
             if (reaction instanceof ReactionSpec.Conditional branch) {
                 validateActionLines(menuId, location + ".actions", branch.actions(), knownMenuIds, warnings);
                 validateActionLines(menuId, location + ".deny", branch.deny(), knownMenuIds, warnings);
+                continue;
+            }
+            if (reaction instanceof ReactionSpec.WeightedRandom random) {
+                for (var entry : random.entries()) validateActionLines(menuId, location, entry.actions(), knownMenuIds, warnings);
+                continue;
+            }
+            if (reaction instanceof ReactionSpec.Targeted target) {
+                validateActionLines(menuId, location, target.actions(), knownMenuIds, warnings);
                 continue;
             }
             String raw = ((ReactionSpec.ActionLine) reaction).raw();

@@ -47,9 +47,7 @@ public final class InventoryOps {
             ItemStack[] storage = storageArray(inventory);
             for (int i = changes.size() - 1; i >= 0; i--) {
                 TakenSlot delta = changes.get(i);
-                if (delta.shulkerSlot() < 0) {
-                    storage[delta.slot()] = delta.beforeSnapshot() != null ? delta.beforeSnapshot().clone() : null;
-                } else {
+                if (delta.slot() >= 0 && delta.slot() < storage.length) {
                     storage[delta.slot()] = delta.beforeSnapshot() != null ? delta.beforeSnapshot().clone() : null;
                 }
             }
@@ -230,5 +228,88 @@ public final class InventoryOps {
             }
         }
         return sum;
+    }
+
+    public static int count(Inventory inventory, ItemMatcher matcher, int limit) {
+        if (limit <= 0) return 0;
+        int total = 0;
+        for (ItemStack stack : storageArray(inventory)) {
+            if (matcher.matches(stack)) {
+                int amount = stack.getAmount();
+                if (amount >= limit - total) return limit;
+                total += amount;
+            }
+        }
+        return total;
+    }
+
+    public static boolean take(Inventory inventory, ItemMatcher matcher, int amount) {
+        if (amount <= 0) return false;
+        ItemStack[] contents = storageArray(inventory);
+        for (int slot = 0; slot < contents.length; slot++) {
+            ItemStack stack = contents[slot];
+            if (!matcher.matches(stack)) continue;
+            int taken = Math.min(amount, stack.getAmount());
+            amount -= taken;
+            contents[slot] = stack.getAmount() == taken ? null : stack.asQuantity(stack.getAmount() - taken);
+            if (amount == 0) {
+                writeStorageArray(inventory, contents);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static boolean fits(ItemStack[] storage, int inventoryLimit, List<ItemStack> items) {
+        if (items == null || items.isEmpty()) return true;
+        if (storage == null || inventoryLimit <= 0) {
+            for (ItemStack item : items) {
+                if (item != null && !item.isEmpty()) return false;
+            }
+            return true;
+        }
+        int[] count = new int[storage.length];
+        ItemStack[] slots = storage.clone();
+        for (int slot = 0; slot < storage.length; slot++) {
+            ItemStack existing = storage[slot];
+            if (existing != null && !existing.isEmpty()) count[slot] = existing.getAmount();
+        }
+        for (ItemStack item : items) {
+            if (item == null || item.isEmpty()) continue;
+            int remaining = item.getAmount();
+            int limit = Math.min(inventoryLimit, item.getMaxStackSize());
+            if (limit <= 0) return false;
+            for (int slot = 0; slot < slots.length && remaining > 0; slot++) {
+                if (count[slot] == 0 || !item.isSimilar(slots[slot])) continue;
+                int added = Math.min(remaining, Math.max(0, limit - count[slot]));
+                count[slot] += added;
+                remaining -= added;
+            }
+            for (int slot = 0; slot < slots.length && remaining > 0; slot++) {
+                if (count[slot] != 0) continue;
+                slots[slot] = item;
+                int added = Math.min(remaining, limit);
+                count[slot] = added;
+                remaining -= added;
+            }
+            if (remaining > 0) return false;
+        }
+        return true;
+    }
+
+    public static int maxFit(ItemStack[] storage, int inventoryLimit, ItemStack prototype) {
+        if (prototype == null || prototype.isEmpty()) return 0;
+        int limit = Math.min(inventoryLimit, prototype.getMaxStackSize());
+        if (limit <= 0) return 0;
+        long total = 0;
+        for (ItemStack slot : storage) {
+            if (slot == null || slot.isEmpty()) {
+                total += limit;
+            } else if (prototype.isSimilar(slot)) {
+                total += Math.max(0, limit - slot.getAmount());
+            }
+            if (total >= Integer.MAX_VALUE) return Integer.MAX_VALUE;
+        }
+        return (int) total;
     }
 }

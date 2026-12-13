@@ -19,7 +19,10 @@ public final class ReactionPlan {
         record Execute(Action action) implements Step {}
         record Branch(ConditionExpr condition, int otherwise) implements Step {}
         record Jump(int target) implements Step {}
+        record Draw(ReactionSpec.WeightedRandom random, List<ReactionPlan> entries) implements Step {}
     }
+
+    private record Resume(ReactionPlan plan, int start, @Nullable Resume next) {}
 
     private final Step[] steps;
 
@@ -55,6 +58,15 @@ public final class ReactionPlan {
                         code.add(new Step.Execute(action));
                     }
                 }
+                case ReactionSpec.Targeted target -> {
+                    var filter = registry.compileCondition(target.filter());
+                    var plan = compile(target.actions(), registry);
+                    code.add(new Step.Execute(source -> registry.dispatch(target.selector(), source, recipient -> {
+                        if (filter.test(recipient)) plan.execute(recipient);
+                    })));
+                }
+                case ReactionSpec.WeightedRandom random -> code.add(new Step.Draw(random,
+                        random.entries().stream().map(entry -> compile(entry.actions(), registry)).toList()));
                 case ReactionSpec.Conditional branch -> {
                     ConditionExpr cond = registry.compileCondition(branch.condition());
                     if (branch.deny().isEmpty()) {
@@ -78,11 +90,16 @@ public final class ReactionPlan {
     }
 
     public ActionResult execute(EvalContext ctx) {
-        return steps.length == 0 ? ActionResult.CONTINUE : executeFrom(0, ctx);
+        return steps.length == 0 ? ActionResult.CONTINUE : executeFrom(this, 0, ctx, null);
     }
 
     public ReactionPlan prepare(EvalContext context, java.util.function.UnaryOperator<Action> prepare) {
         List<Step> selected = new ArrayList<>(steps.length);
+        prepareInto(context, prepare, selected);
+        return new ReactionPlan(selected.toArray(Step[]::new));
+    }
+
+    private boolean prepareInto(EvalContext context, java.util.function.UnaryOperator<Action> prepare, List<Step> selected) {
         int pc = 0;
         while (pc < steps.length) {
             switch (steps[pc++]) {
@@ -90,44 +107,73 @@ public final class ReactionPlan {
                     if (!branch.condition().test(context)) pc = branch.otherwise();
                 }
                 case Step.Jump jump -> pc = jump.target();
+                case Step.Draw draw -> {
+                    for (int index : draw.random().select()) {
+                        if (draw.entries().get(index).prepareInto(context, prepare, selected)) return true;
+                    }
+                }
                 case Step.Execute step -> {
                     selected.add(new Step.Execute(prepare.apply(step.action())));
-                    if (step.action() == Action.STOP) return new ReactionPlan(selected.toArray(Step[]::new));
+                    if (step.action() == Action.STOP) return true;
                 }
             }
         }
-        return new ReactionPlan(selected.toArray(Step[]::new));
+        return false;
     }
 
-    private ActionResult executeFrom(int startPc, EvalContext ctx) {
-        int pc = startPc;
-        while (pc < steps.length) {
-            switch (steps[pc++]) {
+    private static ActionResult executeFrom(ReactionPlan plan, int pc, EvalContext ctx, @Nullable Resume next) {
+        while (true) {
+            if (ReactionCancellation.isCancelled(ctx)) return ActionResult.STOP;
+            if (pc == plan.steps.length) {
+                if (next == null) return ActionResult.CONTINUE;
+                plan = next.plan();
+                pc = next.start();
+                next = next.next();
+                continue;
+            }
+            switch (plan.steps[pc++]) {
                 case Step.Branch branch -> {
                     if (!branch.condition().test(ctx)) {
                         pc = branch.otherwise();
                     }
                 }
                 case Step.Jump jump -> pc = jump.target();
+                case Step.Draw draw -> {
+                    int[] picks = draw.random().select();
+                    if (pc < plan.steps.length) next = new Resume(plan, pc, next);
+                    for (int index = picks.length - 1; index > 0; index--) {
+                        next = new Resume(draw.entries().get(picks[index]), 0, next);
+                    }
+                    plan = draw.entries().get(picks[0]);
+                    pc = 0;
+                }
                 case Step.Execute step -> {
                     ActionResult res = step.action().execute(ctx);
                     if (res instanceof ActionResult.Stop || res instanceof ActionResult.Fail) {
                         return res;
                     }
                     if (res instanceof ActionResult.Pending pending) {
-                        int resumePc = pc;
+                        var resume = new Resume(plan, pc, next);
                         pending.completion().whenComplete((completion, error) -> {
-                            var result = error != null ? ActionResult.fail("DEFERRED_ACTION_FAILED", null)
-                                    : completion instanceof ActionResult.Continue ? executeFrom(resumePc, ctx) : completion;
+                            ActionResult result;
+                            if (ReactionCancellation.isCancelled(ctx)) {
+                                result = ActionResult.STOP;
+                            } else if (error != null) {
+                                result = ActionResult.fail("DEFERRED_ACTION_FAILED", null);
+                            } else if (completion instanceof ActionResult.Continue) {
+                                result = executeFrom(resume.plan(), resume.start(), ctx, resume.next());
+                            } else {
+                                result = completion;
+                            }
                             if (!result.suspended()) ctx.onDeferredReactionComplete(result);
                         });
                         return res;
                     }
                     if (res instanceof ActionResult.Delay delay) {
-                        if (pc < steps.length || ctx.handleTrailingReactionDelay()) {
-                            int resumePc = pc;
+                        if (pc < plan.steps.length || next != null || ctx.handleTrailingReactionDelay()) {
+                            var resume = new Resume(plan, pc, next);
                             ctx.scheduleReactionContinuation(delay.ticks(), () -> {
-                                var result = executeFrom(resumePc, ctx);
+                                var result = executeFrom(resume.plan(), resume.start(), ctx, resume.next());
                                 if (!result.suspended()) ctx.onDeferredReactionComplete(result);
                             });
                         }
@@ -136,6 +182,5 @@ public final class ReactionPlan {
                 }
             }
         }
-        return ActionResult.CONTINUE;
     }
 }

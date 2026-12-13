@@ -1108,9 +1108,9 @@ public final class CompiledMenu {
         return false;
     }
 
-    private static boolean containsPageOrTabToken(@Nullable String s) {
-        if (s == null || s.isEmpty()) return false;
-        String lower = s.toLowerCase(Locale.ROOT);
+    private static boolean containsPageOrTabToken(@Nullable Object s) {
+        if (s == null) return false;
+        String lower = s.toString().toLowerCase(Locale.ROOT);
         return lower.contains("page") || lower.contains("total") || lower.contains("current")
                 || lower.contains("tab") || lower.contains("layout") || lower.contains("<lang:");
     }
@@ -1215,7 +1215,7 @@ public final class CompiledMenu {
     }
 
     private static boolean hasSlotState(MenuIconSpec icon) {
-        return MenuCondition.STATE.matcher(icon.condition() != null ? icon.condition() : "").find()
+        return MenuCondition.STATE.matcher(Objects.toString(icon.condition(), "")).find()
                 || icon.actions().values().stream().anyMatch(CompiledMenu::hasSlotState)
                 || icon.subIcons().stream().anyMatch(CompiledMenu::hasSlotState);
     }
@@ -1223,6 +1223,8 @@ public final class CompiledMenu {
     private static boolean hasSlotState(List<ReactionSpec> reactions) {
         return reactions.stream().anyMatch(reaction -> switch (reaction) {
             case ReactionSpec.ActionLine line -> line.raw().toLowerCase(Locale.ROOT).startsWith("state:");
+            case ReactionSpec.WeightedRandom random -> random.entries().stream().anyMatch(entry -> hasSlotState(entry.actions()));
+            case ReactionSpec.Targeted target -> hasSlotState(target.actions());
             case ReactionSpec.Conditional branch -> hasSlotState(branch.actions()) || hasSlotState(branch.deny());
         });
     }

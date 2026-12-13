@@ -2,7 +2,9 @@ package com.aether.math;
 
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Objects;
+import java.util.OptionalDouble;
 import java.util.Set;
 
 /**
@@ -74,6 +76,20 @@ public final class FormulaSpec {
             return compiled;
         }
         return MathEngine.compileSafe(expression, varNames);
+    }
+
+    /**
+     * Attempts to fold this formula into a constant given {@code constants} without generating bytecode.
+     */
+    public OptionalDouble tryFoldConstant(Map<String, Double> constants) {
+        return MathEngine.tryFoldConstant(expression, constants, true);
+    }
+
+    /**
+     * Binds player/load-time constant values without generating per-instance hidden classes.
+     */
+    public MathEngine.CompiledMathExpression bindConstants(Map<String, Double> constants, String... dynamicVarNames) {
+        return MathEngine.bindConstants(expression, constants, true, dynamicVarNames);
     }
 
     public double evaluate(double... values) {

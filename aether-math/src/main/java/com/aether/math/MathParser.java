@@ -36,6 +36,51 @@ public final class MathParser {
         return new MathParser(expression, false).parseExpression();
     }
 
+    public static MathNode parseAndFold(String expression, boolean safeMath) {
+        return new MathParser(expression, safeMath).parseExpression();
+    }
+
+    /**
+     * Substitutes any variables present in {@code constants} with literal values and performs
+     * full constant folding, dead-branch elimination, and algebraic simplification.
+     */
+    public static MathNode substituteAndFold(MathNode root, Map<String, Double> constants, boolean safeMath) {
+        if (constants == null || constants.isEmpty()) {
+            return foldNode(root, safeMath);
+        }
+        return foldNode(substituteNode(root, constants), safeMath);
+    }
+
+    private static MathNode substituteNode(MathNode node, Map<String, Double> constants) {
+        return switch (node) {
+            case MathNode.LiteralNode lit -> lit;
+            case MathNode.VariableNode v -> {
+                Double val = constants.get(v.name());
+                if (val == null) {
+                    yield v;
+                }
+                double resolved = (Double.isNaN(val) && v.hasDefault()) ? v.defaultVal() : val;
+                yield new MathNode.LiteralNode(resolved);
+            }
+            case MathNode.UnaryNode u -> new MathNode.UnaryNode(substituteNode(u.operand(), constants), u.isNegation());
+            case MathNode.BinaryNode b -> new MathNode.BinaryNode(
+                    substituteNode(b.left(), constants),
+                    substituteNode(b.right(), constants),
+                    b.op());
+            case MathNode.FunctionNode f -> {
+                List<MathNode> nextArgs = new ArrayList<>(f.arguments().size());
+                for (MathNode arg : f.arguments()) {
+                    nextArgs.add(substituteNode(arg, constants));
+                }
+                yield new MathNode.FunctionNode(f.function(), nextArgs);
+            }
+            case MathNode.TernaryNode t -> new MathNode.TernaryNode(
+                    substituteNode(t.condition(), constants),
+                    substituteNode(t.trueExpr(), constants),
+                    substituteNode(t.falseExpr(), constants));
+        };
+    }
+
     public static MathNode parseWithIndex(String expression, Map<String, Integer> varIndex) {
         return parseWithIndex(expression, varIndex, false);
     }
@@ -406,7 +451,8 @@ public final class MathParser {
             pos++;
         }
         boolean validArgCount = args.size() == func.getArgCount()
-                || (func == MathFunction.SMOOTHSTEP && args.size() == 1);
+                || (func == MathFunction.SMOOTHSTEP && args.size() == 1)
+                || (func == MathFunction.RAND && (args.isEmpty() || args.size() == 2));
         if (!validArgCount) {
             throw parseError("Function " + func + " expects " + func.getArgCount() + " args, got " + args.size(), funcPos);
         }

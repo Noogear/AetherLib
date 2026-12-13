@@ -435,4 +435,150 @@ class AetherItemTest {
         assertEquals(filter, ItemMatcher.ItemFilter.of(
                 List.of("DIAMOND"), List.of("DIRT"), true, false, true, false));
     }
+
+    @Test
+    void registryKeysCachesCanonicalStrings() {
+        assertEquals("minecraft:diamond_ore", RegistryKeys.material(Material.DIAMOND_ORE));
+        assertSame(RegistryKeys.material(Material.DIAMOND_ORE), RegistryKeys.material(Material.DIAMOND_ORE));
+        assertEquals("minecraft:zombie", RegistryKeys.entityType(org.bukkit.entity.EntityType.ZOMBIE));
+        assertEquals("entity_attack", RegistryKeys.damageCause(org.bukkit.event.entity.EntityDamageEvent.DamageCause.ENTITY_ATTACK));
+        assertEquals("true", RegistryKeys.format(Boolean.TRUE));
+        assertEquals("false", RegistryKeys.format(Boolean.FALSE));
+        assertEquals("minecraft:diamond_ore", RegistryKeys.format(Material.DIAMOND_ORE));
+        var world = (org.bukkit.World) java.lang.reflect.Proxy.newProxyInstance(
+                org.bukkit.World.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.World.class},
+                (_, m, _) -> "getName".equals(m.getName()) ? "sky_world" : null);
+        assertEquals("sky_world", RegistryKeys.format(world));
+    }
+
+    @Test
+    void structuredItemMatcherEvaluatesMetaEnchantsDurabilityPotionCmdAndPlainFastPath() {
+        var emptyPdc = (org.bukkit.persistence.PersistentDataContainer) java.lang.reflect.Proxy.newProxyInstance(
+                org.bukkit.persistence.PersistentDataContainer.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.persistence.PersistentDataContainer.class},
+                (_, m, _) -> "isEmpty".equals(m.getName()) ? true : null);
+        var sharpness = stubEnchantment("sharpness");
+
+        var swordMeta = (org.bukkit.inventory.meta.Damageable) java.lang.reflect.Proxy.newProxyInstance(
+                org.bukkit.inventory.meta.Damageable.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.inventory.meta.Damageable.class},
+                (_, m, _) -> switch (m.getName()) {
+                    case "hasDisplayName", "hasItemName", "hasLore" -> false;
+                    case "getPersistentDataContainer" -> emptyPdc;
+                    case "getEnchants" -> Map.of(sharpness, 4);
+                    case "getDamage" -> 100;
+                    case "hasDamage", "hasMaxDamage" -> true;
+                    case "getMaxDamage" -> 1561;
+                    case "hasCustomModelData" -> true;
+                    case "getCustomModelData" -> 105;
+                    default -> null;
+                });
+        var namedMeta = (org.bukkit.inventory.meta.ItemMeta) java.lang.reflect.Proxy.newProxyInstance(
+                org.bukkit.inventory.meta.ItemMeta.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.inventory.meta.ItemMeta.class},
+                (_, m, _) -> switch (m.getName()) {
+                    case "hasDisplayName" -> true;
+                    case "hasItemName", "hasLore", "hasCustomModelData" -> false;
+                    case "getPersistentDataContainer" -> emptyPdc;
+                    case "getEnchants" -> Map.of();
+                    default -> null;
+                });
+        var strongHeal = org.bukkit.potion.PotionType.STRONG_HEALING;
+        var potionMeta = (org.bukkit.inventory.meta.PotionMeta) java.lang.reflect.Proxy.newProxyInstance(
+                org.bukkit.inventory.meta.PotionMeta.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.inventory.meta.PotionMeta.class},
+                (_, m, _) -> switch (m.getName()) {
+                    case "getBasePotionType" -> strongHeal;
+                    case "hasDisplayName", "hasItemName", "hasLore", "hasCustomModelData" -> false;
+                    case "getPersistentDataContainer" -> emptyPdc;
+                    case "getEnchants" -> Map.of();
+                    default -> null;
+                });
+
+        var sword = stubStack(Material.DIAMOND_SWORD, swordMeta);
+        var namedDiamond = stubStack(Material.DIAMOND, namedMeta);
+        var plainDiamond = stubStack(Material.DIAMOND, null);
+        var splashPotion = stubStack(Material.SPLASH_POTION, potionMeta);
+        int remaining = 1561 - 100;
+
+        var swordMatcher = ItemMatcher.parseObject(Map.of(
+                "material", "DIAMOND_SWORD",
+                "ignore-meta", false,
+                "enchants", Map.of("sharpness", "3..5"),
+                "durability", (remaining - 10) + ".." + (remaining + 10),
+                "custom-model-data", "100..110"
+        ));
+        assertTrue(swordMatcher.isValid());
+        assertTrue(swordMatcher.matches(sword));
+        assertFalse(ItemMatcher.parseObject(Map.of("material", "DIAMOND_SWORD", "enchants", Map.of("sharpness", 5))).matches(sword));
+        assertFalse(ItemMatcher.parseObject(Map.of("material", "DIAMOND_SWORD", "durability", (remaining + 1) + "..")).matches(sword));
+
+        var strictPlain = ItemMatcher.parseObject(Map.of("material", "DIAMOND", "ignore-meta", false));
+        assertTrue(strictPlain.matches(plainDiamond));
+        assertFalse(strictPlain.matches(namedDiamond));
+
+        var potionMatcher = ItemMatcher.parseObject(Map.of(
+                "potion", Map.of("type", "healing", "upgraded", true, "extended", false, "splash", true)));
+        assertTrue(potionMatcher.matches(splashPotion));
+        assertFalse(ItemMatcher.parseObject(Map.of("potion", Map.of("type", "healing", "splash", false))).matches(splashPotion));
+
+        // Plain vanilla stack skips CustomItemRegistry.identify for non-plain providers, but matches matchesPlainItems() providers.
+        var identifyCalls = new java.util.concurrent.atomic.AtomicInteger();
+        CustomItemProvider metaOnly = new CustomItemProvider() {
+            @Override public String namespace() { return "metaonly"; }
+            @Override public boolean isAvailable() { return true; }
+            @Override public org.bukkit.inventory.ItemStack buildItem(String id) { return null; }
+            @Override public String identifyItem(org.bukkit.inventory.ItemStack stack) {
+                identifyCalls.incrementAndGet();
+                return "gem";
+            }
+        };
+        CustomItemProvider savedPlain = new CustomItemProvider() {
+            @Override public String namespace() { return "savedtest"; }
+            @Override public boolean isAvailable() { return true; }
+            @Override public boolean matchesPlainItems() { return true; }
+            @Override public org.bukkit.inventory.ItemStack buildItem(String id) { return null; }
+            @Override public String identifyItem(org.bukkit.inventory.ItemStack stack) { return null; }
+            @Override public boolean matchesItem(org.bukkit.inventory.ItemStack stack, String itemId) {
+                return "starter".equals(itemId) && stack.getType() == Material.DIAMOND;
+            }
+        };
+        try {
+            CustomItemRegistry.register(metaOnly);
+            CustomItemRegistry.register(savedPlain);
+            assertFalse(CompiledItemMatcher.compile(List.of("metaonly:gem")).matches(plainDiamond));
+            assertEquals(0, identifyCalls.get());
+            assertTrue(CompiledItemMatcher.compile(List.of("savedtest:starter")).matches(plainDiamond));
+            assertEquals(0, identifyCalls.get());
+        } finally {
+            CustomItemRegistry.unregister("metaonly");
+            CustomItemRegistry.unregister("savedtest");
+        }
+
+        // InventoryOps.fits guards null/empty items
+        assertTrue(InventoryOps.fits(new org.bukkit.inventory.ItemStack[0], 64, java.util.Arrays.asList((org.bukkit.inventory.ItemStack) null)));
+        assertTrue(InventoryOps.fits(null, 0, List.of()));
+    }
+
+    private static org.bukkit.inventory.ItemStack stubStack(Material type, org.bukkit.inventory.meta.ItemMeta meta) {
+        return new org.bukkit.inventory.ItemStack() {
+            @Override public Material getType() { return type; }
+            @Override public boolean hasItemMeta() { return meta != null; }
+            @Override public org.bukkit.inventory.meta.ItemMeta getItemMeta() { return meta; }
+        };
+    }
+
+    private static org.bukkit.Keyed stubEnchantment(String key) {
+        var nk = org.bukkit.NamespacedKey.minecraft(key);
+        return (org.bukkit.Keyed) java.lang.reflect.Proxy.newProxyInstance(
+                org.bukkit.Keyed.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.Keyed.class},
+                (p, m, a) -> switch (m.getName()) {
+                    case "getKey" -> nk;
+                    case "equals" -> p == a[0];
+                    case "hashCode" -> System.identityHashCode(p);
+                    default -> null;
+                });
+    }
 }

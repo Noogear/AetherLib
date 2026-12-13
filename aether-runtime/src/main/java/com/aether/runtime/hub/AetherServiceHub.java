@@ -20,6 +20,7 @@ public final class AetherServiceHub implements AutoCloseable {
 
     private final Plugin host;
     private final Map<Class<?>, Object> engines = new LinkedHashMap<>();
+    private final Map<Class<?>, Object> bindings = new LinkedHashMap<>();
     private final Map<Plugin, Set<AutoCloseable>> scopes = new LinkedHashMap<>();
     private boolean closed;
 
@@ -96,7 +97,7 @@ public final class AetherServiceHub implements AutoCloseable {
         if (closed) {
             throw new IllegalStateException("Aether runtime is closed");
         }
-        Object existing = engines.get(type);
+        Object existing = engines.getOrDefault(type, bindings.get(type));
         if (existing != null) {
             return type.cast(existing);
         }
@@ -108,6 +109,21 @@ public final class AetherServiceHub implements AutoCloseable {
     public synchronized <T extends AutoCloseable> T track(Plugin owner, T resource) {
         openScope(owner).add(resource);
         return resource;
+    }
+
+    public synchronized <T> AutoCloseable bindEngine(Plugin owner, Class<T> type, T engine) {
+        openScope(owner);
+        if (engines.containsKey(type) || bindings.putIfAbsent(type, java.util.Objects.requireNonNull(engine)) != null) {
+            throw new IllegalStateException("An engine is already registered: " + type.getName());
+        }
+        return track(owner, new AutoCloseable() {
+            @Override public void close() {
+                synchronized (AetherServiceHub.this) {
+                    bindings.remove(type, engine);
+                    forget(owner, this);
+                }
+            }
+        });
     }
 
     public synchronized void forget(Plugin owner, AutoCloseable resource) {
@@ -135,7 +151,7 @@ public final class AetherServiceHub implements AutoCloseable {
     }
 
     public synchronized <T> T findEngine(Class<T> type) {
-        return type.cast(engines.get(type));
+        return type.cast(engines.getOrDefault(type, bindings.get(type)));
     }
 
     public synchronized List<String> activePlugins() {
@@ -143,7 +159,8 @@ public final class AetherServiceHub implements AutoCloseable {
     }
 
     public synchronized List<String> activeEngines() {
-        return engines.keySet().stream().map(Class::getSimpleName).toList();
+        return java.util.stream.Stream.concat(engines.keySet().stream(), bindings.keySet().stream())
+                .map(Class::getSimpleName).toList();
     }
 
     @Override
@@ -157,6 +174,7 @@ public final class AetherServiceHub implements AutoCloseable {
             resources.addAll(engines.values());
             scopes.values().forEach(resources::addAll);
             engines.clear();
+            bindings.clear();
             scopes.clear();
         }
         closeAll(resources);

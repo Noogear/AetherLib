@@ -80,6 +80,7 @@ class ProtectionServiceTest {
         assertEquals(1, seen.size());
         assertFalse(verdict.allowed());
         assertEquals(VerdictSource.PROBE, verdict.source());
+        assertEquals(VerdictReason.EVENT_CANCELLED, verdict.reason());
         assertEquals("Dominion", verdict.culprit());
         assertNotNull(verdict.listenerClass());
         assertTrue(verdict.describeCulprit().contains("Dominion"));
@@ -104,7 +105,7 @@ class ProtectionServiceTest {
         assertFalse(containerVerdict.allowed());
         assertEquals("WorldGuard", containerVerdict.culprit());
         assertNotNull(containerVerdict.listenerClass());
-        assertEquals("useInteractedBlock=DENY", containerVerdict.reason());
+        assertEquals(VerdictReason.INTERACT_BLOCK_DENIED, containerVerdict.reason());
 
         Verdict interactVerdict = service.canInteractAtDetailed(player, block.getLocation());
         assertFalse(interactVerdict.allowed());
@@ -238,7 +239,7 @@ class ProtectionServiceTest {
         Verdict denied = service.checkOffline(ProtectionAction.OPEN_CONTAINER, kickedPlayer, loc);
         assertFalse(denied.allowed());
         assertEquals("AetherSky", denied.culprit());
-        assertEquals("provider-offline-denied", denied.reason());
+        assertEquals(VerdictReason.PROVIDER_OFFLINE_DENIED, denied.reason());
         java.lang.ref.Reference.reachabilityFence(world);
     }
 

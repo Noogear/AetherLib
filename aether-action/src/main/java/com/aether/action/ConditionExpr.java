@@ -1,5 +1,6 @@
 package com.aether.action;
 
+import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
@@ -53,6 +54,59 @@ public interface ConditionExpr {
             return ALWAYS_TRUE;
         }
         return parseOr(expression.trim(), customEvaluators);
+    }
+
+    static ConditionExpr compileObject(@Nullable Object raw) {
+        return compileObject(raw, null);
+    }
+
+    static ConditionExpr compileObject(@Nullable Object raw,
+            @Nullable Map<String, BiPredicate<EvalContext, String>> custom) {
+        return switch (raw) {
+            case null -> ALWAYS_TRUE;
+            case Boolean value -> value ? ALWAYS_TRUE : ALWAYS_FALSE;
+            case String text -> compile(text, custom);
+            case List<?> list -> compileGroup(list, custom, true);
+            case ConfigurationSection section -> compileObject(section.getValues(false), custom);
+            case Map<?, ?> map -> {
+                if (map.size() != 1) throw new IllegalArgumentException("Condition requires one of all, any, not");
+                var entry = map.entrySet().iterator().next();
+                yield switch (String.valueOf(entry.getKey())) {
+                    case "all" -> compileGroup(requireConditions(entry.getValue(), "all"), custom, true);
+                    case "any" -> compileGroup(requireConditions(entry.getValue(), "any"), custom, false);
+                    case "not" -> {
+                        if (entry.getValue() == null) throw new IllegalArgumentException("not requires a condition");
+                        ConditionExpr inner = compileObject(entry.getValue(), custom);
+                        yield ctx -> !inner.test(ctx);
+                    }
+                    default -> throw new IllegalArgumentException("Unknown condition operator: " + entry.getKey());
+                };
+            }
+            default -> throw new IllegalArgumentException("Expected a condition expression, list, or map");
+        };
+    }
+
+    private static List<?> requireConditions(Object raw, String operator) {
+        if (raw instanceof List<?> list) return list;
+        throw new IllegalArgumentException(operator + " requires a list of conditions");
+    }
+
+    private static ConditionExpr compileGroup(List<?> list,
+            @Nullable Map<String, BiPredicate<EvalContext, String>> custom, boolean all) {
+        if (list.isEmpty()) return all ? ALWAYS_TRUE : ALWAYS_FALSE;
+        var clauses = new ConditionExpr[list.size()];
+        int index = 0;
+        for (Object element : list) {
+            if (element == null) throw new IllegalArgumentException("Empty condition in list");
+            clauses[index++] = compileObject(element, custom);
+        }
+        if (clauses.length == 1) return clauses[0];
+        return ctx -> {
+            for (ConditionExpr clause : clauses) {
+                if (clause.test(ctx) != all) return !all;
+            }
+            return all;
+        };
     }
 
     private static ConditionExpr parseOr(
@@ -121,6 +175,11 @@ public interface ConditionExpr {
             return ALWAYS_FALSE;
         }
 
+        int colon = atom.indexOf(':');
+        if (colon > 0 && isKnownConditionPrefix(atom, colon, custom)) {
+            return compilePrefixedCondition(atom, colon, custom);
+        }
+
         int inIdx = findTopLevelOp(atom, " in ");
         if (inIdx > 0) {
             return compileIn(atom.substring(0, inIdx).trim(), atom.substring(inIdx + 4).trim());
@@ -140,35 +199,89 @@ public interface ConditionExpr {
             }
         }
 
-        int colon = atom.indexOf(':');
+        if (colon < 0 && custom != null) {
+            String key = isNormalizedLowerAscii(atom) ? atom : atom.toLowerCase(Locale.ROOT);
+            BiPredicate<EvalContext, String> pred = custom.get(key);
+            if (pred != null) {
+                return ctx -> pred.test(ctx, "");
+            }
+        }
         if (colon > 0 && !(atom.startsWith("{") && atom.endsWith("}")) && !(atom.startsWith("%") && atom.endsWith("%"))) {
-            String prefix = atom.substring(0, colon).trim().toLowerCase(Locale.ROOT);
-            String arg = stripQuotes(atom.substring(colon + 1).trim());
-            if ("perm".equals(prefix) || "permission".equals(prefix)) {
-                return ctx -> ctx.player() != null && ctx.player().hasPermission(ctx.expand(arg));
-            }
-            if ("world".equals(prefix)) {
-                return ctx -> ctx.player() != null && ctx.player().getWorld().getName().equalsIgnoreCase(ctx.expand(arg));
-            }
-            if ("context".equals(prefix) || "ctx".equals(prefix) || "tag".equals(prefix)) {
-                String normTag = arg.toLowerCase(Locale.ROOT);
-                return ctx -> ctx.hasContextTag(normTag);
-            }
-            if ("chance".equals(prefix)) {
-                return compileChance(arg);
-            }
-            if (custom != null) {
-                BiPredicate<EvalContext, String> pred = custom.get(prefix);
-                if (pred != null) {
-                    return ctx -> pred.test(ctx, ctx.expand(arg));
-                }
-            }
-            return ALWAYS_FALSE;
+            return compilePrefixedCondition(atom, colon, custom);
         }
 
         // Variable or placeholder truthiness: {var} / %papi%
+        String braceKey = extractBraceKey(atom);
+        if (braceKey != null) {
+            var tokenEval = compileBraceString(braceKey, atom);
+            return ctx -> {
+                Boolean flag = ctx.boolVariable(braceKey);
+                if (flag != null) return flag;
+                return isTruthy(tokenEval.apply(ctx));
+            };
+        }
         var operand = compileValue(atom);
         return ctx -> isTruthy(operand.apply(ctx));
+    }
+
+    private static boolean isKnownConditionPrefix(
+            String atom,
+            int colon,
+            @Nullable Map<String, BiPredicate<EvalContext, String>> custom
+    ) {
+        char first = atom.charAt(0);
+        if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_')) {
+            return false;
+        }
+        int end = colon;
+        while (end > 0 && atom.charAt(end - 1) <= ' ') end--;
+        for (int i = 1; i < end; i++) {
+            char c = atom.charAt(i);
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) {
+                return false;
+            }
+        }
+        String prefix = atom.substring(0, end).toLowerCase(Locale.ROOT);
+        return switch (prefix) {
+            case "perm", "permission", "world", "context", "ctx", "tag", "chance" -> true;
+            default -> custom != null && custom.containsKey(prefix);
+        };
+    }
+
+    private static ConditionExpr compilePrefixedCondition(
+            String atom,
+            int colon,
+            @Nullable Map<String, BiPredicate<EvalContext, String>> custom
+    ) {
+        String prefix = atom.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+        String arg = stripQuotes(atom.substring(colon + 1).trim());
+        boolean dynamicArg = arg.indexOf('{') >= 0 || arg.indexOf('%') >= 0;
+        if ("perm".equals(prefix) || "permission".equals(prefix)) {
+            return dynamicArg
+                    ? ctx -> ctx.player() != null && ctx.player().hasPermission(ctx.expand(arg))
+                    : ctx -> ctx.player() != null && ctx.player().hasPermission(arg);
+        }
+        if ("world".equals(prefix)) {
+            return dynamicArg
+                    ? ctx -> ctx.player() != null && ctx.player().getWorld().getName().equalsIgnoreCase(ctx.expand(arg))
+                    : ctx -> ctx.player() != null && ctx.player().getWorld().getName().equalsIgnoreCase(arg);
+        }
+        if ("context".equals(prefix) || "ctx".equals(prefix) || "tag".equals(prefix)) {
+            String normTag = arg.toLowerCase(Locale.ROOT);
+            return ctx -> ctx.hasContextTag(normTag);
+        }
+        if ("chance".equals(prefix)) {
+            return compileChance(arg);
+        }
+        if (custom != null) {
+            BiPredicate<EvalContext, String> pred = custom.get(prefix);
+            if (pred != null) {
+                return dynamicArg
+                        ? ctx -> pred.test(ctx, ctx.expand(arg))
+                        : ctx -> pred.test(ctx, arg);
+            }
+        }
+        return ALWAYS_FALSE;
     }
 
     private static ConditionExpr compileIn(String leftRaw, String rightRaw) {
@@ -176,17 +289,30 @@ public interface ConditionExpr {
         if (cleaned.startsWith("[") && cleaned.endsWith("]")) {
             cleaned = cleaned.substring(1, cleaned.length() - 1);
         }
-        Set<String> items = new HashSet<>();
+        Set<String> itemSet = new HashSet<>();
         for (String token : cleaned.split(",")) {
             String t = stripQuotes(token.trim()).toLowerCase(Locale.ROOT);
             if (!t.isEmpty()) {
-                items.add(t);
+                itemSet.add(t);
             }
+        }
+        if (itemSet.isEmpty()) return ALWAYS_FALSE;
+        Set<String> items = Set.copyOf(itemSet);
+        String[] itemArray = items.toArray(String[]::new);
+        String braceKey = extractVariableLookupKey(leftRaw.trim());
+        if (braceKey != null) {
+            var left = compileBraceString(braceKey, leftRaw.trim());
+            return ctx -> {
+                Object raw = ctx.rawVariable(braceKey);
+                if (raw != null) return matchesRawSet(raw, items, itemArray);
+                String lv = left.apply(ctx);
+                return lv != null && containsNormalized(items, lv);
+            };
         }
         var left = compileValue(leftRaw);
         return ctx -> {
             String lv = left.apply(ctx);
-            return lv != null && items.contains(lv.trim().toLowerCase(Locale.ROOT));
+            return lv != null && containsNormalized(items, lv);
         };
     }
 
@@ -196,7 +322,7 @@ public interface ConditionExpr {
         return ctx -> {
             String lv = left.apply(ctx);
             String rv = right.apply(ctx);
-            return lv != null && rv != null && lv.toLowerCase(Locale.ROOT).contains(rv.toLowerCase(Locale.ROOT));
+            return lv != null && rv != null && containsIgnoreCase(lv, rv);
         };
     }
 
@@ -228,11 +354,44 @@ public interface ConditionExpr {
     }
 
     private static ConditionExpr compileComparison(String leftRaw, String op, String rightRaw) {
+        String leftTrimmed = leftRaw.trim();
+        String rightTrimmed = rightRaw.trim();
         var pred = compileOpPredicate(op);
-        var leftD = tryCompileNumericOperand(leftRaw);
-        var rightD = tryCompileNumericOperand(rightRaw);
-        var left = compileOperand(leftRaw);
-        var right = compileOperand(rightRaw);
+        boolean equality = "==".equals(op) || "!=".equals(op);
+        boolean negateEq = "!=".equals(op);
+        String leftBraceKey = extractVariableLookupKey(leftTrimmed);
+        var leftD = tryCompileNumericOperand(leftTrimmed);
+        var rightD = tryCompileNumericOperand(rightTrimmed);
+        var left = compileOperand(leftTrimmed);
+        var right = compileOperand(rightTrimmed);
+        double constRight = parseStaticUnquotedDouble(rightTrimmed);
+        boolean rightIsConstQuotedNonNumeric = isStaticQuotedNonNumeric(rightTrimmed);
+        if (rightIsConstQuotedNonNumeric) {
+            String rt = unquoteLiteral(rightTrimmed);
+            if (equality && leftBraceKey != null) {
+                return ctx -> {
+                    Object raw = ctx.rawVariable(leftBraceKey);
+                    boolean matched = raw != null ? equalsRawIgnoreCase(raw, rt)
+                            : "".equalsIgnoreCase(rt);
+                    return negateEq != matched;
+                };
+            }
+            return ctx -> {
+                String lv = left.apply(ctx);
+                return pred.test((lv != null ? lv : "").compareToIgnoreCase(rt));
+            };
+        }
+        if (equality && leftBraceKey != null && Double.isNaN(constRight)
+                && rightTrimmed.indexOf('{') < 0 && rightTrimmed.indexOf('%') < 0
+                && !isBareIdentifier(rightTrimmed)) {
+            String rt = stripQuotes(rightTrimmed);
+            return ctx -> {
+                Object raw = ctx.rawVariable(leftBraceKey);
+                boolean matched = raw != null ? equalsRawIgnoreCase(raw, rt)
+                        : "".equalsIgnoreCase(rt);
+                return negateEq != matched;
+            };
+        }
         if (leftD != null && rightD != null) {
             return ctx -> {
                 double ln = leftD.applyAsDouble(ctx);
@@ -240,18 +399,16 @@ public interface ConditionExpr {
                 if (!Double.isNaN(ln) && !Double.isNaN(rn)) {
                     return pred.test(Double.compare(ln, rn));
                 }
+                if (equality && leftBraceKey != null) {
+                    Object raw = ctx.rawVariable(leftBraceKey);
+                    String rv = right.apply(ctx);
+                    String target = rv != null ? rv : "";
+                    boolean matched = raw != null ? equalsRawIgnoreCase(raw, target) : target.isEmpty();
+                    return negateEq != matched;
+                }
                 String lv = left.apply(ctx);
                 String rv = right.apply(ctx);
                 return pred.test((lv != null ? lv : "").compareToIgnoreCase(rv != null ? rv : ""));
-            };
-        }
-        double constRight = parseStaticUnquotedDouble(rightRaw);
-        boolean rightIsConstQuotedNonNumeric = isStaticQuotedNonNumeric(rightRaw);
-        if (rightIsConstQuotedNonNumeric) {
-            String rt = unquoteLiteral(rightRaw.trim());
-            return ctx -> {
-                String lv = left.apply(ctx);
-                return pred.test((lv != null ? lv : "").compareToIgnoreCase(rt));
             };
         }
         if (!Double.isNaN(constRight) && leftD != null) {
@@ -261,7 +418,7 @@ public interface ConditionExpr {
                     return pred.test(Double.compare(ln, constRight));
                 }
                 String lv = left.apply(ctx);
-                return pred.test((lv != null ? lv : "").compareToIgnoreCase(rightRaw.trim()));
+                return pred.test((lv != null ? lv : "").compareToIgnoreCase(rightTrimmed));
             };
         }
         return ctx -> {
@@ -323,6 +480,22 @@ public interface ConditionExpr {
         String t = raw.trim();
         if (t.isEmpty()) return null;
         if (t.startsWith("\"") || t.startsWith("'")) return null;
+        String braceKey = extractBraceKey(t);
+        if (braceKey != null) {
+            long[] bounds = parseStaticRandomBounds(braceKey);
+            if (bounds != null) {
+                long min = bounds[0];
+                long exclusiveMax = bounds[1] + 1L;
+                return _ -> (double) ThreadLocalRandom.current().nextLong(min, exclusiveMax);
+            }
+            if ("player".equals(braceKey) || "uuid".equals(braceKey)) return null;
+            return ctx -> {
+                double n = ctx.numericVariable(braceKey);
+                if (!Double.isNaN(n)) return n;
+                String v = ctx.resolveVariable(braceKey);
+                return v != null ? tryParseFiniteDouble(v) : Double.NaN;
+            };
+        }
         if (t.indexOf('{') >= 0 || t.indexOf('%') >= 0) return null;
         double lit = tryParseFiniteDouble(t);
         if (!Double.isNaN(lit)) {
@@ -330,6 +503,8 @@ public interface ConditionExpr {
         }
         if (isBareIdentifier(t) && !isLiteralKeyword(t)) {
             return ctx -> {
+                double n = ctx.numericVariable(t);
+                if (!Double.isNaN(n)) return n;
                 String v = ctx.variable(t);
                 return v != null ? tryParseFiniteDouble(v) : Double.NaN;
             };
@@ -356,14 +531,9 @@ public interface ConditionExpr {
     }
 
     private static Function<EvalContext, String> compileValue(String token) {
-        if (token.startsWith("{") && token.endsWith("}") && token.length() > 2) {
-            String key = token.substring(1, token.length() - 1).trim();
-            return ctx -> {
-                String direct = ctx.variable(key);
-                if (direct != null) return direct;
-                String expanded = ctx.expand(token);
-                return expanded.equals(token) ? "" : expanded;
-            };
+        String braceKey = extractBraceKey(token);
+        if (braceKey != null) {
+            return compileBraceString(braceKey, token);
         }
         if (token.indexOf('{') >= 0) {
             return ctx -> ctx.expand(token);
@@ -502,10 +672,13 @@ public interface ConditionExpr {
             return ctx -> {
                 double[] args = new double[names.length];
                 for (int i = 0; i < names.length; i++) {
-                    String raw = ctx.variable(names[i]);
-                    if (raw == null) return Double.NaN;
-                    double parsed = tryParseFiniteDouble(raw);
-                    if (Double.isNaN(parsed)) return Double.NaN;
+                    double parsed = ctx.numericVariable(names[i]);
+                    if (Double.isNaN(parsed)) {
+                        String raw = ctx.variable(names[i]);
+                        if (raw == null) return Double.NaN;
+                        parsed = tryParseFiniteDouble(raw);
+                        if (Double.isNaN(parsed)) return Double.NaN;
+                    }
                     args[i] = parsed;
                 }
                 double val = compiled.evaluate(args);
@@ -521,12 +694,146 @@ public interface ConditionExpr {
                 && Character.isDigit(s.charAt(0)) && Character.isDigit(s.charAt(9));
     }
 
-    private static boolean isTruthy(@Nullable String val) {
-        if (val == null || val.isBlank()) {
+    private static @Nullable String extractVariableLookupKey(String token) {
+        String key = extractBraceKey(token);
+        if (key == null || "player".equals(key) || "uuid".equals(key) || key.startsWith("random:")) {
+            return null;
+        }
+        return key;
+    }
+
+    private static @Nullable String extractBraceKey(String token) {
+        int len = token.length();
+        if (len <= 2 || token.charAt(0) != '{' || token.charAt(len - 1) != '}') return null;
+        if (token.indexOf('{', 1) >= 0 || token.indexOf('}') != len - 1) return null;
+        String key = token.substring(1, len - 1).trim();
+        return key.isEmpty() ? null : key;
+    }
+
+    private static long @Nullable [] parseStaticRandomBounds(String key) {
+        if (!key.startsWith("random:")) return null;
+        int sep = key.indexOf("..", 7);
+        if (sep < 0) return null;
+        try {
+            int min = Integer.parseInt(key, 7, sep, 10);
+            int max = Integer.parseInt(key, sep + 2, key.length(), 10);
+            return max >= min ? new long[]{min, max} : null;
+        } catch (NumberFormatException invalid) {
+            return null;
+        }
+    }
+
+    private static Function<EvalContext, String> compileBraceString(String key, String rawToken) {
+        if ("player".equals(key)) {
+            return ctx -> {
+                Player p = ctx.player();
+                return p != null ? p.getName() : "";
+            };
+        }
+        if ("uuid".equals(key)) {
+            return ctx -> {
+                Player p = ctx.player();
+                return p != null ? p.getUniqueId().toString() : "";
+            };
+        }
+        long[] bounds = parseStaticRandomBounds(key);
+        if (bounds != null) {
+            long min = bounds[0];
+            long exclusiveMax = bounds[1] + 1L;
+            return _ -> Long.toString(ThreadLocalRandom.current().nextLong(min, exclusiveMax));
+        }
+        boolean hasPercent = rawToken.indexOf('%') >= 0;
+        return hasPercent ? ctx -> {
+            String direct = ctx.variable(key);
+            if (direct != null) return direct;
+            String expanded = ctx.expand(rawToken);
+            return expanded.equals(rawToken) ? "" : expanded;
+        } : ctx -> {
+            String direct = ctx.variable(key);
+            return direct != null ? direct : "";
+        };
+    }
+
+    private static boolean isNormalizedLowerAscii(String s) {
+        int len = s.length();
+        if (len == 0) return true;
+        if (s.charAt(0) <= ' ' || s.charAt(len - 1) <= ' ') return false;
+        for (int i = 0; i < len; i++) {
+            char c = s.charAt(i);
+            if ((c >= 'A' && c <= 'Z') || c > 0x7F) return false;
+        }
+        return true;
+    }
+
+    private static boolean containsNormalized(Set<String> items, String value) {
+        return items.contains(isNormalizedLowerAscii(value) ? value : value.trim().toLowerCase(Locale.ROOT));
+    }
+
+    private static boolean matchesRawSet(Object raw, Set<String> items, String[] itemArray) {
+        if (raw instanceof String s) return containsNormalized(items, s);
+        if (raw instanceof Boolean b) return items.contains(b ? "true" : "false");
+        if (raw instanceof org.bukkit.World w) return containsNormalized(items, w.getName());
+        if (raw instanceof org.bukkit.Keyed || raw instanceof Enum<?>) {
+            for (String candidate : itemArray) {
+                if (equalsRawIgnoreCase(raw, candidate)) return true;
+            }
             return false;
         }
-        String s = val.trim().toLowerCase(Locale.ROOT);
-        return !("false".equals(s) || "0".equals(s) || "no".equals(s) || "off".equals(s) || "null".equals(s));
+        return containsNormalized(items, raw.toString());
+    }
+
+    private static boolean equalsRawIgnoreCase(Object raw, String expected) {
+        if (raw instanceof String s) return s.equalsIgnoreCase(expected);
+        if (raw instanceof Boolean b) return expected.equalsIgnoreCase(b ? "true" : "false");
+        if (raw instanceof org.bukkit.World w) return w.getName().equalsIgnoreCase(expected);
+        if (raw instanceof org.bukkit.Keyed keyed) {
+            try {
+                org.bukkit.NamespacedKey nk = keyed.getKey();
+                String ns = nk.getNamespace();
+                String key = nk.getKey();
+                if (expected.length() == ns.length() + 1 + key.length()
+                        && expected.charAt(ns.length()) == ':'
+                        && expected.regionMatches(true, 0, ns, 0, ns.length())
+                        && expected.regionMatches(true, ns.length() + 1, key, 0, key.length())) {
+                    return true;
+                }
+            } catch (IllegalArgumentException ignored) {
+            }
+        }
+        if (raw instanceof Enum<?> e) {
+            return e.name().equalsIgnoreCase(expected);
+        }
+        return raw.toString().equalsIgnoreCase(expected);
+    }
+
+    private static boolean containsIgnoreCase(String haystack, String needle) {
+        int nLen = needle.length();
+        if (nLen == 0) return true;
+        int limit = haystack.length() - nLen;
+        for (int i = 0; i <= limit; i++) {
+            if (haystack.regionMatches(true, i, needle, 0, nLen)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isTruthy(@Nullable String val) {
+        if (val == null) return false;
+        int start = 0;
+        int end = val.length();
+        while (start < end && Character.isWhitespace(val.charAt(start))) start++;
+        while (end > start && Character.isWhitespace(val.charAt(end - 1))) end--;
+        int len = end - start;
+        if (len == 0) return false;
+        return switch (len) {
+            case 1 -> val.charAt(start) != '0';
+            case 2 -> !val.regionMatches(true, start, "no", 0, 2);
+            case 3 -> !val.regionMatches(true, start, "off", 0, 3);
+            case 4 -> !val.regionMatches(true, start, "null", 0, 4);
+            case 5 -> !val.regionMatches(true, start, "false", 0, 5);
+            default -> true;
+        };
     }
 
     /** Zero-exception numeric fast path; returns {@link Double#NaN} for non-numeric or non-finite inputs. */

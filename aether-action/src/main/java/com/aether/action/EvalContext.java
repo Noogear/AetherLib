@@ -35,6 +35,18 @@ public interface EvalContext {
         return null;
     }
 
+    default @Nullable Object rawVariable(String key) {
+        return variable(key);
+    }
+
+    default double numericVariable(String key) {
+        return Double.NaN;
+    }
+
+    default @Nullable Boolean boolVariable(String key) {
+        return null;
+    }
+
     default Map<String, String> variables() {
         return Map.of();
     }
@@ -115,11 +127,27 @@ public interface EvalContext {
         return text;
     }
 
+    default @Nullable String resolveVariable(String key) {
+        return resolveToken(key, player());
+    }
+
     private @Nullable String resolveToken(String key, @Nullable Player p) {
         if (key.isEmpty()) return null;
         if (p != null) {
             if ("player".equals(key)) return p.getName();
             if ("uuid".equals(key)) return p.getUniqueId().toString();
+        }
+        if (key.startsWith("random:")) {
+            int separator = key.indexOf("..", 7);
+            if (separator < 0) return null;
+            try {
+                int min = Integer.parseInt(key, 7, separator, 10);
+                int max = Integer.parseInt(key, separator + 2, key.length(), 10);
+                if (max < min) return null;
+                return Long.toString(java.util.concurrent.ThreadLocalRandom.current().nextLong(min, (long) max + 1));
+            } catch (NumberFormatException invalid) {
+                return null;
+            }
         }
         return variable(key);
     }
@@ -135,11 +163,21 @@ public interface EvalContext {
             @Override public @Nullable Plugin plugin() { return delegate.plugin(); }
             @Override public Locale locale() { return delegate.locale(); }
             @Override public @Nullable String variable(String key) { return delegate.variable(key); }
+            @Override public @Nullable Object rawVariable(String key) { return delegate.rawVariable(key); }
+            @Override public double numericVariable(String key) { return delegate.numericVariable(key); }
+            @Override public @Nullable Boolean boolVariable(String key) { return delegate.boolVariable(key); }
             @Override public Map<String, String> variables() { return delegate.variables(); }
             @Override public boolean hasContextTag(String tag) { return delegate.hasContextTag(tag); }
             @Override public <T> @Nullable T attachment(TypedKey<T> key) { return delegate.attachment(key); }
             @Override public Map<TypedKey<?>, Object> attachments() { return delegate.attachments(); }
             @Override public TagResolver tagResolver() { return delegate.tagResolver(); }
+            @Override public void scheduleReactionContinuation(long ticks, Runnable resume) {
+                delegate.scheduleReactionContinuation(ticks, resume);
+            }
+            @Override public boolean handleTrailingReactionDelay() { return delegate.handleTrailingReactionDelay(); }
+            @Override public void onDeferredReactionComplete(ActionResult result) {
+                delegate.onDeferredReactionComplete(result);
+            }
             @Override public @Nullable Component resolveLangKey(String key, TagResolver... resolvers) {
                 return resolver.apply(key, resolvers);
             }

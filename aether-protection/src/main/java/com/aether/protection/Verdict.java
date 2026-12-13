@@ -11,7 +11,7 @@ public record Verdict(
     @Nullable String culprit,
     @Nullable String listenerClass,
     VerdictSource source,
-    @Nullable String reason
+    @Nullable VerdictReason reason
 ) {
 
     public Verdict {
@@ -21,30 +21,30 @@ public record Verdict(
     }
 
     public static Verdict allow() {
-        return new Verdict(true, null, null, VerdictSource.PROBE, null);
+        return allow(VerdictSource.PROBE);
     }
 
     public static Verdict allow(VerdictSource source) {
         return new Verdict(true, null, null, source, null);
     }
 
-    public static Verdict deny(@Nullable String culprit) {
-        return new Verdict(false, culprit, null, VerdictSource.PROBE, null);
+    public static Verdict deny(VerdictSource source, VerdictReason reason) {
+        return new Verdict(false, null, null, source, reason);
     }
 
     public static Verdict deny(
         VerdictSource source,
         @Nullable String culprit,
         @Nullable String listenerClass,
-        @Nullable String reason
+        VerdictReason reason
     ) {
         return new Verdict(false, culprit, listenerClass, source, reason);
     }
 
-    /** Human-readable culprit description including listener class when available. */
+    /** Human-readable culprit description including listener class when available, falling back to {@link #reason}. */
     public @Nullable String describeCulprit() {
         if (culprit == null && listenerClass == null) {
-            return reason;
+            return reason != null ? reason.name() : null;
         }
         if (culprit != null && listenerClass != null && !listenerClass.isBlank()) {
             return culprit + " (" + listenerClass + ")";

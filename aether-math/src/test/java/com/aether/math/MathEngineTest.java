@@ -193,4 +193,41 @@ class MathEngineTest {
         java.nio.file.Files.writeString(badFile, "heal: '2 + (unknownVar * 3'\n");
         assertThrows(com.aether.config.diagnostic.ConfigException.class, () -> cm.load(FormulaHolder.class, badFile));
     }
+
+    @Test
+    void supportsVariadicRandAndMetaspaceSafeConstantBinding() {
+        var r0 = (MathEngine.Expr0) MathEngine.compileSafe("rand()");
+        double v0 = r0.eval();
+        assertTrue(v0 >= 0.0 && v0 < 1.0);
+
+        var r2 = (MathEngine.Expr0) MathEngine.compileSafe("rand(6, 9)");
+        for (int i = 0; i < 32; i++) {
+            double v2 = r2.eval();
+            assertTrue(v2 >= 6.0 && v2 < 9.0, "out of range: " + v2);
+        }
+
+        MathEngine.clearCache();
+        var folded = MathEngine.tryFoldConstant("(8 + level * 3.5) * mult", java.util.Map.of("level", 3.0, "mult", 1.25), true);
+        assertTrue(folded.isPresent());
+        assertEquals(23.125, folded.getAsDouble(), 1e-9);
+        assertEquals(0, MathEngine.cacheSize());
+
+        // Constant-bound dynamic formulas share ONE hidden class regardless of player constant count
+        for (int i = 1; i <= 50; i++) {
+            var bound = (MathEngine.Expr1) MathEngine.bindConstants(
+                    "8 + level * 3.5 + power * mult",
+                    java.util.Map.of("level", (double) i, "mult", 0.5 + i * 0.01),
+                    true,
+                    "power"
+            );
+            assertEquals(8 + i * 3.5 + 10.0 * (0.5 + i * 0.01), bound.eval(10.0), 1e-9);
+        }
+        assertEquals(1, MathEngine.cacheSize());
+
+        // Branch folded to constant emits zero classes
+        var deadBranch = (MathEngine.Expr1) FormulaSpec.of("level >= 5 ? power * 2 : 0")
+                .bindConstants(java.util.Map.of("level", 3.0), "power");
+        assertEquals(0.0, deadBranch.eval(999.0), 1e-9);
+        assertEquals(1, MathEngine.cacheSize());
+    }
 }

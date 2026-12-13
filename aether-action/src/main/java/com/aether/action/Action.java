@@ -54,6 +54,7 @@ public interface Action {
 
     static ActionResult executeSequence(List<Action> actions, int startIndex, EvalContext ctx) {
         for (int i = startIndex; i < actions.size(); i++) {
+            if (ReactionCancellation.isCancelled(ctx)) return ActionResult.STOP;
             Action action = actions.get(i);
             if (action == null) continue;
             ActionResult res = action.execute(ctx);
@@ -74,16 +75,27 @@ public interface Action {
 
     static void scheduleResume(EvalContext ctx, long ticks, Runnable resume) {
         Plugin plugin = ctx.plugin();
-        if (plugin == null || !plugin.isEnabled() || Bukkit.getServer() == null) {
+        ReactionCancellation token = ctx.attachment(ReactionCancellation.KEY);
+        if (plugin == null || !plugin.isEnabled() || Bukkit.getServer() == null
+                || (token != null && token.isCancelled())) {
             return;
         }
+        long delay = Math.max(1L, ticks);
         Player player = ctx.player();
+        io.papermc.paper.threadedregions.scheduler.ScheduledTask task;
         if (player != null) {
-            player.getScheduler().runDelayed(plugin, _ -> {
-                if (player.isOnline()) resume.run();
-            }, null, ticks);
+            task = player.getScheduler().runDelayed(plugin, scheduled -> {
+                if (token != null) token.untrack(scheduled);
+                if (player.isOnline() && (token == null || !token.isCancelled())) resume.run();
+            }, null, delay);
         } else {
-            Bukkit.getGlobalRegionScheduler().runDelayed(plugin, _ -> resume.run(), ticks);
+            task = Bukkit.getGlobalRegionScheduler().runDelayed(plugin, scheduled -> {
+                if (token != null) token.untrack(scheduled);
+                if (token == null || !token.isCancelled()) resume.run();
+            }, delay);
+        }
+        if (token != null) {
+            token.track(task);
         }
     }
 
@@ -98,6 +110,7 @@ public interface Action {
         private final boolean immutable;
         private final Map<String, Function<String, Action>> prefixes = new ConcurrentHashMap<>();
         private final Map<String, BiPredicate<EvalContext, String>> conditionEvaluators = new ConcurrentHashMap<>();
+        private volatile @Nullable TargetResolver targetResolver;
 
         /** Returns the immutable core registry containing only universal built-in primitives. */
         public static Registry core() {
@@ -165,12 +178,24 @@ public interface Action {
             return merged;
         }
 
-        public ConditionExpr compileCondition(@Nullable String expression) {
-            return ConditionExpr.compile(expression, conditionEvaluators());
+        public ConditionExpr compileCondition(@Nullable Object expression) {
+            return ConditionExpr.compileObject(expression, conditionEvaluators());
         }
 
         public ReactionPlan compilePlan(@Nullable List<ReactionSpec> specs) {
             return ReactionPlan.compile(specs, this);
+        }
+
+        public void targetResolver(TargetResolver resolver) {
+            if (immutable) throw new UnsupportedOperationException("Cannot mutate the core action registry");
+            targetResolver = Objects.requireNonNull(resolver);
+        }
+
+        ActionResult dispatch(String selector, EvalContext source, java.util.function.Consumer<EvalContext> continuation) {
+            var resolver = targetResolver;
+            if (resolver == null) return parent == null ? TargetResolver.execute(selector, source, continuation)
+                    : parent.dispatch(selector, source, continuation);
+            return resolver.dispatchResult(selector, source, continuation);
         }
 
         public Action compile(@Nullable String raw) {

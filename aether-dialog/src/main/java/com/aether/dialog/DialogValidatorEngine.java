@@ -181,6 +181,9 @@ final class DialogValidatorEngine {
     private void validateReactions(String path, List<ReactionSpec> reactions, Set<String> pageIds) {
         for (var reaction : reactions) {
             switch (reaction) {
+                case ReactionSpec.WeightedRandom random -> random.entries().forEach(entry ->
+                        validateReactions(path, entry.actions(), pageIds));
+                case ReactionSpec.Targeted target -> validateReactions(path, target.actions(), pageIds);
                 case ReactionSpec.Conditional branch -> {
                     validateReactions(path, branch.actions(), pageIds);
                     validateReactions(path, branch.deny(), pageIds);

@@ -279,8 +279,11 @@ public final class DialogParser {
     }
 
     private Gate gate(ConfigSection node) {
-        String condition = node.getString("condition", node.getString("visible-if", ""));
-        return new Gate(node.getString("permission", ""), condition, actions.compileCondition(condition));
+        ConfigNode condition = node.node().child("condition");
+        if (condition == null) condition = node.node().child("visible-if");
+        Object raw = condition == null ? null : condition.rawValue();
+        return new Gate(node.getString("permission", ""), raw instanceof String text ? text : "",
+                actions.compileCondition(raw));
     }
 
     private static Reference reference(String raw) {

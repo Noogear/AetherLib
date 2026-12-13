@@ -195,14 +195,15 @@ public final class CustomItemRegistry {
         return java.util.Set.copyOf(namespaces);
     }
 
+    static boolean matchesWithoutIdentification(String normalizedId) {
+        int separator = normalizedId.indexOf(':');
+        if (separator <= 0) return false;
+        var provider = BY_PREFIX.get(normalizedId.substring(0, separator));
+        return provider != null && provider.matchesPlainItems();
+    }
+
     public static boolean matches(@Nullable ItemStack stack, @Nullable String spec) {
         if (stack == null || ItemComponents.isAir(stack.getType()) || spec == null || spec.isBlank()) {
-            return false;
-        }
-        if (Bukkit.getServer() != null && !ItemComponents.hasComponentOverrides(stack)) {
-            return false;
-        }
-        if (activeProviders().length == 0) {
             return false;
         }
         String trimmed = spec.trim();
@@ -213,12 +214,12 @@ public final class CustomItemRegistry {
         String prefix = trimmed.substring(0, idx).trim().toLowerCase(Locale.ROOT);
         String expectedId = trimmed.substring(idx + 1).trim();
         CustomItemProvider provider = BY_PREFIX.get(prefix);
-        if (provider == null || !provider.isAvailable()) {
+        if (provider == null || !provider.isAvailable() || !provider.matchesPlainItems()
+                && Bukkit.getServer() != null && !ItemComponents.hasComponentOverrides(stack)) {
             return false;
         }
         try {
-            String actual = provider.identifyItem(stack);
-            return actual != null && actual.equalsIgnoreCase(expectedId);
+            return provider.matchesItem(stack, expectedId);
         } catch (Throwable ignored) {
             return false;
         }

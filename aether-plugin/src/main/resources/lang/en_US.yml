@@ -10,3 +10,7 @@ admin:
   placeholders-header: "<gray>Placeholder expansions <white>{count}</white></gray>"
   placeholders-entry: "<gray>{id} exact=<white>{exact}</white> patterns=<white>{patterns}</white> papi=<white>{papi}</white> hit=<white>{hit}%</white> epochs=<white>{epochs}</white></gray>"
   gc-caches-done: "<green>Cleared skin, protection, and placeholder caches</green>"
+  trigger-entry: "<gray>{id} <white>{demand}</white></gray>"
+  trigger-debug-on: "<green>Tracing {trigger} for {player}.</green>"
+  trigger-debug-off: "<gray>Trigger tracing disabled.</gray>"
+  trigger-debug-invalid: "<red>Online player or trigger unavailable.</red>"

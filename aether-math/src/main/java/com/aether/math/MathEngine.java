@@ -13,9 +13,12 @@ import static java.lang.constant.ConstantDescs.*;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.OptionalDouble;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -69,6 +72,165 @@ public final class MathEngine {
         return compileInternal(expression, true, varNames);
     }
 
+    /**
+     * Attempts to fold {@code expression} completely into a constant given {@code constants},
+     * emitting <strong>zero</strong> bytecode hidden classes.
+     */
+    public static OptionalDouble tryFoldConstant(String expression, Map<String, Double> constants, boolean safeMath) {
+        MathNode parsed = MathParser.parseAndFold(expression, safeMath);
+        MathNode folded = MathSimplifier.canonicalize(parsed, constants, safeMath);
+        if (folded instanceof MathNode.LiteralNode(double value)) {
+            return OptionalDouble.of(value);
+        }
+        return OptionalDouble.empty();
+    }
+
+    /**
+     * Parses, substitutes {@code constants}, and algebraically canonicalizes {@code expression}
+     * in a single pass without emitting any bytecode.
+     */
+    public static MathNode parseCanonical(String expression, Map<String, Double> constants, boolean safeMath) {
+        MathNode parsed = MathParser.parseAndFold(expression, safeMath);
+        return MathSimplifier.canonicalize(parsed, constants, safeMath);
+    }
+
+    /**
+     * Partially evaluates and algebraically simplifies {@code expression} against {@code constants},
+     * compiling the <em>folded</em> canonical AST with lifted constant slots so constant sub-trees
+     * are never recomputed at runtime and Metaspace stays flat across all player constant values.
+     */
+    public static CompiledMathExpression bindConstants(
+            String expression,
+            Map<String, Double> constants,
+            boolean safeMath,
+            String... dynamicVarNames
+    ) {
+        MathNode folded = parseCanonical(expression, constants, safeMath);
+        return compileCanonical(folded, safeMath, dynamicVarNames);
+    }
+
+    /**
+     * Compiles an already-parsed, algebraically simplified {@link MathNode} into a cached hidden class
+     * parameterized by lifted constant slots (zero redundant parsing, zero per-player hidden class churn).
+     */
+    public static CompiledMathExpression compileCanonical(
+            MathNode canonicalNode,
+            boolean safeMath,
+            String... dynamicVarNames
+    ) {
+        int dynCount = dynamicVarNames.length;
+        if (canonicalNode instanceof MathNode.LiteralNode(double value)) {
+            return constantExpression(value, dynCount);
+        }
+        Map<String, Integer> dynIndex = buildIndexMap(dynamicVarNames);
+        CompiledMathExpression trivial = tryInlineTrivial(canonicalNode, dynIndex, dynCount);
+        if (trivial != null) {
+            return trivial;
+        }
+        List<Double> lifted = new ArrayList<>();
+        StringBuilder shapeKey = new StringBuilder(64);
+        shapeKey.append(safeMath ? "S|" : "F|").append(dynCount).append('|');
+        MathNode templated = MathSimplifier.liftConstants(canonicalNode, dynIndex, lifted, shapeKey);
+        int constCount = lifted.size();
+        int totalVars = dynCount + constCount;
+        shapeKey.append('|').append(constCount);
+        CompiledMathExpression shape = COMPILE_CACHE.get(shapeKey.toString(),
+                _ -> totalVars <= 6 ? compileSpecialized(templated, totalVars, safeMath) : compileArray(templated, totalVars, safeMath));
+        if (constCount == 0) {
+            return shape;
+        }
+        double[] constVals = new double[constCount];
+        for (int i = 0; i < constCount; i++) constVals[i] = lifted.get(i);
+        return wrapBound(shape, constVals, dynCount);
+    }
+
+    private static CompiledMathExpression tryInlineTrivial(MathNode node, Map<String, Integer> dynIndex, int dynCount) {
+        if (dynCount != 1) return null;
+        if (node instanceof MathNode.VariableNode v && !v.hasDefault() && Integer.valueOf(0).equals(dynIndex.get(v.name()))) {
+            return (Expr1) d0 -> d0;
+        }
+        if (node instanceof MathNode.UnaryNode(MathNode.VariableNode v, boolean neg)
+                && neg && !v.hasDefault() && Integer.valueOf(0).equals(dynIndex.get(v.name()))) {
+            return (Expr1) d0 -> -d0;
+        }
+        if (node instanceof MathNode.BinaryNode(MathNode.VariableNode v, MathNode.LiteralNode(double c), Operator op)
+                && op == Operator.ADD && !v.hasDefault() && Integer.valueOf(0).equals(dynIndex.get(v.name()))) {
+            return (Expr1) d0 -> d0 + c;
+        }
+        if (node instanceof MathNode.BinaryNode(MathNode.LiteralNode(double c), MathNode.VariableNode v, Operator op)
+                && op == Operator.MULTIPLY && !v.hasDefault() && Integer.valueOf(0).equals(dynIndex.get(v.name()))) {
+            return (Expr1) d0 -> c * d0;
+        }
+        return null;
+    }
+
+    private static CompiledMathExpression constantExpression(double value, int varCount) {
+        if (varCount <= 6) {
+            return switch (varCount) {
+                case 0 -> (Expr0) () -> value;
+                case 1 -> (Expr1) (_) -> value;
+                case 2 -> (Expr2) (_, _) -> value;
+                case 3 -> (Expr3) (_, _, _) -> value;
+                case 4 -> (Expr4) (_, _, _, _) -> value;
+                case 5 -> (Expr5) (_, _, _, _, _) -> value;
+                case 6 -> (Expr6) (_, _, _, _, _, _) -> value;
+                default -> throw new AssertionError();
+            };
+        }
+        return (double... _) -> value;
+    }
+
+    private static CompiledMathExpression wrapBound(CompiledMathExpression shape, double[] constVals, int dynCount) {
+        int constCount = constVals.length;
+        int total = dynCount + constCount;
+        if (dynCount == 0 && total <= 6) {
+            return switch (constCount) {
+                case 1 -> { double c0 = constVals[0]; var e = (Expr1) shape; yield (Expr0) () -> e.eval(c0); }
+                case 2 -> { double c0 = constVals[0], c1 = constVals[1]; var e = (Expr2) shape; yield (Expr0) () -> e.eval(c0, c1); }
+                case 3 -> { double c0 = constVals[0], c1 = constVals[1], c2 = constVals[2]; var e = (Expr3) shape; yield (Expr0) () -> e.eval(c0, c1, c2); }
+                case 4 -> { double c0 = constVals[0], c1 = constVals[1], c2 = constVals[2], c3 = constVals[3]; var e = (Expr4) shape; yield (Expr0) () -> e.eval(c0, c1, c2, c3); }
+                case 5 -> { double c0 = constVals[0], c1 = constVals[1], c2 = constVals[2], c3 = constVals[3], c4 = constVals[4]; var e = (Expr5) shape; yield (Expr0) () -> e.eval(c0, c1, c2, c3, c4); }
+                case 6 -> { double c0 = constVals[0], c1 = constVals[1], c2 = constVals[2], c3 = constVals[3], c4 = constVals[4], c5 = constVals[5]; var e = (Expr6) shape; yield (Expr0) () -> e.eval(c0, c1, c2, c3, c4, c5); }
+                default -> throw new AssertionError();
+            };
+        }
+        if (dynCount == 1 && total <= 6) {
+            return switch (constCount) {
+                case 1 -> { double c0 = constVals[0]; var e = (Expr2) shape; yield (Expr1) (d0) -> e.eval(d0, c0); }
+                case 2 -> { double c0 = constVals[0], c1 = constVals[1]; var e = (Expr3) shape; yield (Expr1) (d0) -> e.eval(d0, c0, c1); }
+                case 3 -> { double c0 = constVals[0], c1 = constVals[1], c2 = constVals[2]; var e = (Expr4) shape; yield (Expr1) (d0) -> e.eval(d0, c0, c1, c2); }
+                case 4 -> { double c0 = constVals[0], c1 = constVals[1], c2 = constVals[2], c3 = constVals[3]; var e = (Expr5) shape; yield (Expr1) (d0) -> e.eval(d0, c0, c1, c2, c3); }
+                case 5 -> { double c0 = constVals[0], c1 = constVals[1], c2 = constVals[2], c3 = constVals[3], c4 = constVals[4]; var e = (Expr6) shape; yield (Expr1) (d0) -> e.eval(d0, c0, c1, c2, c3, c4); }
+                default -> throw new AssertionError();
+            };
+        }
+        if (dynCount == 2 && total <= 6) {
+            return switch (constCount) {
+                case 1 -> { double c0 = constVals[0]; var e = (Expr3) shape; yield (Expr2) (d0, d1) -> e.eval(d0, d1, c0); }
+                case 2 -> { double c0 = constVals[0], c1 = constVals[1]; var e = (Expr4) shape; yield (Expr2) (d0, d1) -> e.eval(d0, d1, c0, c1); }
+                case 3 -> { double c0 = constVals[0], c1 = constVals[1], c2 = constVals[2]; var e = (Expr5) shape; yield (Expr2) (d0, d1) -> e.eval(d0, d1, c0, c1, c2); }
+                case 4 -> { double c0 = constVals[0], c1 = constVals[1], c2 = constVals[2], c3 = constVals[3]; var e = (Expr6) shape; yield (Expr2) (d0, d1) -> e.eval(d0, d1, c0, c1, c2, c3); }
+                default -> throw new AssertionError();
+            };
+        }
+        if (dynCount == 3 && total <= 6) {
+            return switch (constCount) {
+                case 1 -> { double c0 = constVals[0]; var e = (Expr4) shape; yield (Expr3) (d0, d1, d2) -> e.eval(d0, d1, d2, c0); }
+                case 2 -> { double c0 = constVals[0], c1 = constVals[1]; var e = (Expr5) shape; yield (Expr3) (d0, d1, d2) -> e.eval(d0, d1, d2, c0, c1); }
+                case 3 -> { double c0 = constVals[0], c1 = constVals[1], c2 = constVals[2]; var e = (Expr6) shape; yield (Expr3) (d0, d1, d2) -> e.eval(d0, d1, d2, c0, c1, c2); }
+                default -> throw new AssertionError();
+            };
+        }
+        double[] frozen = constVals.clone();
+        return (double... dynVars) -> {
+            double[] buf = new double[dynCount + frozen.length];
+            int copyLen = Math.min(dynCount, dynVars.length);
+            System.arraycopy(dynVars, 0, buf, 0, copyLen);
+            System.arraycopy(frozen, 0, buf, dynCount, frozen.length);
+            return shape.evaluate(buf);
+        };
+    }
+
     private static CompiledMathExpression compileInternal(String expression, boolean safeMath, String... varNames) {
         String cacheKey = (safeMath ? "safe\0" : "") + expression + '\0' + Arrays.toString(varNames);
         return COMPILE_CACHE.get(cacheKey, _ -> doCompile(expression, varNames, safeMath));
@@ -76,7 +238,8 @@ public final class MathEngine {
 
     private static CompiledMathExpression doCompile(String expression, String[] varNames, boolean safeMath) {
         Map<String, Integer> indexMap = buildIndexMap(varNames);
-        MathNode root = MathParser.parseWithIndex(expression, indexMap, safeMath);
+        MathNode parsed = MathParser.parseWithIndex(expression, indexMap, safeMath);
+        MathNode root = bindIndices(MathSimplifier.canonicalize(parsed, safeMath), indexMap);
         int varCount = varNames.length;
 
         if (root instanceof MathNode.LiteralNode(double value)) {
@@ -167,6 +330,22 @@ public final class MathEngine {
                 mv.dstore(varSlots[i]);
             }
         }
+    }
+
+    private static MathNode bindIndices(MathNode node, Map<String, Integer> indexMap) {
+        return switch (node) {
+            case MathNode.LiteralNode lit -> lit;
+            case MathNode.VariableNode v -> new MathNode.VariableNode(v.name(), indexMap.getOrDefault(v.name(), v.index()), v.defaultVal());
+            case MathNode.UnaryNode u -> new MathNode.UnaryNode(bindIndices(u.operand(), indexMap), u.isNegation());
+            case MathNode.BinaryNode b -> new MathNode.BinaryNode(bindIndices(b.left(), indexMap), bindIndices(b.right(), indexMap), b.op());
+            case MathNode.FunctionNode f -> {
+                List<MathNode> next = new ArrayList<>(f.arguments().size());
+                for (MathNode a : f.arguments()) next.add(bindIndices(a, indexMap));
+                yield new MathNode.FunctionNode(f.function(), next);
+            }
+            case MathNode.TernaryNode t -> new MathNode.TernaryNode(
+                    bindIndices(t.condition(), indexMap), bindIndices(t.trueExpr(), indexMap), bindIndices(t.falseExpr(), indexMap));
+        };
     }
 
     private static Map<String, Integer> buildIndexMap(String[] varNames) {

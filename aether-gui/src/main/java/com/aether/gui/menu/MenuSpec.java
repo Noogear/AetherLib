@@ -35,7 +35,7 @@ public record MenuSpec(
 ) {
     public enum RenderType { WINDOW, DIALOG }
 
-    public record DialogSpec(String body, char yesIcon, char noIcon, @Nullable String destructiveIf) {}
+    public record DialogSpec(String body, char yesIcon, char noIcon, @Nullable Object destructiveIf) {}
 
     public enum MenuType {
         CHEST(9, 1, 6),
