@@ -22,7 +22,9 @@ public final class DialogTemplate {
     private static final Pattern TOKEN = Pattern.compile("\\{([a-zA-Z0-9_.:-]+)}");
     static final Pattern LANG = Pattern.compile("<lang:([a-zA-Z0-9_.:-]+)>");
     private static final Pattern INSERTION = Pattern.compile("\uFDD0([0-9]+)\uFDD1");
-    private static final MiniMessage MINI = MiniMessage.miniMessage();
+    private static MiniMessage mini() {
+        return AetherText.miniMessage();
+    }
     private static final Cache<String, DialogTemplate> CACHE = Caffeine.newBuilder().maximumSize(2048).build();
     private static final int MAX_LANG_DEPTH = 8;
     public static final DialogTemplate EMPTY = new DialogTemplate("");
@@ -119,13 +121,13 @@ public final class DialogTemplate {
                 : (hasInlineClick || markupKeys.length > 0 ? CompiledPlaceholderTemplate.compileCached(tagged.toString()) : plain);
 
         boolean reusableMarkup = plain.isStatic() && !hasLang && !hasInlineClick && !anyAttr;
-        this.constant = reusableMarkup && markupKeys.length == 0 ? MINI.deserialize(this.prepared) : null;
+        this.constant = reusableMarkup && markupKeys.length == 0 ? mini().deserialize(this.prepared) : null;
         if (reusableMarkup && markupKeys.length > 0 && this.prepared.indexOf('\uFDD0') < 0 && this.prepared.indexOf('\uFDD1') < 0) {
             var placeholders = TagResolver.builder();
             for (int index = 0; index < markupKeys.length; index++) {
                 placeholders.resolver(Placeholder.unparsed("aether_value_" + index, "\uFDD0" + index + "\uFDD1"));
             }
-            this.componentTemplate = MINI.deserialize(tagged.toString(), placeholders.build());
+            this.componentTemplate = mini().deserialize(tagged.toString(), placeholders.build());
         } else {
             this.componentTemplate = null;
         }
@@ -216,7 +218,7 @@ public final class DialogTemplate {
                         bindValue(tags, tag, markupKeys[index], value);
                     } else {
                         String rawValue = value.toString();
-                        String sanitized = markupRichAttr[index] ? MINI.escapeTags(rawValue) : rawValue;
+                        String sanitized = markupRichAttr[index] ? mini().escapeTags(rawValue) : rawValue;
                         resolved.append(escapeAttribute(sanitized, markupQuote[index]));
                     }
                 } else {
@@ -228,12 +230,12 @@ public final class DialogTemplate {
             int last = markupKeys.length;
             resolved.append(markupParts == null ? markupLiterals[last]
                     : markupParts[last].evaluatePlain(backend, player, player));
-            return MINI.deserialize(resolved.toString(), tags.build());
+            return mini().deserialize(resolved.toString(), tags.build());
         }
         for (int index = 0; index < markupKeys.length; index++) {
             bindValue(tags, "aether_value_" + index, markupKeys[index], variables.apply(markupKeys[index]));
         }
-        return markup.renderComponent(backend, player, player, MINI, tags.build());
+        return markup.renderComponent(backend, player, player, mini(), tags.build());
     }
 
     private static void bindValue(TagResolver.Builder tags, String tag, String key, Object value) {

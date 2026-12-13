@@ -71,6 +71,17 @@ public final class ConfigManager {
     }
 
     /**
+     * Zero-boilerplate Paper default {@link ConfigManager} pre-wired with {@code YamlFormat}
+     * and Paper codecs ({@code Material}, {@code NamespacedKey}, {@code Sound}, {@code Particle}, etc.).
+     */
+    public static ConfigManager paperDefaults() {
+        return builder()
+                .format(com.aether.config.yaml.YamlFormat.create())
+                .codecs(com.aether.config.paper.PaperCodecs::registerDefaults)
+                .build();
+    }
+
+    /**
      * Creates a mutable {@link Builder} inheriting this manager's format, codecs, options, lookups, and migrations.
      * Useful for addons to register private codecs/migrations without mutating the parent manager.
      */

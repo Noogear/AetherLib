@@ -9,10 +9,5 @@ import java.util.UUID;
  * When absent (e.g. standalone OneBlock without island banks), {@link EconomyLedgerService}
  * routes all transfers directly against personal {@link AccountType#PLAYER} accounts.
  */
-public interface IslandRoutingPolicyProvider {
-    RoutingPlan planExpense(ExpenseRequest request, EconomyLedgerService ledger);
-
-    RoutingPlan planIncome(IncomeRequest request, EconomyLedgerService ledger);
-
-    long spendableMinor(UUID playerId, @Nullable UUID islandId, CurrencyId currency, EconomyLedgerService ledger);
+public interface IslandRoutingPolicyProvider extends IncomeRoutingPolicyProvider {
 }

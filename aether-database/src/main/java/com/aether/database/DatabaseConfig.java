@@ -85,6 +85,27 @@ public record DatabaseConfig(
         @Range(min = 1, max = 16384, clamp = true)
         @Default("2048") int sqliteGroupCommitMaxBatch
 ) {
+    public record ConnectionTarget(String type, String file, String host, int port, String database, String username, String password, String tablePrefix) {}
+    public record PoolConfig(int maxPoolSize, long connectionTimeoutMs, long maxLifetimeMs, long idleTimeoutMs, long keepaliveTimeMs, int minimumIdle, long leakDetectionThresholdMs) {}
+    public record SqliteConfig(String journalMode, int busyTimeoutMs, boolean foreignKeys, int walAutocheckpoint, long groupCommitMs, int groupCommitMaxBatch, MemoryProfile memoryProfile) {}
+    public record SslConfig(boolean useSsl, boolean allowPublicKeyRetrieval, String sslMode) {}
+
+    public ConnectionTarget target() {
+        return new ConnectionTarget(type, file, host, port, database, username, password, tablePrefix);
+    }
+
+    public PoolConfig pool() {
+        return new PoolConfig(maxPoolSize, connectionTimeoutMs, maxLifetimeMs, idleTimeoutMs, keepaliveTimeMs, minimumIdle, leakDetectionThresholdMs);
+    }
+
+    public SqliteConfig sqlite() {
+        return new SqliteConfig(sqliteJournalMode, sqliteBusyTimeoutMs, sqliteForeignKeys, sqliteWalAutocheckpoint, sqliteGroupCommitMs, sqliteGroupCommitMaxBatch, MemoryProfile.fromProperty());
+    }
+
+    public SslConfig ssl() {
+        return new SslConfig(useSsl, allowPublicKeyRetrieval, sslMode);
+    }
+
     private static final Set<String> ALLOWED_SQLITE_JOURNAL_MODES =
             Set.of("WAL", "DELETE", "TRUNCATE", "PERSIST", "MEMORY", "OFF");
 

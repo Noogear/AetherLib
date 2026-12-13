@@ -73,3 +73,9 @@ tasks.register("verifyLibrary") {
     dependsOn(subprojects.filter { it.name != "aether-bom" }.map { it.tasks.named("test") })
     dependsOn(":aether-plugin:build")
 }
+
+tasks.register("publishToMavenLocal") {
+    group = "publishing"
+    description = "Publishes all AetherLib modules (including aether-bom) to mavenLocal()."
+    dependsOn(subprojects.map { it.tasks.named("publishToMavenLocal") })
+}

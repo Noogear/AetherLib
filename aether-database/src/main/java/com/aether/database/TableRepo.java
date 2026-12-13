@@ -118,6 +118,33 @@ public final class TableRepo<R extends Record, ID> implements WriteRepo<R, ID> {
     public String findByIdSql() { return find; }
     public String optimisticUpdateSql() { return optimistic; }
 
+    /**
+     * Generates a conditional {@code ON CONFLICT ... DO UPDATE SET ... WHERE <predicate>} SQL statement
+     * for SQLite / PostgreSQL (eliminating brittle string splicing like {@code indexOf("VALUES (")}).
+     */
+    public String conditionalUpsertSql(String conflictWhereClause) {
+        Objects.requireNonNull(conflictWhereClause, "conflictWhereClause");
+        String trimmed = conflictWhereClause.trim();
+        if (trimmed.isEmpty()) {
+            return upsertSql();
+        }
+        String base = upsertSql();
+        if (database.dialect() == SqlDialect.SQLITE || database.dialect() == SqlDialect.POSTGRESQL) {
+            return base + " WHERE " + trimmed;
+        }
+        return base;
+    }
+
+    /**
+     * Executes a conditional upsert guarded by a conflict {@code WHERE} predicate (e.g., monotonic
+     * version/timestamp guard on SQLite/PostgreSQL).
+     */
+    public int upsertWhere(R row, String conflictWhereClause) throws SQLException {
+        Objects.requireNonNull(row, "row");
+        String sql = conditionalUpsertSql(conflictWhereClause);
+        return database.write(s -> executeOn((SqlSession) s, sql, row));
+    }
+
     static String columns(List<? extends Col<?, ?>> columns) {
         return columns.stream().map(Col::name).collect(Collectors.joining(", "));
     }

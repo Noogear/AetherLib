@@ -724,25 +724,34 @@ public final class AetherCommands {
         Locale locale = catalog.resolveLocale(sender);
         var args = TagArgs.of("seconds", timeout, "command", fullInput);
         if (plugin != null && sender instanceof Player player) {
-            ConfirmUiProvider ui = confirmUiProvider != null ? confirmUiProvider : AetherCommandBridge.dialogConfirm(null);
-            var token = confirms.arm(ownerId, player.getUniqueId(), fullInput, timeout, onConfirm);
-            try {
-                boolean shown = ui.showConfirm(plugin, player,
-                        catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_TITLE, args),
-                        catalog.render(locale, custom ? messageKey : CommandMessages.KEY_CONFIRM_DIALOG_BODY, args),
-                        catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_YES, args),
-                        catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_NO, args),
-                        timeout, token::run, token::expire);
-                if (shown) {
-                    if (Bukkit.getServer() != null) {
-                        Bukkit.getGlobalRegionScheduler().runDelayed(plugin, _ -> token.expire(), timeout * 20L);
-                    }
-                    return true;
+            ConfirmUiProvider ui = confirmUiProvider;
+            if (ui == null) {
+                try {
+                    ui = AetherCommandBridge.dialogConfirm(null);
+                } catch (LinkageError ignored) {
+                    ui = null;
                 }
-                token.expire();
-            } catch (RuntimeException | Error failure) {
-                token.expire();
-                throw failure;
+            }
+            if (ui != null) {
+                var token = confirms.arm(ownerId, player.getUniqueId(), fullInput, timeout, onConfirm);
+                try {
+                    boolean shown = ui.showConfirm(plugin, player,
+                            catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_TITLE, args),
+                            catalog.render(locale, custom ? messageKey : CommandMessages.KEY_CONFIRM_DIALOG_BODY, args),
+                            catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_YES, args),
+                            catalog.render(locale, CommandMessages.KEY_CONFIRM_DIALOG_NO, args),
+                            timeout, token::run, token::expire);
+                    if (shown) {
+                        if (Bukkit.getServer() != null) {
+                            Bukkit.getGlobalRegionScheduler().runDelayed(plugin, _ -> token.expire(), timeout * 20L);
+                        }
+                        return true;
+                    }
+                    token.expire();
+                } catch (RuntimeException | Error failure) {
+                    token.expire();
+                    throw failure;
+                }
             }
         }
         UUID senderId = sender instanceof Player player ? player.getUniqueId() : CONSOLE_UUID;
@@ -829,6 +838,25 @@ public final class AetherCommands {
         }
         lifecycleAttached = true;
         targetPlugin.getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> {
+            var registrar = event.registrar();
+            for (RootSlotDef slot : rootSlots.values()) {
+                buildRootNode(slot.slotId()).ifPresent(node ->
+                        registrar.register(node, slot.description(), slot.aliases()));
+            }
+        });
+    }
+
+    /**
+     * Registers command trees during Paper 26.3 bootstrap ({@link io.papermc.paper.plugin.bootstrap.BootstrapContext})
+     * so commands are visible to datapacks and {@code mcfunction} compilation while preserving dynamic runtime swaps.
+     */
+    public void attachToBootstrap(io.papermc.paper.plugin.bootstrap.BootstrapContext bootstrapContext) {
+        Objects.requireNonNull(bootstrapContext, "bootstrapContext");
+        if (lifecycleAttached) {
+            return;
+        }
+        lifecycleAttached = true;
+        bootstrapContext.getLifecycleManager().registerEventHandler(LifecycleEvents.COMMANDS, event -> {
             var registrar = event.registrar();
             for (RootSlotDef slot : rootSlots.values()) {
                 buildRootNode(slot.slotId()).ifPresent(node ->
