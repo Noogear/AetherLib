@@ -154,11 +154,21 @@ public final class PacketAdvancementService implements AutoCloseable {
         if (sameSnapshot(previous, ordered)) {
             return AdvancementDiff.EMPTY;
         }
-        // Topological parent-before-child ordering protects the vanilla client tree builder.
-        Map<String, AdvancementNodeSpec> sorted = topologicalOrder(ordered);
-        AdvancementDiff diff = AdvancementDiff.compute(previous, sorted);
+        AdvancementDiff diff = AdvancementDiff.compute(previous, ordered);
         if (diff.isEmpty()) {
             return diff;
+        }
+        Map<String, AdvancementNodeSpec> sorted;
+        if (diff.addedOrUpdated().isEmpty() && diff.removedIds().isEmpty()) {
+            // Progress-only delta: skip topological sorting of the entire tree.
+            sorted = Collections.unmodifiableMap(ordered);
+        } else {
+            // Topological parent-before-child ordering protects the vanilla client tree builder.
+            sorted = topologicalOrder(ordered);
+            diff = AdvancementDiff.compute(previous, sorted);
+            if (diff.isEmpty()) {
+                return diff;
+            }
         }
         playerNamespaces.put(ns, sorted);
         WrapperPlayServerUpdateAdvancements packet = buildUpdatePacket(diff, showToasts);
@@ -375,13 +385,19 @@ public final class PacketAdvancementService implements AutoCloseable {
         return PacketEvents.getAPI() != null ? ItemStack.EMPTY : null;
     }
 
+    /**
+     * Builds protocol-safe progress containing only already-obtained criteria
+     * ({@code [0, completedSteps)}). The vanilla client replaces the whole progress entry per
+     * update and treats omitted criteria as unobtained, so incomplete criteria must be omitted
+     * rather than sent as {@code null} entries and partial intervals must never be sent.
+     */
     public static AdvancementProgress toProgress(AdvancementNodeSpec node) {
-        int steps = node.requiredSteps();
-        int done = node.completedSteps();
+        int steps = Math.max(0, node.requiredSteps());
+        int done = Math.max(0, Math.min(node.completedSteps(), steps));
         long ts = node.completedEpochMs();
-        Map<String, AdvancementProgress.CriterionProgress> map = new LinkedHashMap<>(steps * 2);
-        for (int i = 0; i < steps; i++) {
-            map.put(criterionKey(i), new AdvancementProgress.CriterionProgress(i < done ? ts : null));
+        Map<String, AdvancementProgress.CriterionProgress> map = new LinkedHashMap<>(Math.max(1, done * 2));
+        for (int i = 0; i < done; i++) {
+            map.put(criterionKey(i), new AdvancementProgress.CriterionProgress(ts));
         }
         return new AdvancementProgress(map);
     }

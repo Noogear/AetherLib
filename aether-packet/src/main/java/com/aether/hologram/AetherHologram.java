@@ -66,9 +66,7 @@ public abstract sealed class AetherHologram permits TextHologram, ItemHologram, 
     protected volatile HologramDisplayOptions options;
     private volatile VisibilityMode visibilityMode = VisibilityMode.NEAR_RADIUS;
     protected volatile boolean destroyed;
-    private volatile @Nullable WrapperPlayServerDestroyEntities cachedDestroyPacket;
-    private volatile @Nullable WrapperPlayServerSpawnEntity cachedSpawnPacket;
-    private volatile @Nullable WrapperPlayServerEntityMetadata cachedStaticMetaPacket;
+    private volatile @Nullable List<EntityData<?>> cachedStaticMeta;
 
     protected final ConcurrentHashMap<UUID, User> viewerUsers = new ConcurrentHashMap<>();
     private final Set<UUID> viewerIds = Collections.unmodifiableSet(viewerUsers.keySet());
@@ -157,8 +155,7 @@ public abstract sealed class AetherHologram permits TextHologram, ItemHologram, 
 
     public AetherHologram options(HologramDisplayOptions options) {
         this.options = Objects.requireNonNull(options, "options");
-        this.cachedSpawnPacket = null;
-        this.cachedStaticMetaPacket = null;
+        this.cachedStaticMeta = null;
         return this;
     }
 
@@ -167,15 +164,15 @@ public abstract sealed class AetherHologram permits TextHologram, ItemHologram, 
      */
     public void setOptions(HologramDisplayOptions options, @Nullable PacketDispatcher dispatcher) {
         this.options = Objects.requireNonNull(options, "options");
-        this.cachedSpawnPacket = null;
-        this.cachedStaticMetaPacket = null;
+        this.cachedStaticMeta = null;
         if (dispatcher == null || destroyed || viewerUsers.isEmpty() || Bukkit.getServer() == null) {
             return;
         }
         if (isStaticMetadataCacheable()) {
-            WrapperPlayServerEntityMetadata shared = staticMetaPacket();
-            if (shared != null) {
-                dispatcher.broadcastSharedPacket(resolveActiveViewerUsers(), shared);
+            List<EntityData<?>> shared = staticMeta();
+            if (!shared.isEmpty()) {
+                dispatcher.broadcastSharedPacket(resolveActiveViewerUsers(),
+                        new WrapperPlayServerEntityMetadata(entityId, shared));
             }
             return;
         }
@@ -192,17 +189,17 @@ public abstract sealed class AetherHologram permits TextHologram, ItemHologram, 
     }
 
     protected final void invalidateStaticMeta() {
-        this.cachedStaticMetaPacket = null;
+        this.cachedStaticMeta = null;
     }
 
-    private @Nullable WrapperPlayServerEntityMetadata staticMetaPacket() {
-        WrapperPlayServerEntityMetadata packet = cachedStaticMetaPacket;
-        if (packet != null) return packet;
-        List<EntityData<?>> meta = buildFullMetadata(null);
-        if (meta.isEmpty()) return null;
-        packet = new WrapperPlayServerEntityMetadata(entityId, List.copyOf(meta));
-        cachedStaticMetaPacket = packet;
-        return packet;
+    protected final List<EntityData<?>> staticMeta() {
+        List<EntityData<?>> meta = cachedStaticMeta;
+        if (meta != null) return meta;
+        List<EntityData<?>> built = buildFullMetadata(null);
+        if (built.isEmpty()) return List.of();
+        List<EntityData<?>> snapshot = List.copyOf(built);
+        cachedStaticMeta = snapshot;
+        return snapshot;
     }
 
     public AetherHologram visibilityMode(VisibilityMode mode) {
@@ -284,18 +281,15 @@ public abstract sealed class AetherHologram permits TextHologram, ItemHologram, 
     }
 
     public void appendSpawnPackets(@Nullable Player viewer, List<PacketWrapper<?>> out) {
-        WrapperPlayServerSpawnEntity spawn = cachedSpawnPacket;
-        if (spawn == null) {
-            HologramDisplayOptions opt = this.options;
-            spawn = new WrapperPlayServerSpawnEntity(
-                    entityId, Optional.of(entityUuid), entityType(),
-                    new Vector3d(x, y, z), opt.pitch(), opt.yaw(), opt.yaw(), 0, ZERO_VELOCITY);
-            cachedSpawnPacket = spawn;
-        }
-        out.add(spawn);
+        HologramDisplayOptions opt = this.options;
+        out.add(new WrapperPlayServerSpawnEntity(
+                entityId, Optional.of(entityUuid), entityType(),
+                new Vector3d(x, y, z), opt.pitch(), opt.yaw(), opt.yaw(), 0, ZERO_VELOCITY));
         if (viewer == null || isStaticMetadataCacheable()) {
-            WrapperPlayServerEntityMetadata metaPacket = staticMetaPacket();
-            if (metaPacket != null) out.add(metaPacket);
+            List<EntityData<?>> meta = staticMeta();
+            if (!meta.isEmpty()) {
+                out.add(new WrapperPlayServerEntityMetadata(entityId, meta));
+            }
             return;
         }
         List<EntityData<?>> meta = buildFullMetadata(viewer);
@@ -305,12 +299,7 @@ public abstract sealed class AetherHologram permits TextHologram, ItemHologram, 
     }
 
     public PacketWrapper<?> buildDestroyPacket() {
-        WrapperPlayServerDestroyEntities pkt = cachedDestroyPacket;
-        if (pkt == null) {
-            pkt = new WrapperPlayServerDestroyEntities(entityId);
-            cachedDestroyPacket = pkt;
-        }
-        return pkt;
+        return new WrapperPlayServerDestroyEntities(entityId);
     }
 
     public void spawnFor(Player player, PacketDispatcher dispatcher) {
@@ -353,7 +342,6 @@ public abstract sealed class AetherHologram permits TextHologram, ItemHologram, 
         this.y = newY;
         this.z = newZ;
         this.chunkKey = new ChunkKey(newWorldName, ((int) Math.floor(newX)) >> 4, ((int) Math.floor(newZ)) >> 4);
-        this.cachedSpawnPacket = null;
         Collection<User> users = resolveActiveViewerUsers();
         if (!users.isEmpty()) {
             HologramDisplayOptions opt = this.options;

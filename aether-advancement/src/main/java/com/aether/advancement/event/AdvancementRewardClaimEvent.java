@@ -1,6 +1,6 @@
 package com.aether.advancement.event;
 
-import com.aether.advancement.delivery.DeliveryResult;
+import com.aether.action.delivery.DeliveryResult;
 import org.bukkit.entity.Player;
 import org.bukkit.event.Event;
 import org.bukkit.event.HandlerList;

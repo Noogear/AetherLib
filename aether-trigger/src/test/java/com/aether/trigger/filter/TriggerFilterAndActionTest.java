@@ -252,6 +252,136 @@ class TriggerFilterAndActionTest {
         assertThrows(ClassNotFoundException.class, () -> Class.forName("com.aether.trigger.action.TriggerActionLibrary$PreparedReward"));
     }
 
+    @Test
+    void phase4SandboxAndNumericActionsCompileAndExecute() {
+        var highlighted = new AtomicInteger[4];
+        var tempPlaced = new AtomicInteger[5];
+        var lastDamage = new java.util.concurrent.atomic.AtomicReference<Double>();
+        var lastVelocity = new java.util.concurrent.atomic.AtomicReference<org.bukkit.util.Vector>();
+        var playerPitch = new java.util.concurrent.atomic.AtomicReference<>(0.0f);
+        var playerYaw = new java.util.concurrent.atomic.AtomicReference<>(0.0f);
+        var activeHighlightBridge = new java.util.concurrent.atomic.AtomicReference<com.aether.runtime.sandbox.BlockHighlightBridge>();
+        var activeTempBridge = new java.util.concurrent.atomic.AtomicReference<com.aether.runtime.sandbox.TempBlockBridge>();
+
+        var highlightBridge = (com.aether.runtime.sandbox.BlockHighlightBridge) (viewer, x, y, z, ticks) -> {
+            highlighted[0] = new AtomicInteger(x);
+            highlighted[1] = new AtomicInteger(y);
+            highlighted[2] = new AtomicInteger(z);
+            highlighted[3] = new AtomicInteger((int) ticks);
+        };
+        var tempBridge = (com.aether.runtime.sandbox.TempBlockBridge) (actor, location, material, ticks, applyPhysics) -> {
+            tempPlaced[0] = new AtomicInteger(location.getBlockX());
+            tempPlaced[1] = new AtomicInteger(location.getBlockY());
+            tempPlaced[2] = new AtomicInteger(location.getBlockZ());
+            tempPlaced[3] = new AtomicInteger(material.ordinal());
+            tempPlaced[4] = new AtomicInteger((int) ticks);
+            return true;
+        };
+        var services = (ServicesManager) Proxy.newProxyInstance(ServicesManager.class.getClassLoader(),
+                new Class<?>[]{ServicesManager.class}, (_, method, args) ->
+                        "load".equals(method.getName())
+                                ? (args[0] == com.aether.runtime.sandbox.BlockHighlightBridge.class ? activeHighlightBridge.get()
+                                : args[0] == com.aether.runtime.sandbox.TempBlockBridge.class ? activeTempBridge.get() : null)
+                                : null);
+        var world = (World) Proxy.newProxyInstance(World.class.getClassLoader(),
+                new Class<?>[]{World.class}, (_, method, _) -> switch (method.getName()) {
+                    case "getName" -> "world";
+                    default -> null;
+                });
+        var server = (Server) Proxy.newProxyInstance(Server.class.getClassLoader(),
+                new Class<?>[]{Server.class}, (_, method, _) -> "getServicesManager".equals(method.getName()) ? services : null);
+        var plugin = (Plugin) Proxy.newProxyInstance(Plugin.class.getClassLoader(),
+                new Class<?>[]{Plugin.class}, (_, method, _) -> switch (method.getName()) {
+                    case "getServer" -> server;
+                    case "getName" -> "TestPlugin";
+                    default -> null;
+                });
+        var player = (Player) Proxy.newProxyInstance(Player.class.getClassLoader(),
+                new Class<?>[]{Player.class}, (_, method, args) -> switch (method.getName()) {
+                    case "getUniqueId" -> UUID.randomUUID();
+                    case "getWorld" -> world;
+                    case "getLocation" -> new org.bukkit.Location(world, 0, 64, 0, playerYaw.get(), playerPitch.get());
+                    case "isOnline" -> true;
+                    case "damage" -> {
+                        lastDamage.set(((Number) args[0]).doubleValue());
+                        yield null;
+                    }
+                    case "setVelocity" -> {
+                        lastVelocity.set((org.bukkit.util.Vector) args[0]);
+                        yield null;
+                    }
+                    default -> null;
+                });
+        var library = new TriggerActionLibrary(plugin, null, new ScopeRegistry(), () -> null, new VariableRegistry());
+        var reg = library.registry();
+        var ctx = EvalContext.of(plugin, player);
+
+        // Compile BEFORE bridges are registered -> fails unavailable at runtime, then succeeds after dynamic registration!
+        var compiledHighlight = reg.compile("highlight_block: 10 64 -5 40");
+        var compiledTemp = reg.compile("temp_block: stone 1 65 2 30");
+        assertEquals(ActionResult.fail("BLOCK_HIGHLIGHT_UNAVAILABLE", null), compiledHighlight.execute(ctx));
+        assertEquals(ActionResult.fail("TEMP_BLOCK_UNAVAILABLE", null), compiledTemp.execute(ctx));
+
+        activeHighlightBridge.set(highlightBridge);
+        activeTempBridge.set(tempBridge);
+
+        assertEquals(ActionResult.CONTINUE, compiledHighlight.execute(ctx));
+        assertEquals(10, highlighted[0].get());
+        assertEquals(64, highlighted[1].get());
+        assertEquals(-5, highlighted[2].get());
+        assertEquals(40, highlighted[3].get());
+
+        assertEquals(ActionResult.CONTINUE, compiledTemp.execute(ctx));
+        assertEquals(1, tempPlaced[0].get());
+        assertEquals(65, tempPlaced[1].get());
+        assertEquals(2, tempPlaced[2].get());
+        assertEquals(Material.STONE.ordinal(), tempPlaced[3].get());
+        assertEquals(30, tempPlaced[4].get());
+
+        // Malformed args rejected cleanly
+        assertEquals(ActionResult.fail("INVALID_ACTION_ARGUMENT", null),
+                reg.compile("temp_block: not_a_block 1 65 2 30").execute(ctx));
+        assertEquals(ActionResult.fail("INVALID_ACTION_ARGUMENT", null),
+                reg.compile("temp_block: stone 1 65 2 0").execute(ctx));
+        assertEquals(ActionResult.fail("INVALID_ACTION_ARGUMENT", null),
+                reg.compile("highlight_block: 1 2").execute(ctx));
+
+        // Unregistering bridges immediately reflects on already-compiled actions
+        activeHighlightBridge.set(null);
+        activeTempBridge.set(null);
+        assertEquals(ActionResult.fail("BLOCK_HIGHLIGHT_UNAVAILABLE", null), compiledHighlight.execute(ctx));
+        assertEquals(ActionResult.fail("TEMP_BLOCK_UNAVAILABLE", null), compiledTemp.execute(ctx));
+
+        // damage / velocity / launch (pitch-independent horizontal speed & pitch=90 zero-vector NaN guard)
+        assertEquals(ActionResult.CONTINUE, reg.compile("damage: 4.5").execute(ctx));
+        assertEquals(4.5, lastDamage.get(), 1e-9);
+        assertEquals(ActionResult.fail("INVALID_ACTION_ARGUMENT", null), reg.compile("damage: -1").execute(ctx));
+
+        assertEquals(ActionResult.CONTINUE, reg.compile("velocity: 1.5 2.0 -0.5").execute(ctx));
+        assertEquals(1.5, lastVelocity.get().getX(), 1e-9);
+        assertEquals(2.0, lastVelocity.get().getY(), 1e-9);
+        assertEquals(-0.5, lastVelocity.get().getZ(), 1e-9);
+
+        playerYaw.set(0.0f);
+        playerPitch.set(-45.0f);
+        assertEquals(ActionResult.CONTINUE, reg.compile("launch: 2.0 0.8").execute(ctx));
+        assertEquals(2.0, Math.hypot(lastVelocity.get().getX(), lastVelocity.get().getZ()), 1e-6);
+        assertEquals(0.8, lastVelocity.get().getY(), 1e-9);
+
+        playerPitch.set(90.0f);
+        assertEquals(ActionResult.CONTINUE, reg.compile("launch: 2.0 0.5").execute(ctx));
+        assertTrue(Double.isFinite(lastVelocity.get().getX()) && Double.isFinite(lastVelocity.get().getZ()));
+        assertEquals(0.0, lastVelocity.get().getX(), 1e-9);
+        assertEquals(0.0, lastVelocity.get().getZ(), 1e-9);
+        assertEquals(0.5, lastVelocity.get().getY(), 1e-9);
+
+        // GiveItem.display fallback preserves item kind & expanded payload on unresolvable item
+        var fallbackDisplay = com.aether.action.delivery.RewardDisplay.describe(
+                reg.compile("give_item: custom:unresolved_gem 3"), ctx);
+        assertEquals(new com.aether.action.delivery.RewardDisplay("item", "custom:unresolved_gem 3", "custom:unresolved_gem 3"),
+                fallbackDisplay);
+    }
+
     private static org.bukkit.Keyed stubEnchantment(String key) {
         var nk = NamespacedKey.minecraft(key);
         return (org.bukkit.Keyed) Proxy.newProxyInstance(

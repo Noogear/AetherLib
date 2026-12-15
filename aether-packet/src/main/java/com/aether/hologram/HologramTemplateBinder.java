@@ -74,9 +74,10 @@ public final class HologramTemplateBinder {
      * Attaches this binder to {@code hologram}, immediately configuring either static/owner text or
      * a per-viewer provider.
      */
-    public void bind(TextHologram hologram, @Nullable PacketDispatcher dispatcher) {
+    public synchronized void bind(TextHologram hologram, @Nullable PacketDispatcher dispatcher) {
         if (viewerMode) {
             hologram.setTextProvider(this::renderForViewer);
+            hologram.addViewerRemovedListener(this::invalidateViewer);
         } else {
             refreshGlobal(hologram, dispatcher, true);
         }
@@ -141,7 +142,9 @@ public final class HologramTemplateBinder {
             }
             TagResolver local = localResolverFactory != null ? localResolverFactory.apply(viewer) : TagResolver.empty();
             Component rendered = template.renderComponent(null, owner, viewer, AetherText.miniMessage(viewer.locale()), local);
-            perViewerCache.put(viewerId, new CachedRender(null, rendered));
+            if (localResolverFactory == null) {
+                perViewerCache.put(viewerId, new CachedRender(null, rendered));
+            }
             return rendered;
         }
 
@@ -152,7 +155,9 @@ public final class HologramTemplateBinder {
         }
         TagResolver local = localResolverFactory != null ? localResolverFactory.apply(viewer) : TagResolver.empty();
         Component rendered = template.renderComponentFromValues(nextValues, backend, owner, viewer, AetherText.miniMessage(viewer.locale()), local);
-        perViewerCache.put(viewerId, new CachedRender(nextValues, rendered));
+        if (localResolverFactory == null) {
+            perViewerCache.put(viewerId, new CachedRender(nextValues, rendered));
+        }
         return rendered;
     }
 

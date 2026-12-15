@@ -11,20 +11,31 @@ import com.aether.kernel.ModuleGraph;
 import com.aether.packet.AetherNettyIngress;
 import com.aether.packet.advancement.LKeyProjectionHub;
 import com.aether.packet.hud.HudArbitrator;
+import com.aether.packet.visual.PrivateVisualService;
+import com.aether.protection.ProtectionService;
+import com.aether.protection.combat.CombatProtectionProbe;
+import com.aether.protection.sandbox.TempBlockService;
 import com.aether.runtime.PlayerIdentityCache;
 import com.aether.runtime.diagnostics.DiagnosticsRegistry;
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.runtime.hub.AetherServices;
+import com.aether.runtime.sandbox.BlockHighlightBridge;
+import com.aether.runtime.sandbox.TempBlockBridge;
+import com.aether.runtime.scheduler.AetherScheduler;
 import com.aether.runtime.spatial.AsyncSpatialEngine;
 import com.aether.runtime.spatial.LoadedChunkRegistry;
 import com.aether.text.AetherText;
 import com.aether.trigger.TriggerService;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.event.server.PluginDisableEvent;
+import org.bukkit.plugin.ServicePriority;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Shared AetherLib 2.0 host plugin, itself dogfooding {@link AetherPlugin} and {@link ModuleGraph}.
@@ -56,14 +67,40 @@ public final class AetherLibPlugin extends AetherPlugin {
             state.skins = SkinService.sharedOrLocal(this);
             AetherNettyIngress.installBootstrap(this);
             state.spatial = AsyncSpatialEngine.sharedOrLocal(this);
+            state.scheduler = new AetherScheduler(this);
+            var privateVisuals = new PrivateVisualService(this, state.scheduler, 64);
+            state.privateVisuals = privateVisuals;
+            state.highlightBridgeHandle = AetherServices.register(
+                    this, BlockHighlightBridge.class, privateVisuals, ServicePriority.Normal);
+            var protection = ProtectionService.sharedOrLocal(this, getSLF4JLogger(), "aetherlib.bypass.protection");
+            var combatProtection = CombatProtectionProbe.sharedOrLocal(this, protection, "aetherlib.bypass.protection");
+            var tempBlocks = new TempBlockService(state.scheduler, combatProtection,
+                    getDataPath().resolve("data/temp-blocks-journal.json"));
+            state.tempBlocks = tempBlocks;
+            var tempListenerRegistered = new AtomicBoolean();
+            Runnable ensureTempListener = () -> {
+                if (tempListenerRegistered.compareAndSet(false, true)) {
+                    getServer().getPluginManager().registerEvents(tempBlocks, this);
+                }
+            };
+            tempBlocks.setOnActivate(ensureTempListener);
+            if (tempBlocks.loadJournal() > 0) {
+                ensureTempListener.run();
+            }
+            state.tempBlockBridgeHandle = AetherServices.register(
+                    this, TempBlockBridge.class, tempBlocks, ServicePriority.Normal);
             state.triggers = TriggerService.sharedOrLocal(this);
             LKeyProjectionHub.sharedOrLocal(this);
 
             ctx.registerListener(new Listener() {
                 @EventHandler
                 public void onPlayerQuit(PlayerQuitEvent event) {
+                    var playerId = event.getPlayer().getUniqueId();
                     if (state.triggers != null) {
-                        state.triggers.bus().debugger().unwatch(event.getPlayer().getUniqueId());
+                        state.triggers.bus().debugger().unwatch(playerId);
+                    }
+                    if (state.privateVisuals != null) {
+                        state.privateVisuals.forgetPlayer(playerId);
                     }
                 }
 
@@ -86,6 +123,17 @@ public final class AetherLibPlugin extends AetherPlugin {
             ctx.scope().onClose(() -> {
                 AetherText.setPlugin(null);
                 state.triggers = null;
+                closeQuietly(state.tempBlockBridgeHandle);
+                closeQuietly(state.highlightBridgeHandle);
+                if (state.tempBlocks != null) {
+                    HandlerList.unregisterAll(state.tempBlocks);
+                    state.tempBlocks.close();
+                    state.tempBlocks = null;
+                }
+                if (state.privateVisuals != null) {
+                    state.privateVisuals.close();
+                    state.privateVisuals = null;
+                }
                 if (runtime != null) {
                     runtime.close();
                     runtime = null;
@@ -104,12 +152,25 @@ public final class AetherLibPlugin extends AetherPlugin {
         }, "runtime-core");
     }
 
+    private static void closeQuietly(@Nullable AutoCloseable closeable) {
+        if (closeable == null) return;
+        try {
+            closeable.close();
+        } catch (Exception ignored) {
+        }
+    }
+
     private static final class AetherLibState {
         MessageBundle messages;
         DiagnosticsRegistry diagnostics;
         AetherPlaceholders placeholders;
         SkinService skins;
         AsyncSpatialEngine spatial;
+        AetherScheduler scheduler;
+        PrivateVisualService privateVisuals;
+        AutoCloseable highlightBridgeHandle;
+        TempBlockService tempBlocks;
+        AutoCloseable tempBlockBridgeHandle;
         TriggerService triggers;
     }
 }

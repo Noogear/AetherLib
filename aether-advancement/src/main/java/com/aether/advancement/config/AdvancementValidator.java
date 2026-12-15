@@ -1,16 +1,20 @@
 package com.aether.advancement.config;
 
+import com.aether.objective.ObjectiveGroup;
+
+import com.aether.objective.ValidationException;
+
+import com.aether.objective.ValidationDiagnostic;
+
 import com.aether.advancement.layout.PlacedNode;
 import com.aether.advancement.layout.TreeLayoutEngine;
 import com.aether.advancement.model.AdvancementNodeDef;
 import com.aether.advancement.model.AdvancementTabDef;
 import com.aether.advancement.model.PointMilestoneDef;
-import com.aether.item.RegistryKeys;
-import com.aether.runtime.PaperMaterials;
-import com.aether.trigger.bus.TriggerSignal;
-import org.bukkit.Material;
-import org.bukkit.entity.EntityType;
-import org.bukkit.inventory.ItemStack;
+import com.aether.objective.NearbyBlockScanner;
+import com.aether.objective.ObjectiveDispatchIndex;
+import com.aether.objective.ObjectiveSpec;
+import com.aether.objective.ObjectiveValidator;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayDeque;
@@ -18,13 +22,10 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.EnumMap;
-import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Predicate;
@@ -32,170 +33,8 @@ import java.util.function.Predicate;
 public final class AdvancementValidator {
     public record ObjectiveRef(AdvancementNodeDef node, int index) {}
 
-    /**
-     * Inverted primary-key index per trigger channel for O(1) zero-allocation candidate lookup
-     * preserving compile-time {@link #dispatchOrder(List)} ordering.
-     */
-    public static final class TriggerDispatchIndex {
-        private static final ObjectiveRef[] EMPTY_REFS = new ObjectiveRef[0];
-        public static final TriggerDispatchIndex EMPTY = new TriggerDispatchIndex(
-                EMPTY_REFS, null, EMPTY_REFS, null, EMPTY_REFS);
-
-        private static final class EntityLookup {
-            static final Map<String, EntityType> BY_KEY = build();
-
-            private static Map<String, EntityType> build() {
-                var map = new HashMap<String, EntityType>();
-                for (EntityType type : EntityType.values()) {
-                    map.put(RegistryKeys.entityType(type), type);
-                    map.put(type.name().toLowerCase(Locale.ROOT), type);
-                }
-                return Map.copyOf(map);
-            }
-        }
-
-        private final ObjectiveRef[] all;
-        private final @Nullable EnumMap<Material, ObjectiveRef[]> byMaterial;
-        private final ObjectiveRef[] wildcardMaterials;
-        private final @Nullable EnumMap<EntityType, ObjectiveRef[]> byEntity;
-        private final ObjectiveRef[] wildcardEntities;
-
-        private TriggerDispatchIndex(
-                ObjectiveRef[] all,
-                @Nullable EnumMap<Material, ObjectiveRef[]> byMaterial,
-                ObjectiveRef[] wildcardMaterials,
-                @Nullable EnumMap<EntityType, ObjectiveRef[]> byEntity,
-                ObjectiveRef[] wildcardEntities
-        ) {
-            this.all = all;
-            this.byMaterial = byMaterial;
-            this.wildcardMaterials = wildcardMaterials;
-            this.byEntity = byEntity;
-            this.wildcardEntities = wildcardEntities;
-        }
-
-        public static TriggerDispatchIndex build(List<ObjectiveRef> orderedRefs) {
-            if (orderedRefs == null || orderedRefs.isEmpty()) return EMPTY;
-            ObjectiveRef[] all = orderedRefs.toArray(ObjectiveRef[]::new);
-            EnumSet<Material> mentionedMaterials = EnumSet.noneOf(Material.class);
-            EnumSet<EntityType> mentionedEntities = EnumSet.noneOf(EntityType.class);
-            boolean anyMaterialFilter = false;
-            boolean anyEntityFilter = false;
-            for (ObjectiveRef ref : all) {
-                var spec = ref.node().objectives().get(ref.index());
-                Set<Material> mats = spec.primaryMaterials();
-                if (mats != null) {
-                    anyMaterialFilter = true;
-                    mentionedMaterials.addAll(mats);
-                }
-                Set<EntityType> ents = spec.primaryEntities();
-                if (ents != null) {
-                    anyEntityFilter = true;
-                    mentionedEntities.addAll(ents);
-                }
-            }
-            EnumMap<Material, ObjectiveRef[]> matIndex = null;
-            ObjectiveRef[] matWild = EMPTY_REFS;
-            if (anyMaterialFilter) {
-                matIndex = new EnumMap<>(Material.class);
-                var wildList = new ArrayList<ObjectiveRef>();
-                for (ObjectiveRef ref : all) {
-                    if (ref.node().objectives().get(ref.index()).primaryMaterials() == null) {
-                        wildList.add(ref);
-                    }
-                }
-                matWild = wildList.isEmpty() ? EMPTY_REFS : wildList.toArray(ObjectiveRef[]::new);
-                for (Material mat : mentionedMaterials) {
-                    var bucket = new ArrayList<ObjectiveRef>();
-                    for (ObjectiveRef ref : all) {
-                        Set<Material> mats = ref.node().objectives().get(ref.index()).primaryMaterials();
-                        if (mats == null || mats.contains(mat)) bucket.add(ref);
-                    }
-                    matIndex.put(mat, bucket.toArray(ObjectiveRef[]::new));
-                }
-            }
-            EnumMap<EntityType, ObjectiveRef[]> entIndex = null;
-            ObjectiveRef[] entWild = EMPTY_REFS;
-            if (anyEntityFilter) {
-                entIndex = new EnumMap<>(EntityType.class);
-                var wildList = new ArrayList<ObjectiveRef>();
-                for (ObjectiveRef ref : all) {
-                    if (ref.node().objectives().get(ref.index()).primaryEntities() == null) {
-                        wildList.add(ref);
-                    }
-                }
-                entWild = wildList.isEmpty() ? EMPTY_REFS : wildList.toArray(ObjectiveRef[]::new);
-                for (EntityType type : mentionedEntities) {
-                    var bucket = new ArrayList<ObjectiveRef>();
-                    for (ObjectiveRef ref : all) {
-                        Set<EntityType> ents = ref.node().objectives().get(ref.index()).primaryEntities();
-                        if (ents == null || ents.contains(type)) bucket.add(ref);
-                    }
-                    entIndex.put(type, bucket.toArray(ObjectiveRef[]::new));
-                }
-            }
-            return new TriggerDispatchIndex(all, matIndex, matWild, entIndex, entWild);
-        }
-
-        public ObjectiveRef[] candidates(TriggerSignal signal) {
-            if (all.length == 0) return EMPTY_REFS;
-            if (byMaterial != null) {
-                Material mat = extractMaterial(signal);
-                if (mat != null) {
-                    ObjectiveRef[] hit = byMaterial.get(mat);
-                    return hit != null ? hit : wildcardMaterials;
-                }
-            }
-            if (byEntity != null) {
-                EntityType entity = extractEntity(signal);
-                if (entity != null) {
-                    ObjectiveRef[] hit = byEntity.get(entity);
-                    return hit != null ? hit : wildcardEntities;
-                }
-            }
-            return all;
-        }
-
-        public ObjectiveRef[] forMaterial(Material material) {
-            if (byMaterial == null) return all;
-            ObjectiveRef[] hit = byMaterial.get(material);
-            return hit != null ? hit : wildcardMaterials;
-        }
-
-        public ObjectiveRef[] forEntity(EntityType entityType) {
-            if (byEntity == null) return all;
-            ObjectiveRef[] hit = byEntity.get(entityType);
-            return hit != null ? hit : wildcardEntities;
-        }
-
-        public ObjectiveRef[] all() { return all; }
-        public boolean isEmpty() { return all.length == 0; }
-        public boolean hasMaterialIndex() { return byMaterial != null; }
-        public boolean hasEntityIndex() { return byEntity != null; }
-
-        private static @Nullable Material extractMaterial(TriggerSignal signal) {
-            Object rawBlock = signal.rawVariable("block");
-            if (rawBlock instanceof Material m) return m;
-            Material attachedBlock = signal.attachment(TriggerSignal.BLOCK);
-            if (attachedBlock != null) return attachedBlock;
-            ItemStack attachedItem = signal.attachment(TriggerSignal.ITEM);
-            if (attachedItem != null) return attachedItem.getType();
-            Object rawItem = signal.rawVariable("item");
-            if (rawItem instanceof Material m) return m;
-            if (rawBlock instanceof String s) return PaperMaterials.find(s);
-            if (rawItem instanceof String s) return PaperMaterials.find(s);
-            return null;
-        }
-
-        private static @Nullable EntityType extractEntity(TriggerSignal signal) {
-            Object raw = signal.rawVariable("entity");
-            if (raw instanceof EntityType e) return e;
-            EntityType attached = signal.attachment(TriggerSignal.ENTITY);
-            if (attached != null) return attached;
-            if (raw instanceof String s) return EntityLookup.BY_KEY.get(s.toLowerCase(Locale.ROOT));
-            return null;
-        }
-    }
+    private static final ObjectiveDispatchIndex<ObjectiveRef> EMPTY_INDEX =
+            ObjectiveDispatchIndex.empty(ObjectiveRef.class);
 
     public record ValidationOutcome(@Nullable Catalog catalog, List<ValidationDiagnostic> errors, List<String> warnings) {
         public ValidationOutcome {
@@ -214,13 +53,14 @@ public final class AdvancementValidator {
             Map<String, List<AdvancementNodeDef>> tabNodes,
             Map<String, PlacedNode> positions,
             Map<String, List<ObjectiveRef>> triggers,
-            Map<String, TriggerDispatchIndex> dispatchIndices,
+            Map<String, ObjectiveDispatchIndex<ObjectiveRef>> dispatchIndices,
             List<ObjectiveRef> stateful,
+            Map<ObjectiveSpec, NearbyBlockScanner> scanners,
             List<PointMilestoneDef> milestones,
             List<String> warnings
     ) {
-        public TriggerDispatchIndex dispatchIndex(String triggerId) {
-            return dispatchIndices.getOrDefault(triggerId, TriggerDispatchIndex.EMPTY);
+        public ObjectiveDispatchIndex<ObjectiveRef> dispatchIndex(String triggerId) {
+            return dispatchIndices.getOrDefault(triggerId, EMPTY_INDEX);
         }
     }
 
@@ -274,6 +114,7 @@ public final class AdvancementValidator {
         var dependents = new HashMap<String, List<AdvancementNodeDef>>();
         var remaining = new HashMap<String, Integer>();
         var ready = new ArrayDeque<AdvancementNodeDef>();
+        var scanners = new HashMap<ObjectiveSpec, NearbyBlockScanner>();
 
         for (var node : nodes.values()) {
             if (!tabs.containsKey(node.tabId())) {
@@ -286,7 +127,7 @@ public final class AdvancementValidator {
                 errors.add(ValidationDiagnostic.error("node", node.id(),
                         "Invalid min-parents " + node.rules().minParents() + " (parents=" + node.parents().size() + ")"));
             }
-            if (node.rules().objectiveGroup() == AdvancementNodeDef.ObjectiveGroup.MIN
+            if (node.rules().objectiveGroup() == com.aether.objective.ObjectiveGroup.MIN
                     && (node.rules().minObjectives() < 1 || node.rules().minObjectives() > node.objectives().size())) {
                 errors.add(ValidationDiagnostic.error("node", node.id(),
                         "Invalid min-objectives " + node.rules().minObjectives() + " (objectives=" + node.objectives().size() + ")"));
@@ -314,10 +155,8 @@ public final class AdvancementValidator {
 
             for (int index = 0; index < node.objectives().size(); index++) {
                 var objective = node.objectives().get(index);
-                if (!registeredTrigger.test(objective.triggerId())) {
-                    errors.add(ValidationDiagnostic.error("node", node.id() + "/objectives[" + index + "]",
-                            "Unknown trigger: " + objective.triggerId()));
-                }
+                ObjectiveValidator.validate("node", node.id() + "/objectives[" + index + "]",
+                        objective, registeredTrigger, errors, scanners);
             }
         }
 
@@ -370,8 +209,9 @@ public final class AdvancementValidator {
         }
         tabNodes.replaceAll((_, entries) -> List.copyOf(entries));
         triggers.replaceAll((_, entries) -> dispatchOrder(entries));
-        var dispatchIndices = new HashMap<String, TriggerDispatchIndex>(triggers.size());
-        triggers.forEach((triggerId, refs) -> dispatchIndices.put(triggerId, TriggerDispatchIndex.build(refs)));
+        var dispatchIndices = new HashMap<String, ObjectiveDispatchIndex<ObjectiveRef>>(triggers.size());
+        triggers.forEach((triggerId, refs) -> dispatchIndices.put(triggerId,
+                ObjectiveDispatchIndex.build(ObjectiveRef.class, refs, ref -> ref.node().objectives().get(ref.index()))));
         milestones.sort(Comparator.comparingInt(PointMilestoneDef::points));
 
         var catalog = new Catalog(
@@ -382,6 +222,7 @@ public final class AdvancementValidator {
                 Map.copyOf(triggers),
                 Map.copyOf(dispatchIndices),
                 List.copyOf(stateful),
+                Map.copyOf(scanners),
                 List.copyOf(milestones),
                 List.copyOf(warnings)
         );

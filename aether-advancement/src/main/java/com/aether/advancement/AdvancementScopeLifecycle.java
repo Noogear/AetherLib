@@ -85,7 +85,7 @@ final class AdvancementScopeLifecycle {
                     if ("PLAYER".equals(claimScope) || "MILESTONE".equals(claimScope)) {
                         if (normalized instanceof UUID uuid) {
                             Player online = Bukkit.getPlayer(uuid);
-                            if (online != null) engine.requestRefresh(online, false, false);
+                            if (online != null) engine.requestRefresh(online, false);
                         }
                     } else if ("ISLAND".equals(claimScope)) {
                         refreshScopeMembers(ScopeType.ISLAND, normalized);
@@ -196,7 +196,7 @@ final class AdvancementScopeLifecycle {
             scheduler.runForEntity(online, () -> {
                 if (engine.isClosed() || !online.isOnline()) return;
                 engine.scan(online);
-                engine.refresh(online, false, false);
+                engine.refresh(online, false);
                 engine.autoClaim(online, false, false, false);
             }, null);
         }

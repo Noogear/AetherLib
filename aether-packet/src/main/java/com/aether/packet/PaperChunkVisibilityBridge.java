@@ -2,6 +2,7 @@ package com.aether.packet;
 
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.runtime.spatial.AsyncSpatialEngine;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import io.papermc.paper.event.packet.PlayerChunkLoadEvent;
 import io.papermc.paper.event.packet.PlayerChunkUnloadEvent;
 import org.bukkit.World;
@@ -30,7 +31,20 @@ public final class PaperChunkVisibilityBridge implements Listener, AutoCloseable
         @Override void close();
     }
 
-    private record SentChunks(String world, Set<Long> keys) {}
+    private static final class SentChunks {
+        private final String world;
+        private final LongOpenHashSet keys = new LongOpenHashSet(8);
+
+        SentChunks(String world) {
+            this.world = world;
+        }
+
+        String world() { return world; }
+        synchronized boolean add(long key) { return keys.add(key); }
+        synchronized boolean remove(long key) { return keys.remove(key); }
+        synchronized boolean contains(long key) { return keys.contains(key); }
+        synchronized long[] snapshotKeys() { return keys.toLongArray(); }
+    }
     private record ChunkRef(String world, long key) {}
     private record Subscription(Plugin owner, Observer observer, Consumer<UUID> quit) {}
 
@@ -68,7 +82,8 @@ public final class PaperChunkVisibilityBridge implements Listener, AutoCloseable
         players.keySet().forEach(id -> engine.execute(id, () -> {
             var chunks = players.get(id);
             if (chunks != null && subscribers.contains(sub)) {
-                for (long key : chunks.keys()) observer.onChunk(id, chunks.world(), key, true);
+                var keys = chunks.snapshotKeys();
+                for (long key : keys) observer.onChunk(id, chunks.world(), key, true);
             }
         }));
         return hub.track(owner, new Handle() {
@@ -81,7 +96,7 @@ public final class PaperChunkVisibilityBridge implements Listener, AutoCloseable
 
     public boolean isSent(UUID id, String world, long key) {
         var chunks = players.get(id);
-        return chunks != null && chunks.world().equals(world) && chunks.keys().contains(key);
+        return chunks != null && chunks.world().equals(world) && chunks.contains(key);
     }
 
     public Set<UUID> viewers(String world, long key) {
@@ -131,17 +146,20 @@ public final class PaperChunkVisibilityBridge implements Listener, AutoCloseable
         if (current == null || !current.world().equals(world)) {
             if (!sent) return;
             clearChunks(id);
-            current = new SentChunks(world, ConcurrentHashMap.newKeySet());
+            current = new SentChunks(world);
             players.put(id, current);
         }
-        if (sent ? current.keys().add(key) : current.keys().remove(key)) {
+        if (sent ? current.add(key) : current.remove(key)) {
             change(id, world, key, sent);
         }
     }
 
     private void clearChunks(UUID id) {
         var previous = players.remove(id);
-        if (previous != null) for (long key : previous.keys()) change(id, previous.world(), key, false);
+        if (previous != null) {
+            long[] keys = previous.snapshotKeys();
+            for (long key : keys) change(id, previous.world(), key, false);
+        }
     }
 
     private void change(UUID id, String world, long key, boolean sent) {

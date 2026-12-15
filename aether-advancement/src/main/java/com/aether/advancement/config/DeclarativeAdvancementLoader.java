@@ -2,6 +2,7 @@ package com.aether.advancement.config;
 
 import com.aether.action.Action;
 import com.aether.action.ConditionExpr;
+import com.aether.action.GroupDefinitions;
 import com.aether.action.ReactionPlan;
 import com.aether.action.ReactionSpec;
 import com.aether.advancement.layout.TreeLayoutEngine.Position;
@@ -11,20 +12,17 @@ import com.aether.advancement.model.AdvancementTabDef;
 import com.aether.advancement.model.MemberLeavePolicy;
 import com.aether.advancement.model.PointMilestoneDef;
 import com.aether.advancement.model.TeamDisbandPolicy;
-import com.aether.advancement.objective.InteractiveTriggerChannel;
-import com.aether.advancement.objective.ObjectiveMode;
-import com.aether.advancement.objective.ObjectiveSpec;
-import com.aether.advancement.objective.PapiObjective;
-import com.aether.packet.advancement.AdvancementFrame;
-import com.aether.trigger.action.TriggerActionLibrary;
-import com.aether.trigger.bus.TriggerBus;
-import com.aether.trigger.filter.AntiAbusePolicy;
-import com.aether.trigger.filter.TriggerFilterCompiler;
-import com.aether.trigger.scope.ScopeType;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.node.ConfigNode;
 import com.aether.config.yaml.YamlFormat;
-import org.bukkit.GameMode;
+import com.aether.objective.ObjectiveGroup;
+import com.aether.objective.ObjectiveParser;
+import com.aether.objective.ObjectiveSpec;
+import com.aether.objective.ValidationDiagnostic;
+import com.aether.objective.ValidationException;
+import com.aether.packet.advancement.AdvancementFrame;
+import com.aether.trigger.bus.TriggerBus;
+import com.aether.trigger.scope.ScopeType;
 import org.bukkit.configuration.InvalidConfigurationException;
 import org.jetbrains.annotations.Nullable;
 
@@ -34,7 +32,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -63,9 +60,11 @@ public final class DeclarativeAdvancementLoader {
     }
 
     private final Action.Registry actions;
+    private final ObjectiveParser objectiveParser;
 
     public DeclarativeAdvancementLoader(Action.Registry actions) {
         this.actions = actions;
+        this.objectiveParser = new ObjectiveParser(actions);
     }
 
     public GroupDefinitions groups(Path file) throws IOException, InvalidConfigurationException {
@@ -270,10 +269,10 @@ public final class DeclarativeAdvancementLoader {
         var parents = strings(fields.getOrDefault("parents", fields.get("parent"))).stream()
                 .map(parent -> qualified(owner, parent)).toList();
         var objectives = new ArrayList<ObjectiveSpec>();
-        for (Object entry : list(fields.get("objectives"))) objectives.add(objective(map(entry), groups));
+        for (Object entry : list(fields.get("objectives"))) objectives.add(objectiveParser.objective(map(entry), groups));
         if (fields.containsKey("objective")) {
             if (!objectives.isEmpty()) throw new IllegalArgumentException("Use objective or objectives: " + id);
-            objectives.add(objective(map(fields.get("objective")), groups));
+            objectives.add(objectiveParser.objective(map(fields.get("objective")), groups));
         }
         var position = list(fields.get("pos"));
         if (!position.isEmpty() && (position.size() != 2 || !(position.get(0) instanceof Number)
@@ -285,7 +284,7 @@ public final class DeclarativeAdvancementLoader {
         var rules = new AdvancementNodeDef.Rules(
                 bool(fields, "enabled", true),
                 integer(fields, "min-parents", parents.size()),
-                enumValue(AdvancementNodeDef.ObjectiveGroup.class, fields.get("objective-mode"), AdvancementNodeDef.ObjectiveGroup.ALL),
+                enumValue(ObjectiveGroup.class, fields.get("objective-mode"), ObjectiveGroup.ALL),
                 integer(fields, "min-objectives", 1),
                 compileCondition(fields.get("requirements"), groups),
                 compileReactions(fields.get("on-progress"), groups),
@@ -318,70 +317,6 @@ public final class DeclarativeAdvancementLoader {
                 compileReactions(fields.getOrDefault("player-rewards", fields.get("rewards")), groups),
                 compileReactions(fields.get("team-rewards"), groups),
                 templateVars, rules);
-    }
-
-    public ObjectiveSpec objective(Map<String, Object> fields) {
-        return objective(fields, GroupDefinitions.EMPTY);
-    }
-
-    public ObjectiveSpec objective(Map<String, Object> fields, @Nullable GroupDefinitions groups) {
-        GroupDefinitions effectiveGroups = groups == null ? GroupDefinitions.EMPTY : groups;
-        String id = string(fields, "trigger", "");
-        var params = new LinkedHashMap<>(fields);
-        params.keySet().removeAll(Set.of("trigger", "condition", "mode", "target", "anti-abuse"));
-        var mode = enumValue(ObjectiveMode.class, fields.get("mode"),
-                id.equals(PapiObjective.ID) ? ObjectiveMode.STATEFUL_BOOL : ObjectiveMode.INCREMENTAL);
-        var antiAbuse = map(fields.get("anti-abuse"));
-        var gameModes = EnumSet.noneOf(GameMode.class);
-        for (String gameMode : strings(antiAbuse.getOrDefault("ignore-game-modes", List.of("CREATIVE")))) {
-            gameModes.add(GameMode.valueOf(gameMode.toUpperCase(Locale.ROOT)));
-        }
-        var policy = new AntiAbusePolicy(gameModes, Set.copyOf(strings(antiAbuse.get("world-blacklist"))),
-                Set.copyOf(strings(antiAbuse.get("world-whitelist"))), bool(antiAbuse, "ignore-placed-blocks", true),
-                bool(antiAbuse, "ignore-spawner", true), bool(antiAbuse, "ignore-silk-touch", false),
-                TriggerActionLibrary.ttlMillis(string(antiAbuse, "pvp-victim-cooldown", "0")));
-        Object expandedCondition = effectiveGroups.expandCondition(fields.get("condition"));
-        Map<String, ?> filterFields = (id.equals(InteractiveTriggerChannel.NEARBY_SCAN) || id.equals(PapiObjective.ID))
-                ? Map.of() : fields;
-        TriggerFilterCompiler.CompiledFilter compiledFilter = TriggerFilterCompiler.compile(actions, expandedCondition, filterFields);
-        double target = id.equals(PapiObjective.ID) && mode == ObjectiveMode.STATEFUL_BOOL
-                ? 1 : decimal(fields, "target", 1);
-        if (id.equals(PapiObjective.ID)) {
-            String placeholder = string(params, "placeholder", "");
-            if (!placeholder.matches("%[^%]+%")) throw new IllegalArgumentException("Invalid PAPI placeholder");
-            if (mode == ObjectiveMode.STATEFUL_BOOL) {
-                var check = new PapiObjective.Check(placeholder, string(params, "operator", "=="),
-                        string(fields, "target", ""));
-                ConditionExpr base = compiledFilter.condition();
-                compiledFilter = new TriggerFilterCompiler.CompiledFilter(
-                        ctx -> ctx.player() != null && base.test(ctx) && check.matches(ctx.player()), null, null);
-            } else if (mode != ObjectiveMode.STATEFUL_VALUE) {
-                throw new IllegalArgumentException("PAPI objectives require a stateful mode");
-            }
-        }
-        if (id.equals(InteractiveTriggerChannel.SUBMIT_ITEM)) {
-            Object rawItem = params.get("item");
-            String item = rawItem == null ? "" : rawItem.toString();
-            target = decimal(params, "amount", target);
-            if (item.isBlank() || target <= 0 || target != Math.rint(target) || target > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException("Invalid item submission");
-            }
-            if (params.containsKey("consume")) bool(params, "consume", true);
-        }
-        if (id.equals(InteractiveTriggerChannel.SUBMIT_EXP)) {
-            target = decimal(params, "amount", target);
-            if (target <= 0 || target != Math.rint(target) || target > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException("Invalid experience submission");
-            }
-        }
-        if (id.equals(InteractiveTriggerChannel.SUBMIT_CURRENCY)) {
-            target = decimal(params, "amount", target);
-            if (!Double.isFinite(target) || target <= 0) {
-                throw new IllegalArgumentException("Invalid currency submission");
-            }
-            if (params.containsKey("consume")) bool(params, "consume", true);
-        }
-        return new ObjectiveSpec(id, compiledFilter, target, mode, params, policy);
     }
 
     private ConditionExpr compileCondition(@Nullable Object raw, GroupDefinitions groups) {

@@ -1,16 +1,17 @@
 package com.aether.advancement.storage;
 
 import com.aether.action.Action;
+import com.aether.action.ActionResult;
 import com.aether.action.EvalContext;
 import com.aether.action.ReactionPlan;
 import com.aether.runtime.TypedKey;
-import com.aether.advancement.delivery.DeliveryRequest;
-import com.aether.advancement.delivery.DeliveryResult;
-import com.aether.advancement.delivery.DeliveryRouter;
-import com.aether.advancement.delivery.DisplayableReward;
-import com.aether.advancement.delivery.ItemReward;
-import com.aether.advancement.delivery.PreparedReward;
-import com.aether.advancement.delivery.RewardDisplay;
+import com.aether.action.delivery.DeliveryRequest;
+import com.aether.action.delivery.DeliveryResult;
+import com.aether.action.delivery.DeliveryRouter;
+import com.aether.action.delivery.DisplayableReward;
+import com.aether.action.delivery.ItemReward;
+import com.aether.action.delivery.PreparedReward;
+import com.aether.action.delivery.RewardDisplay;
 import com.aether.advancement.event.AdvancementRewardClaimEvent;
 import com.aether.advancement.model.AdvancementNodeDef;
 import com.aether.advancement.model.AdvancementNodeDef.ClaimMode;
@@ -156,20 +157,25 @@ public final class RewardClaimService {
             String claimPrefix = claim.scope() + "/" + claim.serializedClaimerId() + "/" + claim.nodeId() + "/";
             var prepared = reactions.prepare(context, action -> {
                 if (action instanceof DisplayableReward displayable) {
-                    RewardDisplay display = displayable.display(context);
-                    if (display != null) displays.add(display);
+                    try {
+                        RewardDisplay display = displayable.display(context);
+                        if (display != null) displays.add(display);
+                    } catch (RuntimeException ignored) {
+                    }
                 }
                 if (action instanceof ItemReward give) {
                     var stack = give.resolve(context);
-                    preview.add(stack);
-                    if (!(action instanceof DisplayableReward)) displays.add(RewardDisplay.forItem(stack));
-                    return ctx -> TriggerActionLibrary.GiveItem.give(ctx, stack);
-                }
-                if (action instanceof TriggerActionLibrary.GiveItem give) {
-                    var stack = give.resolve(context);
-                    preview.add(stack);
-                    displays.add(RewardDisplay.forItem(stack));
-                    return ctx -> TriggerActionLibrary.GiveItem.give(ctx, stack);
+                    if (stack != null && !stack.isEmpty() && stack.getAmount() > 0) {
+                        preview.add(stack);
+                        if (!(action instanceof DisplayableReward)) displays.add(RewardDisplay.forItem(stack));
+                        var captured = stack.clone();
+                        return ctx -> {
+                            if (ctx.player() == null) return ActionResult.fail("PLAYER_REQUIRED", null);
+                            ItemReward.giveOrDrop(ctx.player(), captured.clone());
+                            return ActionResult.CONTINUE;
+                        };
+                    }
+                    return Action.NOOP;
                 }
                 String key = claimPrefix + step[0]++;
                 var tx = UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
@@ -190,7 +196,7 @@ public final class RewardClaimService {
             });
             if (!ready[0]) return DeliveryResult.DEFERRED_CLAIM_BOX;
 
-            var request = new DeliveryRequest(playerId, owner.type(), owner.scopeKey(), sourceType, sourceId,
+            var request = new DeliveryRequest(playerId, owner.type().name(), owner.scopeKey(), sourceType, sourceId,
                     title, prepared, preview, displays, context);
             var result = router.route(mode.name().toLowerCase(Locale.ROOT), overflow, manual, request, channel -> {
                 if (!eligible.getAsBoolean()) return false;

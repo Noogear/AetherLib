@@ -116,9 +116,22 @@ public final class PacketInteractionRouter<T> implements AutoCloseable {
         }
     }
 
-    public void registerAll(T targetId, int... entityIds) {
+    public synchronized void registerAll(T targetId, int... entityIds) {
+        if (closed || entityIds == null || entityIds.length == 0) {
+            return;
+        }
         for (int id : entityIds) {
-            registerEntity(id, targetId);
+            entityToTarget.put(id, targetId);
+        }
+        if (shared != null) {
+            try {
+                shared.registerAll(entityIds, this);
+            } catch (RuntimeException error) {
+                for (int id : entityIds) {
+                    entityToTarget.remove(id, targetId);
+                }
+                throw error;
+            }
         }
     }
 
@@ -137,9 +150,15 @@ public final class PacketInteractionRouter<T> implements AutoCloseable {
         return entityToTarget.size();
     }
 
-    public void unregisterAll(int... entityIds) {
+    public synchronized void unregisterAll(int... entityIds) {
+        if (entityIds == null || entityIds.length == 0) {
+            return;
+        }
         for (int id : entityIds) {
-            unregisterEntity(id);
+            entityToTarget.remove(id);
+        }
+        if (shared != null) {
+            shared.unregisterAll(entityIds, this);
         }
     }
 
@@ -148,8 +167,8 @@ public final class PacketInteractionRouter<T> implements AutoCloseable {
     }
 
     public synchronized void clearAll() {
-        if (shared != null) {
-            entityToTarget.keySet().forEach(id -> shared.unregister(id, this));
+        if (shared != null && !entityToTarget.isEmpty()) {
+            shared.unregisterAll(entityToTarget.keySet(), this);
         }
         entityToTarget.clear();
         entityDebounceMap.invalidateAll();

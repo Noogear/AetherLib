@@ -1,5 +1,11 @@
 package com.aether.advancement.config;
 
+import com.aether.action.GroupDefinitions;
+
+import com.aether.objective.ValidationException;
+
+import com.aether.objective.ValidationDiagnostic;
+
 import com.aether.action.Action;
 import com.aether.action.ActionResult;
 import com.aether.action.ConditionExpr;
@@ -9,7 +15,7 @@ import com.aether.advancement.layout.TreeLayoutEngine.Position;
 import com.aether.advancement.model.AdvancementNodeDef;
 import com.aether.advancement.model.AdvancementNodeDef.ClaimMode;
 import com.aether.advancement.model.AdvancementNodeDef.ClaimPolicy;
-import com.aether.advancement.model.AdvancementNodeDef.ObjectiveGroup;
+import com.aether.objective.ObjectiveGroup;
 import com.aether.advancement.model.AdvancementNodeDef.RewardScope;
 import com.aether.advancement.model.AdvancementNodeDef.SoloPolicy;
 import com.aether.advancement.model.AdvancementNodeDef.Visibility;
@@ -17,9 +23,9 @@ import com.aether.advancement.model.AdvancementTabDef;
 import com.aether.advancement.model.MemberLeavePolicy;
 import com.aether.advancement.model.PointMilestoneDef;
 import com.aether.advancement.model.TeamDisbandPolicy;
-import com.aether.advancement.objective.InteractiveTriggerChannel;
-import com.aether.advancement.objective.ObjectiveMode;
-import com.aether.advancement.objective.ObjectiveSpec;
+import com.aether.objective.InteractiveTriggerChannel;
+import com.aether.objective.ObjectiveMode;
+import com.aether.objective.ObjectiveSpec;
 import com.aether.packet.advancement.AdvancementFrame;
 import com.aether.trigger.bus.TriggerSignal;
 import com.aether.trigger.filter.AntiAbusePolicy;

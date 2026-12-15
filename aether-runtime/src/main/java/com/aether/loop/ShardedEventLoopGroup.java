@@ -51,6 +51,13 @@ public final class ShardedEventLoopGroup implements AutoCloseable {
         }
     }
 
+    /** Returns {@code true} when {@code loop} is one of this group's shard workers. */
+    public boolean owns(@Nullable ShardedEventLoop loop) {
+        if (loop == null) return false;
+        int index = loop.shardIndex();
+        return index >= 0 && index < shards.length && shards[index] == loop;
+    }
+
     public ShardedEventLoop spatialShard(UUID playerId) {
         return shards[Math.floorMod(playerId.hashCode(), shards.length)];
     }

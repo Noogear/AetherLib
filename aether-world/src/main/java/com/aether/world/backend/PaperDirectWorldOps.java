@@ -19,6 +19,7 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.chunk.PalettedContainer;
@@ -174,20 +175,39 @@ public final class PaperDirectWorldOps {
 
     @SuppressWarnings("deprecation")
     public void resendBiomes(World world, Chunk chunk) {
-        if (world == null || chunk == null || chunk.getPlayersSeeingChunk().isEmpty()) {
-            return;
-        }
-        if (active("FAST_BIOME_REFRESH") && world instanceof CraftWorld cw && chunk instanceof CraftChunk cc) {
+        if (chunk == null) return;
+        resendBiomesForChunks(world, List.of(chunk));
+    }
+
+    /**
+     * Batch-resends biome data for all given chunks in one native chunk-map call when available.
+     */
+    @SuppressWarnings("deprecation")
+    public void resendBiomesForChunks(World world, List<Chunk> chunks) {
+        if (world == null || chunks == null || chunks.isEmpty()) return;
+        if (active("FAST_BIOME_REFRESH") && world instanceof CraftWorld cw) {
             try {
                 ServerLevel level = cw.getHandle();
-                LevelChunk nativeChunk = (LevelChunk) cc.getHandle(ChunkStatus.FULL);
-                level.getChunkSource().chunkMap.resendBiomesForChunks(List.of(nativeChunk));
+                List<ChunkAccess> natives = new ArrayList<>(chunks.size());
+                for (Chunk chunk : chunks) {
+                    if (chunk instanceof CraftChunk cc && chunk.getWorld() == world
+                            && !chunk.getPlayersSeeingChunk().isEmpty()) {
+                        natives.add((LevelChunk) cc.getHandle(ChunkStatus.FULL));
+                    }
+                }
+                if (!natives.isEmpty()) {
+                    level.getChunkSource().chunkMap.resendBiomesForChunks(natives);
+                }
                 return;
             } catch (Throwable error) {
                 disable("FAST_BIOME_REFRESH", error);
             }
         }
-        world.refreshChunk(chunk.getX(), chunk.getZ());
+        for (Chunk chunk : chunks) {
+            if (chunk != null && chunk.getWorld() == world && !chunk.getPlayersSeeingChunk().isEmpty()) {
+                world.refreshChunk(chunk.getX(), chunk.getZ());
+            }
+        }
     }
 
     @SuppressWarnings({"unchecked", "deprecation"})
@@ -274,6 +294,8 @@ public final class PaperDirectWorldOps {
             Set<Heightmap.Types> hmTypes = snapshotHeightmapTypes(handle);
             PoiManager poiManager = level.getPoiManager();
             BlockPos.MutableBlockPos mutPos = new BlockPos.MutableBlockPos();
+            boolean hasBlockTicks = level.getBlockTicks().count() > 0;
+            boolean hasFluidTicks = level.getFluidTicks().count() > 0;
             boolean anyChanged = false;
             int clearBlockMinX = Integer.MAX_VALUE, clearBlockMinY = Integer.MAX_VALUE, clearBlockMinZ = Integer.MAX_VALUE;
             int clearBlockMaxX = Integer.MIN_VALUE, clearBlockMaxY = Integer.MIN_VALUE, clearBlockMaxZ = Integer.MIN_VALUE;
@@ -300,11 +322,12 @@ public final class PaperDirectWorldOps {
                 written = true;
                 anyChanged = true;
 
+                BlockPos immutablePos = null;
                 if (oldState.hasBlockEntity()) {
                     handle.removeBlockEntity(mutPos.set(wx, wy, wz));
                 }
                 if (newState.hasBlockEntity() && newState.getBlock() instanceof EntityBlock entityBlock) {
-                    BlockPos immutablePos = new BlockPos(wx, wy, wz);
+                    immutablePos = new BlockPos(wx, wy, wz);
                     BlockEntity be = entityBlock.newBlockEntity(immutablePos, newState);
                     if (be != null) {
                         handle.addAndRegisterBlockEntity(be);
@@ -313,7 +336,7 @@ public final class PaperDirectWorldOps {
                 Optional<Holder<PoiType>> oldPoi = PoiTypes.forState(oldState);
                 Optional<Holder<PoiType>> newPoi = PoiTypes.forState(newState);
                 if (!Objects.equals(oldPoi, newPoi)) {
-                    BlockPos immutablePos = new BlockPos(wx, wy, wz);
+                    if (immutablePos == null) immutablePos = new BlockPos(wx, wy, wz);
                     if (oldPoi.isPresent()) {
                         poiManager.remove(immutablePos);
                     }
@@ -322,7 +345,7 @@ public final class PaperDirectWorldOps {
                     }
                 }
                 if (!oldState.isAir()) {
-                    if (level.getBlockTicks().count() > 0) {
+                    if (hasBlockTicks) {
                         clearBlockMinX = Math.min(clearBlockMinX, wx);
                         clearBlockMinY = Math.min(clearBlockMinY, wy);
                         clearBlockMinZ = Math.min(clearBlockMinZ, wz);
@@ -330,7 +353,7 @@ public final class PaperDirectWorldOps {
                         clearBlockMaxY = Math.max(clearBlockMaxY, wy);
                         clearBlockMaxZ = Math.max(clearBlockMaxZ, wz);
                     }
-                    if (!oldState.getFluidState().isEmpty() && level.getFluidTicks().count() > 0) {
+                    if (!oldState.getFluidState().isEmpty() && hasFluidTicks) {
                         clearFluidMinX = Math.min(clearFluidMinX, wx);
                         clearFluidMinY = Math.min(clearFluidMinY, wy);
                         clearFluidMinZ = Math.min(clearFluidMinZ, wz);

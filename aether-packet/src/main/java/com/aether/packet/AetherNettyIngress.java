@@ -23,6 +23,7 @@ import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPl
 import org.bukkit.plugin.Plugin;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import java.util.Collection;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArraySet;
@@ -117,6 +118,28 @@ public final class AetherNettyIngress extends PacketListenerAbstract implements 
         }
     }
 
+    boolean registerAll(int[] entityIds, PacketInteractionRouter<?> router) {
+        if (entityIds == null || entityIds.length == 0) return false;
+        synchronized (routeLock) {
+            var current = this.routes;
+            var next = current.isEmpty()
+                    ? new Int2ObjectOpenHashMap<PacketInteractionRouter<?>>(Math.max(8, entityIds.length))
+                    : current.clone();
+            boolean changed = false;
+            for (int entityId : entityIds) {
+                var existing = next.get(entityId);
+                if (existing == null) {
+                    next.put(entityId, router);
+                    changed = true;
+                } else if (existing != router) {
+                    throw new IllegalArgumentException("Duplicate virtual entity ID " + entityId);
+                }
+            }
+            if (changed) this.routes = next;
+            return changed;
+        }
+    }
+
     void unregister(int entityId, PacketInteractionRouter<?> router) {
         synchronized (routeLock) {
             var current = this.routes;
@@ -130,6 +153,43 @@ public final class AetherNettyIngress extends PacketListenerAbstract implements 
             var next = current.clone();
             next.remove(entityId);
             this.routes = next;
+        }
+    }
+
+    void unregisterAll(int[] entityIds, PacketInteractionRouter<?> router) {
+        if (entityIds == null || entityIds.length == 0) return;
+        synchronized (routeLock) {
+            var current = this.routes;
+            if (current.isEmpty()) return;
+            Int2ObjectOpenHashMap<PacketInteractionRouter<?>> next = null;
+            for (int entityId : entityIds) {
+                if (current.get(entityId) == router) {
+                    if (next == null) next = current.clone();
+                    next.remove(entityId);
+                }
+            }
+            if (next != null) {
+                this.routes = next.isEmpty() ? EMPTY_ROUTES : next;
+            }
+        }
+    }
+
+    void unregisterAll(Collection<Integer> entityIds, PacketInteractionRouter<?> router) {
+        if (entityIds == null || entityIds.isEmpty()) return;
+        synchronized (routeLock) {
+            var current = this.routes;
+            if (current.isEmpty()) return;
+            Int2ObjectOpenHashMap<PacketInteractionRouter<?>> next = null;
+            for (Integer entityId : entityIds) {
+                if (entityId == null) continue;
+                if (current.get(entityId) == router) {
+                    if (next == null) next = current.clone();
+                    next.remove(entityId.intValue());
+                }
+            }
+            if (next != null) {
+                this.routes = next.isEmpty() ? EMPTY_ROUTES : next;
+            }
         }
     }
 

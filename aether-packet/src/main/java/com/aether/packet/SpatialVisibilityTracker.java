@@ -12,6 +12,7 @@ import org.jetbrains.annotations.Nullable;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -20,6 +21,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
 
 /**
  * Unified chunk-bucketed and spatial-radius visibility tracker built on {@link WorldSpatialGrid},
@@ -32,6 +34,8 @@ import java.util.concurrent.atomic.AtomicReference;
 public final class SpatialVisibilityTracker<K, T> {
 
     private record ChunkBucketKey(String worldLower, long chunkKey) {}
+
+    private static final ConcurrentHashMap<String, UUID> WORLD_ID_CACHE = new ConcurrentHashMap<>();
 
     public interface Adapter<T> {
         String worldName(T item);
@@ -71,7 +75,10 @@ public final class SpatialVisibilityTracker<K, T> {
     private final ConcurrentHashMap<ChunkBucketKey, Set<K>> byChunk = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Set<K>> byWorld = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<K, ConcurrentHashMap<UUID, User>> itemViewers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, Set<K>> playerVisibleItems = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, PlayerPose> lastPoses = new ConcurrentHashMap<>();
+    private final Set<K> nearRadiusKeys = ConcurrentHashMap.newKeySet();
+    private volatile double maxNearRadius = 0.0;
 
     private volatile @Nullable PaperChunkVisibilityBridge visibilityBridge;
     private volatile @Nullable AsyncSpatialEngine spatialEngine;
@@ -97,7 +104,8 @@ public final class SpatialVisibilityTracker<K, T> {
     }
 
     public static UUID worldId(String worldLower) {
-        return UUID.nameUUIDFromBytes(worldLower.getBytes(StandardCharsets.UTF_8));
+        return WORLD_ID_CACHE.computeIfAbsent(worldLower,
+                w -> UUID.nameUUIDFromBytes(w.getBytes(StandardCharsets.UTF_8)));
     }
 
     public void configure(VisibilityMode defaultMode, double searchRadius, double moveThreshold, double hysteresis) {
@@ -105,6 +113,7 @@ public final class SpatialVisibilityTracker<K, T> {
         this.defaultSearchRadius = Math.max(4.0, searchRadius);
         this.moveThreshold = Math.max(0.25, moveThreshold);
         this.hysteresis = Math.max(0.0, hysteresis);
+        refreshNearRadiusIndex();
     }
 
     public void configureVisibility(double searchRadius, double moveThreshold, double hysteresis) {
@@ -115,6 +124,20 @@ public final class SpatialVisibilityTracker<K, T> {
 
     public void setDefaultMode(VisibilityMode mode) {
         this.defaultMode = Objects.requireNonNull(mode, "mode");
+        refreshNearRadiusIndex();
+    }
+
+    private void refreshNearRadiusIndex() {
+        nearRadiusKeys.clear();
+        double max = 0.0;
+        for (Map.Entry<K, T> entry : items.entrySet()) {
+            T item = entry.getValue();
+            if (effectiveMode(item) == VisibilityMode.NEAR_RADIUS) {
+                nearRadiusKeys.add(entry.getKey());
+                max = Math.max(max, effectiveRadius(item));
+            }
+        }
+        this.maxNearRadius = max;
     }
 
     public VisibilityMode defaultMode() {
@@ -184,6 +207,20 @@ public final class SpatialVisibilityTracker<K, T> {
         return map != null && !map.isEmpty();
     }
 
+    public int viewerCount(K key) {
+        ConcurrentHashMap<UUID, User> map = itemViewers.get(key);
+        return map == null ? 0 : map.size();
+    }
+
+    public void forEachViewer(K key, Consumer<User> action) {
+        if (action == null) return;
+        ConcurrentHashMap<UUID, User> map = itemViewers.get(key);
+        if (map == null || map.isEmpty()) return;
+        for (User user : map.values()) {
+            if (user != null) action.accept(user);
+        }
+    }
+
     public boolean isViewer(K key, UUID playerId) {
         ConcurrentHashMap<UUID, User> map = itemViewers.get(key);
         return map != null && map.containsKey(playerId);
@@ -209,6 +246,15 @@ public final class SpatialVisibilityTracker<K, T> {
         return map == null || map.isEmpty() ? Set.of() : Set.copyOf(map.keySet());
     }
 
+    /**
+     * Zero-copy live view of current viewers for immediate synchronous fan-out; callers must not
+     * retain or mutate the returned view.
+     */
+    public Collection<User> viewerValues(K key) {
+        ConcurrentHashMap<UUID, User> map = itemViewers.get(key);
+        return map == null || map.isEmpty() ? List.of() : java.util.Collections.unmodifiableCollection(map.values());
+    }
+
     public @Nullable PlayerPose lastPose(UUID playerId) {
         return lastPoses.get(playerId);
     }
@@ -220,12 +266,10 @@ public final class SpatialVisibilityTracker<K, T> {
         AtomicReference<@Nullable T> prevHolder = new AtomicReference<>();
         items.compute(key, (k, old) -> {
             prevHolder.set(old);
-            if (old != item) {
-                if (old != null) {
-                    unindex(k);
-                }
-                index(k, item);
+            if (old != null) {
+                unindex(k);
             }
+            index(k, item);
             return item;
         });
         itemViewers.computeIfAbsent(key, _ -> new ConcurrentHashMap<>());
@@ -240,6 +284,7 @@ public final class SpatialVisibilityTracker<K, T> {
         ConcurrentHashMap<UUID, User> viewers = itemViewers.remove(key);
         if (removed != null && viewers != null && !viewers.isEmpty()) {
             for (Map.Entry<UUID, User> e : List.copyOf(viewers.entrySet())) {
+                detachPlayerVisibility(e.getKey(), key);
                 listener.onLeave(key, removed, e.getKey(), e.getValue(), false);
             }
         }
@@ -256,6 +301,15 @@ public final class SpatialVisibilityTracker<K, T> {
     public void refresh(K key, T item) {
         String worldLower = adapter.worldName(item).toLowerCase(Locale.ROOT);
         VisibilityMode mode = effectiveMode(item);
+        if (mode == VisibilityMode.NEAR_RADIUS) {
+            nearRadiusKeys.add(key);
+            double radius = effectiveRadius(item);
+            if (radius > maxNearRadius) {
+                maxNearRadius = radius;
+            }
+        } else {
+            nearRadiusKeys.remove(key);
+        }
         if (mode == VisibilityMode.CHUNK_ONLY) {
             PaperChunkVisibilityBridge bridge = this.visibilityBridge;
             if (bridge == null) return;
@@ -283,7 +337,7 @@ public final class SpatialVisibilityTracker<K, T> {
         double radius = effectiveRadius(item);
         List<WorldSpatialGrid.ViewerEntry> nearby = spatialGrid.queryNearbyUsers(
                 worldUuid, adapter.x(item), adapter.y(item), adapter.z(item), radius);
-        Set<UUID> inRange = ConcurrentHashMap.newKeySet();
+        Set<UUID> inRange = new HashSet<>(Math.max(4, nearby.size() * 2));
         for (WorldSpatialGrid.ViewerEntry entry : nearby) {
             if (adapter.canView(item, entry.uuid())) {
                 inRange.add(entry.uuid());
@@ -293,9 +347,13 @@ public final class SpatialVisibilityTracker<K, T> {
         double leaveRadius = radius + hysteresis;
         ConcurrentHashMap<UUID, User> activeMap = itemViewers.get(key);
         if (activeMap != null) {
+            double ix = adapter.x(item);
+            double iy = adapter.y(item);
+            double iz = adapter.z(item);
             for (UUID active : List.copyOf(activeMap.keySet())) {
                 if (inRange.contains(active)) continue;
-                if (!adapter.canView(item, active) || !isWithin(active, worldUuid, item, leaveRadius)) {
+                if (!adapter.canView(item, active)
+                        || !spatialGrid.isWithinDistance(active, worldUuid, ix, iy, iz, leaveRadius)) {
                     leave(key, item, active, false);
                 }
             }
@@ -330,12 +388,17 @@ public final class SpatialVisibilityTracker<K, T> {
     public void removePlayer(UUID playerId) {
         lastPoses.remove(playerId);
         spatialGrid.removePlayer(playerId);
-        for (Map.Entry<K, ConcurrentHashMap<UUID, User>> e : itemViewers.entrySet()) {
-            User removed = e.getValue().remove(playerId);
-            if (removed != null) {
-                T item = items.get(e.getKey());
-                if (item != null) {
-                    listener.onLeave(e.getKey(), item, playerId, removed, true);
+        Set<K> visible = playerVisibleItems.remove(playerId);
+        if (visible != null && !visible.isEmpty()) {
+            for (K key : visible) {
+                ConcurrentHashMap<UUID, User> viewers = itemViewers.get(key);
+                if (viewers == null) continue;
+                User removed = viewers.remove(playerId);
+                if (removed != null) {
+                    T item = items.get(key);
+                    if (item != null) {
+                        listener.onLeave(key, item, playerId, removed, true);
+                    }
                 }
             }
         }
@@ -351,13 +414,18 @@ public final class SpatialVisibilityTracker<K, T> {
         byChunk.clear();
         byWorld.clear();
         itemViewers.clear();
+        playerVisibleItems.clear();
         lastPoses.clear();
         spatialGrid.clear();
+        nearRadiusKeys.clear();
+        maxNearRadius = 0.0;
     }
 
     public @Nullable User resolveUser(UUID playerId) {
         User cached = spatialGrid.cachedUser(playerId);
         if (cached != null) return cached;
+        User ingress = AetherNettyIngress.user(playerId);
+        if (ingress != null) return ingress;
         if (Bukkit.getServer() == null) return null;
         Player player = Bukkit.getPlayer(playerId);
         if (player == null) return null;
@@ -401,33 +469,45 @@ public final class SpatialVisibilityTracker<K, T> {
         spatialGrid.updatePlayer(playerId, user, worldUuid, pose.x(), pose.y(), pose.z());
         Set<K> worldIds = byWorld.getOrDefault(worldLower, Set.of());
 
-        for (Map.Entry<K, ConcurrentHashMap<UUID, User>> e : itemViewers.entrySet()) {
-            if (!e.getValue().containsKey(playerId)) continue;
-            K key = e.getKey();
-            T item = items.get(key);
-            if (item == null) {
-                e.getValue().remove(playerId);
-                continue;
-            }
-            if (effectiveMode(item) != VisibilityMode.NEAR_RADIUS) {
-                continue;
-            }
-            double leaveRadius = effectiveRadius(item) + hysteresis;
-            if (!worldIds.contains(key)
-                    || !adapter.canView(item, playerId)
-                    || distSq(item, pose.x(), pose.y(), pose.z()) > leaveRadius * leaveRadius) {
-                leave(key, item, playerId, false);
+        Set<K> visible = playerVisibleItems.get(playerId);
+        if (visible != null && !visible.isEmpty()) {
+            for (K key : visible) {
+                T item = items.get(key);
+                if (item == null) {
+                    ConcurrentHashMap<UUID, User> viewers = itemViewers.get(key);
+                    if (viewers != null) viewers.remove(playerId);
+                    detachPlayerVisibility(playerId, key);
+                    continue;
+                }
+                if (effectiveMode(item) != VisibilityMode.NEAR_RADIUS) {
+                    continue;
+                }
+                double leaveRadius = effectiveRadius(item) + hysteresis;
+                if (!worldIds.contains(key)
+                        || !adapter.canView(item, playerId)
+                        || distSq(item, pose.x(), pose.y(), pose.z()) > leaveRadius * leaveRadius) {
+                    leave(key, item, playerId, false);
+                }
             }
         }
 
-        if (!worldIds.isEmpty()) {
-            for (K key : worldIds) {
-                T item = items.get(key);
-                if (item == null || effectiveMode(item) != VisibilityMode.NEAR_RADIUS) continue;
-                double radius = effectiveRadius(item);
-                double distSq = distSq(item, pose.x(), pose.y(), pose.z());
-                if (distSq <= radius * radius && user != null && adapter.canView(item, playerId)) {
-                    enter(key, item, playerId, user);
+        if (!nearRadiusKeys.isEmpty() && user != null) {
+            int chunkRadius = Math.max(1, (int) Math.ceil(maxNearRadius / 16.0));
+            int centerX = ((int) Math.floor(pose.x())) >> 4;
+            int centerZ = ((int) Math.floor(pose.z())) >> 4;
+            for (int cx = centerX - chunkRadius; cx <= centerX + chunkRadius; cx++) {
+                for (int cz = centerZ - chunkRadius; cz <= centerZ + chunkRadius; cz++) {
+                    Set<K> keys = byChunk.get(new ChunkBucketKey(worldLower, packChunkKey(cx, cz)));
+                    if (keys == null || keys.isEmpty()) continue;
+                    for (K key : keys) {
+                        T item = items.get(key);
+                        if (item == null || effectiveMode(item) != VisibilityMode.NEAR_RADIUS) continue;
+                        double radius = effectiveRadius(item);
+                        double distSq = distSq(item, pose.x(), pose.y(), pose.z());
+                        if (distSq <= radius * radius && adapter.canView(item, playerId)) {
+                            enter(key, item, playerId, user);
+                        }
+                    }
                 }
             }
         }
@@ -439,6 +519,11 @@ public final class SpatialVisibilityTracker<K, T> {
         ConcurrentHashMap<UUID, User> viewers = itemViewers.computeIfAbsent(key, _ -> new ConcurrentHashMap<>());
         User prev = viewers.put(playerId, user);
         if (prev != user) {
+            playerVisibleItems.compute(playerId, (_, set) -> {
+                Set<K> visible = set != null ? set : ConcurrentHashMap.newKeySet();
+                visible.add(key);
+                return visible;
+            });
             listener.onEnter(key, item, playerId, user);
         }
     }
@@ -448,8 +533,16 @@ public final class SpatialVisibilityTracker<K, T> {
         if (viewers == null) return;
         User removed = viewers.remove(playerId);
         if (removed != null) {
+            detachPlayerVisibility(playerId, key);
             listener.onLeave(key, item, playerId, removed, playerQuit);
         }
+    }
+
+    private void detachPlayerVisibility(UUID playerId, K key) {
+        playerVisibleItems.computeIfPresent(playerId, (_, set) -> {
+            set.remove(key);
+            return set.isEmpty() ? null : set;
+        });
     }
 
     private VisibilityMode effectiveMode(T item) {
@@ -469,22 +562,25 @@ public final class SpatialVisibilityTracker<K, T> {
         return dx * dx + dy * dy + dz * dz;
     }
 
-    private boolean isWithin(UUID playerId, UUID worldUuid, T item, double radius) {
-        for (UUID near : spatialGrid.queryNearby(worldUuid, adapter.x(item), adapter.y(item), adapter.z(item), radius)) {
-            if (near.equals(playerId)) return true;
-        }
-        return false;
-    }
-
     private void index(K key, T item) {
         String worldLower = adapter.worldName(item).toLowerCase(Locale.ROOT);
         ChunkBucketKey bucket = new ChunkBucketKey(worldLower, packChunkKey(adapter.x(item), adapter.z(item)));
         itemToBucket.put(key, bucket);
         byChunk.computeIfAbsent(bucket, _ -> ConcurrentHashMap.newKeySet()).add(key);
         byWorld.computeIfAbsent(worldLower, _ -> ConcurrentHashMap.newKeySet()).add(key);
+        if (effectiveMode(item) == VisibilityMode.NEAR_RADIUS) {
+            nearRadiusKeys.add(key);
+            double radius = effectiveRadius(item);
+            if (radius > maxNearRadius) {
+                maxNearRadius = radius;
+            }
+        } else {
+            nearRadiusKeys.remove(key);
+        }
     }
 
     private void unindex(K key) {
+        nearRadiusKeys.remove(key);
         ChunkBucketKey bucket = itemToBucket.remove(key);
         if (bucket != null) {
             byChunk.computeIfPresent(bucket, (_, set) -> {

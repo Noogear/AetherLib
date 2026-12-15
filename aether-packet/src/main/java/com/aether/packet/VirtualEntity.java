@@ -26,10 +26,12 @@ import java.util.*;
 public final class VirtualEntity {
 
     private static final double RELATIVE_MOVE_LIMIT = 7.5;
+    private static final EquipmentSlot[] EQUIPMENT_SLOTS = EquipmentSlot.values();
 
     private final int entityId;
     private final UUID uuid;
     private final EntityType entityType;
+    private final boolean hasHeadLook;
     private final MetadataContainer metadata;
 
     private final double moveEpsilonSq;
@@ -39,6 +41,7 @@ public final class VirtualEntity {
     private final EnumMap<EquipmentSlot, ItemStack> equipment = new EnumMap<>(EquipmentSlot.class);
     private final EnumMap<EquipmentSlot, ItemStack> equipmentOverlay = new EnumMap<>(EquipmentSlot.class);
     private final EnumSet<EquipmentSlot> pendingClearSlots = EnumSet.noneOf(EquipmentSlot.class);
+    private final EnumSet<EquipmentSlot> dirtyEquipmentSlots = EnumSet.noneOf(EquipmentSlot.class);
     private final Map<Attribute, Double> attributes = new LinkedHashMap<>();
     private int[] passengerIds = new int[0];
 
@@ -71,6 +74,11 @@ public final class VirtualEntity {
         this.entityId = entityId;
         this.uuid = uuid;
         this.entityType = entityType;
+        this.hasHeadLook = !entityType.equals(EntityTypes.INTERACTION)
+                && !entityType.equals(EntityTypes.TEXT_DISPLAY)
+                && !entityType.equals(EntityTypes.ITEM_DISPLAY)
+                && !entityType.equals(EntityTypes.BLOCK_DISPLAY)
+                && !entityType.equals(EntityTypes.ARMOR_STAND);
         this.metadata = new MetadataContainer(schema);
         this.moveEpsilonSq = moveEpsilonSq;
         this.rotationEpsilon = rotationEpsilon;
@@ -129,6 +137,7 @@ public final class VirtualEntity {
         if (itemStack == null || itemStack == ItemStack.EMPTY) {
             if (equipment.remove(slot) != null && !equipmentOverlay.containsKey(slot)) {
                 pendingClearSlots.add(slot);
+                dirtyEquipmentSlots.add(slot);
                 equipmentDirty = true;
             }
             return;
@@ -136,6 +145,7 @@ public final class VirtualEntity {
         equipment.put(slot, itemStack);
         pendingClearSlots.remove(slot);
         if (!equipmentOverlay.containsKey(slot)) {
+            dirtyEquipmentSlots.add(slot);
             equipmentDirty = true;
         }
     }
@@ -143,6 +153,7 @@ public final class VirtualEntity {
     public synchronized void setEquipmentOverlay(EquipmentSlot slot, ItemStack itemStack) {
         equipmentOverlay.put(slot, itemStack != null ? itemStack : ItemStack.EMPTY);
         pendingClearSlots.remove(slot);
+        dirtyEquipmentSlots.add(slot);
         equipmentDirty = true;
     }
 
@@ -154,6 +165,7 @@ public final class VirtualEntity {
             if (!equipment.containsKey(slot)) {
                 pendingClearSlots.add(slot);
             }
+            dirtyEquipmentSlots.add(slot);
         }
         equipmentOverlay.clear();
         equipmentDirty = true;
@@ -169,13 +181,18 @@ public final class VirtualEntity {
 
     public synchronized void clearEquipment() {
         if (!equipment.isEmpty()) {
+            boolean changed = false;
             for (EquipmentSlot slot : equipment.keySet()) {
                 if (!equipmentOverlay.containsKey(slot)) {
                     pendingClearSlots.add(slot);
+                    dirtyEquipmentSlots.add(slot);
+                    changed = true;
                 }
             }
             equipment.clear();
-            equipmentDirty = true;
+            if (changed) {
+                equipmentDirty = true;
+            }
         }
     }
 
@@ -234,7 +251,9 @@ public final class VirtualEntity {
                 out.add(buildEquipmentPacket());
             }
 
-            out.add(new WrapperPlayServerEntityHeadLook(entityId, yaw));
+            if (hasHeadLook) {
+                out.add(new WrapperPlayServerEntityHeadLook(entityId, yaw));
+            }
 
             if (passengerIds.length > 0) {
                 out.add(new WrapperPlayServerSetPassengers(entityId, passengerIds.clone()));
@@ -256,7 +275,9 @@ public final class VirtualEntity {
                 pitch,
                 false
             ));
-            out.add(new WrapperPlayServerEntityHeadLook(entityId, yaw));
+            if (hasHeadLook) {
+                out.add(new WrapperPlayServerEntityHeadLook(entityId, yaw));
+            }
             return;
         }
 
@@ -267,7 +288,7 @@ public final class VirtualEntity {
         float yawDelta = Math.abs(angleDifference(lastSentYaw, yaw));
         float pitchDelta = Math.abs(pitch - lastSentPitch);
         boolean rotated = yawDelta >= rotationEpsilon || pitchDelta >= rotationEpsilon;
-        boolean sendHeadLook = !entityType.equals(EntityTypes.INTERACTION) && !entityType.equals(EntityTypes.TEXT_DISPLAY);
+        boolean sendHeadLook = hasHeadLook;
 
         if (distSq < moveEpsilonSq) {
             if (!rotated) {
@@ -338,8 +359,11 @@ public final class VirtualEntity {
         if (equipmentDirty || attributesDirty || passengersDirty) {
             synchronized (this) {
                 if (equipmentDirty) {
+                    WrapperPlayServerEntityEquipment equipmentPacket = buildDirtyEquipmentPacket();
                     equipmentDirty = false;
-                    out.add(buildEquipmentPacket());
+                    if (equipmentPacket != null) {
+                        out.add(equipmentPacket);
+                    }
                 }
                 if (attributesDirty) {
                     attributesDirty = false;
@@ -359,15 +383,15 @@ public final class VirtualEntity {
         if (metadata.hasDirty()) {
             metadata.drainDirty();
         }
+        dirtyEquipmentSlots.clear();
         equipmentDirty = false;
         attributesDirty = false;
         passengersDirty = false;
     }
 
-    private synchronized WrapperPlayServerEntityEquipment buildEquipmentPacket() {
-        int expectedSize = equipment.size() + equipmentOverlay.size() + pendingClearSlots.size();
-        List<Equipment> list = new ArrayList<>(Math.max(1, expectedSize));
-        for (EquipmentSlot slot : EquipmentSlot.values()) {
+    private WrapperPlayServerEntityEquipment buildEquipmentPacket() {
+        List<Equipment> list = new ArrayList<>(Math.max(1, equipment.size() + equipmentOverlay.size() + pendingClearSlots.size()));
+        for (EquipmentSlot slot : EQUIPMENT_SLOTS) {
             ItemStack overlay = equipmentOverlay.get(slot);
             if (overlay != null) {
                 list.add(new Equipment(slot, overlay));
@@ -383,6 +407,33 @@ public final class VirtualEntity {
         }
         if (list.isEmpty()) {
             list.add(new Equipment(EquipmentSlot.MAIN_HAND, ItemStack.EMPTY));
+        }
+        return new WrapperPlayServerEntityEquipment(entityId, list);
+    }
+
+    /** Encodes only slots touched since the last flush instead of re-serializing all armor/hand slots. */
+    private @Nullable WrapperPlayServerEntityEquipment buildDirtyEquipmentPacket() {
+        if (dirtyEquipmentSlots.isEmpty()) {
+            return null;
+        }
+        List<Equipment> list = new ArrayList<>(dirtyEquipmentSlots.size());
+        for (EquipmentSlot slot : dirtyEquipmentSlots) {
+            ItemStack overlay = equipmentOverlay.get(slot);
+            if (overlay != null) {
+                list.add(new Equipment(slot, overlay));
+            } else {
+                ItemStack base = equipment.get(slot);
+                if (base != null) {
+                    list.add(new Equipment(slot, base));
+                } else if (pendingClearSlots.remove(slot)) {
+                    list.add(new Equipment(slot, ItemStack.EMPTY));
+                }
+            }
+        }
+        dirtyEquipmentSlots.clear();
+        equipmentDirty = false;
+        if (list.isEmpty()) {
+            return null;
         }
         return new WrapperPlayServerEntityEquipment(entityId, list);
     }
@@ -410,20 +461,40 @@ public final class VirtualEntity {
     }
 
     public synchronized void setEquipmentMap(java.util.Map<EquipmentSlot, ItemStack> items) {
-        equipment.clear();
-        if (items != null) {
-            for (java.util.Map.Entry<EquipmentSlot, ItemStack> entry : items.entrySet()) {
-                if (entry.getKey() != null && entry.getValue() != null) {
-                    equipment.put(entry.getKey(), entry.getValue());
+        boolean changed = false;
+        for (EquipmentSlot slot : EQUIPMENT_SLOTS) {
+            ItemStack old = equipment.get(slot);
+            ItemStack next = items != null ? items.get(slot) : null;
+            if (old == next || (old != null && old.equals(next))) {
+                continue;
+            }
+            boolean overlay = equipmentOverlay.containsKey(slot);
+            if (next == null) {
+                equipment.remove(slot);
+                if (!overlay) {
+                    pendingClearSlots.add(slot);
+                    dirtyEquipmentSlots.add(slot);
+                    changed = true;
+                }
+            } else {
+                equipment.put(slot, next);
+                pendingClearSlots.remove(slot);
+                if (!overlay) {
+                    dirtyEquipmentSlots.add(slot);
+                    changed = true;
                 }
             }
         }
-        equipmentDirty = true;
+        if (changed) {
+            equipmentDirty = true;
+        }
     }
 
     public void appendRotationPackets(float yaw, float pitch, List<PacketWrapper<?>> out) {
         out.add(new WrapperPlayServerEntityRotation(entityId, yaw, pitch, false));
-        out.add(new WrapperPlayServerEntityHeadLook(entityId, yaw));
+        if (hasHeadLook) {
+            out.add(new WrapperPlayServerEntityHeadLook(entityId, yaw));
+        }
         this.lastSentYaw = yaw;
         this.lastSentPitch = pitch;
     }

@@ -74,22 +74,17 @@ public final class HologramManager {
     }
 
     public void register(AetherHologram hologram) {
-        AetherHologram previous = tracker.register(hologram.id(), hologram);
-        if (previous != null && previous != hologram) {
-            previous.markDestroyed();
-            for (UUID viewer : List.copyOf(previous.viewerUsers.keySet())) {
-                previous.despawnFor(viewer, dispatcher);
-            }
+        AetherHologram existing = tracker.get(hologram.id());
+        if (existing != null && existing != hologram) {
+            unregister(hologram.id());
         }
+        tracker.register(hologram.id(), hologram);
     }
 
     public void unregister(String id) {
         AetherHologram removed = tracker.unregister(id);
         if (removed != null) {
             removed.markDestroyed();
-            for (UUID viewer : List.copyOf(removed.viewerUsers.keySet())) {
-                removed.despawnFor(viewer, dispatcher);
-            }
         }
     }
 
@@ -108,9 +103,6 @@ public final class HologramManager {
 
     public void removePlayer(UUID id) {
         tracker.removePlayer(id);
-        for (AetherHologram holo : tracker.all()) {
-            holo.despawnFor(id, dispatcher);
-        }
     }
 
     public void unregisterByPrefix(String prefix) {

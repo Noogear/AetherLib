@@ -41,6 +41,13 @@ public final class TextHologram extends AetherHologram {
     private volatile @Nullable Function<Player, Component> textProvider;
     private volatile boolean asyncSafeProvider;
     private final ConcurrentHashMap<UUID, Component> lastSentPerViewer = new ConcurrentHashMap<>();
+    private final java.util.concurrent.CopyOnWriteArrayList<java.util.function.Consumer<UUID>> viewerRemovedListeners =
+            new java.util.concurrent.CopyOnWriteArrayList<>();
+
+    public TextHologram addViewerRemovedListener(@Nullable java.util.function.Consumer<UUID> listener) {
+        if (listener != null) viewerRemovedListeners.add(listener);
+        return this;
+    }
 
     public TextHologram(
             String id,
@@ -210,6 +217,12 @@ public final class TextHologram extends AetherHologram {
     @Override
     protected void onViewerRemoved(UUID playerId) {
         lastSentPerViewer.remove(playerId);
+        for (var listener : viewerRemovedListeners) {
+            try {
+                listener.accept(playerId);
+            } catch (Throwable ignored) {
+            }
+        }
     }
 
     @Override

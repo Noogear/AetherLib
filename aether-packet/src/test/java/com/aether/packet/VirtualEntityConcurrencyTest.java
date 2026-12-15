@@ -19,6 +19,9 @@ class VirtualEntityConcurrencyTest {
             Field f = VirtualEntity.class.getDeclaredField(flag);
             assertTrue(Modifier.isVolatile(f.getModifiers()), flag + " must be volatile");
         }
+        Field dirtyEquipment = VirtualEntity.class.getDeclaredField("dirtyEquipmentSlots");
+        assertTrue(java.util.EnumSet.class.isAssignableFrom(dirtyEquipment.getType()),
+                "dirtyEquipmentSlots must track changed slots only");
         var clearOverlays = VirtualEntity.class.getMethod("clearEquipmentOverlays");
         assertTrue(Modifier.isSynchronized(clearOverlays.getModifiers()),
                 "clearEquipmentOverlays must be synchronized");

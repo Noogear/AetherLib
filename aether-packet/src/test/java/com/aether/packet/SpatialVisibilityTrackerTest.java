@@ -122,4 +122,40 @@ class SpatialVisibilityTrackerTest {
         assertFalse(tracker.isViewer("c1", pid));
         assertEquals(List.of("enter:c1", "enter:n1", "leave:n1:false", "leave:c1:true"), events);
     }
+
+    @Test
+    void worldIdCacheAndNearRadiusReverseIndexAvoidGlobalScan() {
+        assertSame(SpatialVisibilityTracker.worldId("World_A"), SpatialVisibilityTracker.worldId("World_A"));
+        List<String> events = new ArrayList<>();
+        var tracker = new SpatialVisibilityTracker<String, Item>(
+                new SpatialVisibilityTracker.Adapter<>() {
+                    @Override public String worldName(Item i) { return i.world(); }
+                    @Override public double x(Item i) { return i.x(); }
+                    @Override public double y(Item i) { return i.y(); }
+                    @Override public double z(Item i) { return i.z(); }
+                    @Override public VisibilityMode visibilityMode(Item i) { return i.mode(); }
+                    @Override public double viewDistance(Item i) { return i.radius(); }
+                },
+                new SpatialVisibilityTracker.Listener<>() {
+                    @Override public void onEnter(String k, Item i, UUID p, User u) { events.add("enter:" + k); }
+                    @Override public void onLeave(String k, Item i, UUID p, User u, boolean quit) { events.add("leave:" + k); }
+                }
+        );
+        tracker.configureVisibility(8.0, 1.0, 2.0);
+        for (int i = 0; i < 5_000; i++) {
+            tracker.register("chunk_" + i, new Item("world", i * 32.0, 64.0, 0.0, VisibilityMode.CHUNK_ONLY, 0));
+        }
+        tracker.register("near", new Item("world", 2.0, 64.0, 0.0, VisibilityMode.NEAR_RADIUS, 8.0));
+        UUID pid = UUID.randomUUID();
+        User user = new User(null, null, null, new UserProfile(pid, "p"));
+        tracker.onPlayerPoseWithUser(new PlayerPose(pid, SpatialVisibilityTracker.worldId("world"), "world",
+                0.0, 64.0, 0.0, 0f, 0f, 0, 1L), user);
+        assertTrue(tracker.isViewer("near", pid));
+        assertEquals(1, tracker.viewerCount("near"));
+        tracker.forEachViewer("near", viewer -> assertSame(user, viewer));
+        assertEquals(List.of("enter:near"), events);
+        tracker.unregister("near");
+        assertEquals(List.of("enter:near", "leave:near"), events);
+        tracker.clear();
+    }
 }

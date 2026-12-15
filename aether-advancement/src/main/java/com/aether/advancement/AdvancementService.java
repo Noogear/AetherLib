@@ -4,13 +4,13 @@ import com.aether.advancement.config.AdvancementPack;
 import com.aether.advancement.config.AdvancementValidator.Catalog;
 import com.aether.advancement.config.AdvancementValidator.ValidationOutcome;
 import com.aether.advancement.config.DeclarativeAdvancementLoader.Settings;
-import com.aether.advancement.delivery.DeliveryRouter;
+import com.aether.action.delivery.DeliveryRouter;
 import com.aether.advancement.model.AdvancementNodeDef;
 import com.aether.advancement.model.AdvancementTabDef;
 import com.aether.advancement.model.FirstClearRecord;
 import com.aether.advancement.model.ResetOptions;
-import com.aether.advancement.objective.NearbyScanHook;
-import com.aether.advancement.objective.ObjectiveRegistry;
+import com.aether.objective.ObjectiveRegistry;
+import com.aether.objective.SubmitOutcome;
 import com.aether.advancement.runtime.OwnerIndexSnapshot;
 import com.aether.advancement.scope.TeamPolicyRegistry;
 import com.aether.advancement.storage.AdvancementStorage;
@@ -101,8 +101,8 @@ public interface AdvancementService {
     ClaimOutcome claimNode(Player player, String nodeId);
     ClaimOutcome claimAll(Player player);
 
-    boolean interact(Player player, String nodeId, int objectiveIndex);
-    boolean interactAllAtomic(Player player, String nodeId);
+    SubmitOutcome submit(Player player, String nodeId);
+    SubmitOutcome submit(Player player, String nodeId, @Nullable Integer objectiveIndex);
 
     boolean setProgress(UUID playerId, String nodeId, @Nullable Integer objectiveIndex, double amount, boolean relative);
     boolean grant(UUID playerId, String nodeId);
@@ -125,7 +125,6 @@ public interface AdvancementService {
 
     CompiledExpansion.Module bindPlaceholders(String ownerId, PlaceholderModuleBuilder builder);
 
-    void setNearbyScanHook(@Nullable NearbyScanHook hook);
     void scan(Player player);
     void refresh(Player player, boolean toast);
 }

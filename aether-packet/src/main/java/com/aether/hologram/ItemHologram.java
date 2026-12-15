@@ -96,27 +96,30 @@ public final class ItemHologram extends AetherHologram {
         return true;
     }
 
-    public void spinYaw(float radians, int interpolationTicks, @Nullable PacketDispatcher dispatcher) {
-        HologramDisplayOptions updated = this.options
-                .withInterpolation(Math.max(1, interpolationTicks), this.options.teleportDuration())
-                .withYawSpinRadians(radians);
-        this.options = updated;
-        invalidateStaticMeta();
-        if (dispatcher == null || destroyed) {
+    public void spinYaw(
+            HologramDisplayOptions updated,
+            com.github.retrooper.packetevents.util.Quaternion4f rotation,
+            @Nullable PacketDispatcher dispatcher
+    ) {
+        if (dispatcher == null || destroyed || updated == null) {
             return;
         }
         Collection<User> users = resolveActiveViewerUsers();
         if (users.isEmpty()) {
             return;
         }
+        this.options = updated;
+        invalidateStaticMeta();
+        com.github.retrooper.packetevents.util.Quaternion4f rot = rotation != null
+                ? rotation
+                : new com.github.retrooper.packetevents.util.Quaternion4f(
+                        updated.leftRotX(), updated.leftRotY(), updated.leftRotZ(), updated.leftRotW());
         WrapperPlayServerEntityMetadata packet = new WrapperPlayServerEntityMetadata(
                 entityId,
                 List.of(
                         new EntityData<>(IDX_INTERPOLATION_DELAY, EntityDataTypes.INT, 0),
-                        new EntityData<>(IDX_INTERPOLATION_DURATION, EntityDataTypes.INT, Math.max(1, interpolationTicks)),
-                        new EntityData<>(IDX_LEFT_ROTATION, EntityDataTypes.QUATERNION,
-                                new com.github.retrooper.packetevents.util.Quaternion4f(
-                                        updated.leftRotX(), updated.leftRotY(), updated.leftRotZ(), updated.leftRotW()))
+                        new EntityData<>(IDX_INTERPOLATION_DURATION, EntityDataTypes.INT, updated.interpolationDuration()),
+                        new EntityData<>(IDX_LEFT_ROTATION, EntityDataTypes.QUATERNION, rot)
                 )
         );
         dispatcher.broadcastSharedPacket(users, packet);

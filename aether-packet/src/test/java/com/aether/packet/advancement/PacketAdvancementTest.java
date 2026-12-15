@@ -78,10 +78,11 @@ class PacketAdvancementTest {
         assertEquals(4, adv.getRequirements().size());
 
         var progress = PacketAdvancementService.toProgress(child);
+        assertEquals(2, progress.getCriteria().size());
         assertNotNull(progress.getCriteria().get("s0").getObtainedTimestamp());
         assertNotNull(progress.getCriteria().get("s1").getObtainedTimestamp());
-        assertNull(progress.getCriteria().get("s2").getObtainedTimestamp());
-        assertNull(progress.getCriteria().get("s3").getObtainedTimestamp());
+        assertNull(progress.getCriteria().get("s2"));
+        assertNull(progress.getCriteria().get("s3"));
 
         var loudHolder = PacketAdvancementService.toHolder(child);
         assertTrue(loudHolder.getAdvancement().getDisplay().isShowToast());

@@ -29,13 +29,22 @@ public final class PacketItemFactory {
 
     private record SkullKey(GuiItemSpec spec, UUID ownerId) {}
 
+    private static final java.time.Duration PENDING_SKULL_TTL = java.time.Duration.ofSeconds(5);
+
     private final Cache<GuiItemSpec, org.bukkit.inventory.ItemStack> bukkitCache = Caffeine.newBuilder().maximumSize(2_048).build();
     private final Cache<GuiItemSpec, ItemStack> packetCache = Caffeine.newBuilder().maximumSize(2_048).build();
     private final Cache<SkullKey, org.bukkit.inventory.ItemStack> skullCache = Caffeine.newBuilder().maximumSize(2_048).build();
+    private final Cache<SkullKey, org.bukkit.inventory.ItemStack> pendingSkullCache = Caffeine.newBuilder()
+            .maximumSize(2_048).expireAfterWrite(PENDING_SKULL_TTL).build();
     private final Cache<SkullKey, ItemStack> packetSkullCache = Caffeine.newBuilder().maximumSize(2_048).build();
+    private final Cache<SkullKey, ItemStack> pendingPacketSkullCache = Caffeine.newBuilder()
+            .maximumSize(2_048).expireAfterWrite(PENDING_SKULL_TTL).build();
     private final Cache<GuiItemSpec, ItemStack> namedPacketSkullCache = Caffeine.newBuilder()
             .maximumSize(2_048)
-            .expireAfterWrite(java.time.Duration.ofSeconds(30))
+            .expireAfterWrite(PENDING_SKULL_TTL)
+            .build();
+    private final Cache<GuiItemSpec, ItemStack> namedResolvedPacketSkullCache = Caffeine.newBuilder()
+            .maximumSize(2_048)
             .build();
     private volatile @Nullable SkinService skinService;
 
@@ -64,8 +73,11 @@ public final class PacketItemFactory {
         bukkitCache.invalidateAll();
         packetCache.invalidateAll();
         skullCache.invalidateAll();
+        pendingSkullCache.invalidateAll();
         packetSkullCache.invalidateAll();
+        pendingPacketSkullCache.invalidateAll();
         namedPacketSkullCache.invalidateAll();
+        namedResolvedPacketSkullCache.invalidateAll();
     }
 
     public org.bukkit.inventory.ItemStack toBukkit(@Nullable GuiItemSpec spec, @Nullable Player owner, TagResolver... resolvers) {
@@ -89,7 +101,9 @@ public final class PacketItemFactory {
         if (resolvers == null || resolvers.length == 0) {
             if (source instanceof SkinSource.Mirror && ownerId != null) {
                 SkullKey key = new SkullKey(spec, ownerId);
-                return skullCache.get(key, ignored -> buildBukkitUncached(spec, mat, source, ownerId, ownerName)).clone();
+                boolean ready = isSkinReady(source, ownerId, ownerName);
+                return (ready ? skullCache : pendingSkullCache)
+                        .get(key, ignored -> buildBukkitUncached(spec, mat, source, ownerId, ownerName)).clone();
             }
             if (!(source instanceof SkinSource.Named) && !(source instanceof SkinSource.Mirror)) {
                 return bukkitCache.get(spec, s -> buildBukkitUncached(s, mat, source, null, null)).clone();
@@ -106,28 +120,65 @@ public final class PacketItemFactory {
         if (spec == null) {
             return ItemStack.EMPTY;
         }
+        ItemStack cachedPlain = packetCache.getIfPresent(spec);
+        if (cachedPlain != null) {
+            return cachedPlain;
+        }
+        if (spec.isPlainMaterial() || Bukkit.getServer() == null) {
+            Material mat = GuiItems.resolveMaterial(spec.material(), Material.STONE);
+            if (mat == Material.AIR) {
+                return ItemStack.EMPTY;
+            }
+            return packetCache.get(spec, s -> toSimplePacket(mat));
+        }
         Material mat = GuiItems.resolveMaterial(spec.material(), Material.STONE);
         if (mat == Material.AIR) {
             return ItemStack.EMPTY;
         }
-        if (spec.isPlainMaterial() || Bukkit.getServer() == null) {
-            return packetCache.get(spec, s -> toSimplePacket(mat));
+        if (spec.head() == null || spec.head().isBlank()) {
+            return packetCache.get(spec, s -> SpigotConversionUtil.fromBukkitItemStack(
+                    bukkitCache.get(s, k -> buildBukkitUncached(k, mat, null, null, null))));
         }
-        SkinSource source = spec.head() != null && !spec.head().isBlank() ? SkinSource.parse(spec.head()) : null;
-        if (source instanceof SkinSource.Mirror && ownerId != null) {
-            SkullKey key = new SkullKey(spec, ownerId);
-            return packetSkullCache.get(key, ignored -> SpigotConversionUtil.fromBukkitItemStack(
-                    skullCache.get(key, k -> buildBukkitUncached(spec, mat, source, ownerId, ownerName))));
+        SkinSource source = SkinSource.parse(spec.head());
+        if (source instanceof SkinSource.Mirror mirror) {
+            if (ownerId != null) {
+                SkullKey key = new SkullKey(spec, ownerId);
+                ItemStack cachedPacket = packetSkullCache.getIfPresent(key);
+                if (cachedPacket != null) return cachedPacket;
+                boolean ready = isSkinReady(mirror, ownerId, ownerName);
+                if (ready) {
+                    return packetSkullCache.get(key, ignored -> SpigotConversionUtil.fromBukkitItemStack(
+                            skullCache.get(key, k -> buildBukkitUncached(spec, mat, mirror, ownerId, ownerName))));
+                }
+                return pendingPacketSkullCache.get(key, ignored -> SpigotConversionUtil.fromBukkitItemStack(
+                        pendingSkullCache.get(key, k -> buildBukkitUncached(spec, mat, mirror, ownerId, ownerName))));
+            }
+            return SpigotConversionUtil.fromBukkitItemStack(buildBukkitUncached(spec, mat, mirror, ownerId, ownerName));
         }
-        if (source instanceof SkinSource.Named) {
+        if (source instanceof SkinSource.Named named) {
+            ItemStack resolvedCached = namedResolvedPacketSkullCache.getIfPresent(spec);
+            if (resolvedCached != null) {
+                return resolvedCached;
+            }
+            if (isSkinReady(named, ownerId, ownerName)) {
+                return namedResolvedPacketSkullCache.get(spec, s -> SpigotConversionUtil.fromBukkitItemStack(
+                        buildBukkitUncached(s, mat, named, ownerId, ownerName)));
+            }
             return namedPacketSkullCache.get(spec, s -> SpigotConversionUtil.fromBukkitItemStack(
-                    buildBukkitUncached(s, mat, source, ownerId, ownerName)));
-        }
-        if (source instanceof SkinSource.Mirror) {
-            return SpigotConversionUtil.fromBukkitItemStack(buildBukkitUncached(spec, mat, source, ownerId, ownerName));
+                    buildBukkitUncached(s, mat, named, ownerId, ownerName)));
         }
         return packetCache.get(spec, s -> SpigotConversionUtil.fromBukkitItemStack(
                 bukkitCache.get(s, k -> buildBukkitUncached(k, mat, source, null, null))));
+    }
+
+    private boolean isSkinReady(SkinSource source, @Nullable UUID ownerId, @Nullable String ownerName) {
+        SkinService service = this.skinService;
+        if (service == null) {
+            return true;
+        }
+        UUID seedUuid = ownerId != null ? ownerId : UUID.nameUUIDFromBytes("aether-head".getBytes());
+        String seedName = ownerName != null ? ownerName : "Aether";
+        return service.resolveInstant(source, seedUuid, seedName) != null;
     }
 
     private org.bukkit.inventory.ItemStack buildBukkitUncached(

@@ -7,7 +7,7 @@ import com.aether.action.ReactionPlan;
 import com.aether.action.ReactionSpec;
 import com.aether.advancement.config.AdvancementPack;
 import com.aether.advancement.config.DeclarativeAdvancementLoader;
-import com.aether.advancement.delivery.DeliveryResult;
+import com.aether.action.delivery.DeliveryResult;
 import com.aether.advancement.event.AdvancementCompleteEvent;
 import com.aether.advancement.event.AdvancementFirstClearEvent;
 import com.aether.advancement.event.AdvancementProgressEvent;
@@ -18,7 +18,7 @@ import com.aether.advancement.layout.TreeLayoutEngine.Position;
 import com.aether.advancement.model.AdvancementNodeDef;
 import com.aether.advancement.model.AdvancementNodeDef.ClaimMode;
 import com.aether.advancement.model.AdvancementNodeDef.ClaimPolicy;
-import com.aether.advancement.model.AdvancementNodeDef.ObjectiveGroup;
+import com.aether.objective.ObjectiveGroup;
 import com.aether.advancement.model.AdvancementNodeDef.RewardScope;
 import com.aether.advancement.model.AdvancementNodeDef.SoloPolicy;
 import com.aether.advancement.model.AdvancementNodeDef.Visibility;
@@ -27,11 +27,12 @@ import com.aether.advancement.model.FirstClearRecord;
 import com.aether.advancement.model.MemberLeavePolicy;
 import com.aether.advancement.model.ResetOptions;
 import com.aether.advancement.model.TeamDisbandPolicy;
-import com.aether.advancement.objective.InteractiveTriggerChannel;
-import com.aether.advancement.objective.ObjectiveMode;
-import com.aether.advancement.objective.ObjectiveSpec;
-import com.aether.advancement.objective.PapiObjective;
-import com.aether.advancement.objective.SampleResult;
+import com.aether.objective.InteractiveTriggerChannel;
+import com.aether.objective.ObjectiveMode;
+import com.aether.objective.ObjectiveSpec;
+import com.aether.objective.PapiObjective;
+import com.aether.objective.SampleResult;
+import com.aether.objective.SubmitOutcome;
 import com.aether.advancement.scope.TeamAdvancementPolicy;
 import com.aether.advancement.storage.AdvancementStorage.Owner;
 import com.aether.advancement.storage.SqlAdvancementStorage;
@@ -56,7 +57,11 @@ import com.aether.trigger.scope.ScopeProvider;
 import com.aether.trigger.scope.ScopeRegistry;
 import com.aether.trigger.scope.ScopeType;
 import com.aether.trigger.variable.VariableRegistry;
+import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.Server;
+import org.bukkit.World;
+import org.bukkit.block.Block;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.ServicesManager;
@@ -163,12 +168,18 @@ class AdvancementEngineFeaturesTest {
     }
 
     private static Player playerProxy(UUID id, String name, AtomicInteger expPoints, AtomicInteger levels) {
+        return playerProxy(id, name, expPoints, levels, null);
+    }
+
+    private static Player playerProxy(UUID id, String name, AtomicInteger expPoints, AtomicInteger levels,
+                                      @org.jetbrains.annotations.Nullable Location location) {
         return (Player) Proxy.newProxyInstance(Player.class.getClassLoader(), new Class<?>[]{Player.class},
                 (_, method, args) -> switch (method.getName()) {
                     case "getUniqueId" -> id;
                     case "getName" -> name;
                     case "isOnline" -> true;
                     case "hasPermission" -> true;
+                    case "getLocation" -> location;
                     case "calculateTotalExperiencePoints" -> expPoints.get();
                     case "setExperienceLevelAndProgress" -> {
                         expPoints.set((int) args[0]);
@@ -265,7 +276,33 @@ class AdvancementEngineFeaturesTest {
         try (var h = createHarness(dir)) {
             var playerId = UUID.randomUUID();
             var exp = new AtomicInteger(100);
-            var player = playerProxy(playerId, "Bob", exp, new AtomicInteger(5));
+            var scannedBlockType = new java.util.concurrent.atomic.AtomicReference<>(Material.STONE);
+            World mockWorld = (World) Proxy.newProxyInstance(World.class.getClassLoader(), new Class<?>[]{World.class},
+                    (w, method, args) -> switch (method.getName()) {
+                        case "getName" -> "world";
+                        case "getMinHeight" -> 0;
+                        case "getMaxHeight" -> 16;
+                        case "isChunkLoaded" -> true;
+                        case "getBlockAt" -> {
+                            int bx = (int) args[0];
+                            int by = (int) args[1];
+                            int bz = (int) args[2];
+                            Material mat = (bx == 2 && by == 4 && bz == 2) ? scannedBlockType.get() : Material.AIR;
+                            yield (Block) Proxy.newProxyInstance(Block.class.getClassLoader(), new Class<?>[]{Block.class},
+                                    (b, bm, _) -> switch (bm.getName()) {
+                                        case "getType" -> mat;
+                                        case "getX" -> bx;
+                                        case "getY" -> by;
+                                        case "getZ" -> bz;
+                                        case "getWorld" -> w;
+                                        case "equals" -> false;
+                                        case "hashCode" -> bx * 31 + by * 17 + bz;
+                                        default -> null;
+                                    });
+                        }
+                        default -> null;
+                    });
+            var player = playerProxy(playerId, "Bob", exp, new AtomicInteger(5), new Location(mockWorld, 2, 4, 2));
             var denyCount = new AtomicInteger();
             h.actions().registry().registerPrefixCompiler("count_deny", _ -> _ -> {
                 denyCount.incrementAndGet();
@@ -289,17 +326,23 @@ class AdvancementEngineFeaturesTest {
                             new ObjectiveSpec("vanilla:entity_kill", ConditionExpr.ALWAYS_TRUE, 1,
                                     ObjectiveMode.INCREMENTAL, Map.of(), AntiAbusePolicy.DEFAULT)
                     ));
-            // Atomic submit combining currency + exp + nearby_scan
-            var atomicNode = simpleNode("t:atomic", List.of(), 0, ObjectiveGroup.ALL, 1, true,
-                    h.actions().registry().compilePlan(ReactionSpec.parseObject(List.of("count_deny: 1"))),
+            // Atomic submit combining currency + exp + real nearby_scan
+            var atomicNode = new AdvancementNodeDef("t:atomic", "t", "t:main", Set.of(), List.of(), "t:atomic", "", "book",
+                    AdvancementFrame.TASK, Visibility.ALWAYS, false, "", null, 10, ScopeType.PLAYER,
+                    SoloPolicy.LOCKED, RewardScope.PER_PLAYER, ClaimMode.AUTO, "claim_box",
+                    ClaimPolicy.ANY_MEMBER, false, false,
                     List.of(
                             new ObjectiveSpec(InteractiveTriggerChannel.SUBMIT_CURRENCY, ConditionExpr.ALWAYS_TRUE, 100.0,
                                     ObjectiveMode.INCREMENTAL, Map.of("currency", "coins", "amount", 100.0), AntiAbusePolicy.DEFAULT),
                             new ObjectiveSpec(InteractiveTriggerChannel.SUBMIT_EXP, ConditionExpr.ALWAYS_TRUE, 40.0,
                                     ObjectiveMode.INCREMENTAL, Map.of("amount", 40), AntiAbusePolicy.DEFAULT),
                             new ObjectiveSpec(InteractiveTriggerChannel.NEARBY_SCAN, ConditionExpr.ALWAYS_TRUE, 1.0,
-                                    ObjectiveMode.INCREMENTAL, Map.of("radius", 8), AntiAbusePolicy.DEFAULT)
-                    ));
+                                    ObjectiveMode.INCREMENTAL, Map.of("radius", 2, "blocks", Map.of("minecraft:diamond_block", 1)), AntiAbusePolicy.DEFAULT)
+                    ), ReactionPlan.EMPTY, ReactionPlan.EMPTY, Map.of(),
+                    new AdvancementNodeDef.Rules(true, 0, ObjectiveGroup.ALL, 1, ConditionExpr.ALWAYS_TRUE,
+                            ReactionPlan.EMPTY, ReactionPlan.EMPTY, ReactionPlan.EMPTY,
+                            h.actions().registry().compilePlan(ReactionSpec.parseObject(List.of("count_deny: 1"))),
+                            MemberLeavePolicy.KEEP, TeamDisbandPolicy.RESET, false, 0.0, 0.0, true));
             // Disabled by default in YAML, toggled on via override later
             var disabledNode = simpleNode("t:off", List.of(), 0, ObjectiveGroup.ALL, 1, false, ReactionPlan.EMPTY,
                     List.of(new ObjectiveSpec("vanilla:entity_kill", ConditionExpr.ALWAYS_TRUE, 1,
@@ -319,24 +362,31 @@ class AdvancementEngineFeaturesTest {
                     new AdvancementPack(List.of(tab), List.of(p1, p2, childAny, atomicNode, disabledNode, minNode), List.of()),
                     DeclarativeAdvancementLoader.Settings.DEFAULT);
 
-            // Verify objective-mode=MIN (2 of 3)
-            assertTrue(h.engine().interact(player, "t:min2", 0));
+            // Verify objective-mode=MIN (2 of 3) via unified submit(player, nodeId, index)
+            var minFirst = h.engine().submit(player, "t:min2", 0);
+            assertTrue(minFirst.success());
+            assertTrue(minFirst.progressed());
+            assertEquals(SubmitOutcome.REASON_PROGRESSED, minFirst.reason());
             assertFalse(h.engine().done(playerId, "t:min2"));
-            assertTrue(h.engine().interact(player, "t:min2", 2));
+            var minSecond = h.engine().submit(player, "t:min2", 2);
+            assertTrue(minSecond.success());
+            assertEquals(SubmitOutcome.REASON_OK, minSecond.reason());
             assertTrue(h.engine().done(playerId, "t:min2"));
 
-            // Atomic submit fails when nearby_scan hook returns false -> ZERO currency & ZERO exp deducted + on-deny runs!
-            var scanOk = new AtomicBoolean(false);
-            h.engine().setNearbyScanHook((_, _) -> scanOk.get());
-            assertFalse(h.engine().interactAllAtomic(player, "t:atomic"));
+            // Atomic submit fails when nearby_scan fails -> ZERO currency & ZERO exp deducted + on-deny runs!
+            var atomicFail = h.engine().submit(player, "t:atomic");
+            assertFalse(atomicFail.success());
+            assertEquals(SubmitOutcome.REASON_INSUFFICIENT, atomicFail.reason());
             assertEquals(500_00L, h.playerCoins().get());
             assertEquals(100, exp.get());
             assertEquals(1, denyCount.get());
             assertFalse(h.engine().done(playerId, "t:atomic"));
 
-            // Now scan passes -> ALL deducted atomically & completed!
-            scanOk.set(true);
-            assertTrue(h.engine().interactAllAtomic(player, "t:atomic"));
+            // Now place diamond_block -> ALL deducted atomically & completed via unified submit!
+            scannedBlockType.set(Material.DIAMOND_BLOCK);
+            var atomicOk = h.engine().submit(player, "t:atomic");
+            assertTrue(atomicOk.success());
+            assertEquals(SubmitOutcome.REASON_OK, atomicOk.reason());
             assertEquals(400_00L, h.playerCoins().get());
             assertEquals(60, exp.get());
             assertTrue(h.engine().done(playerId, "t:atomic"));

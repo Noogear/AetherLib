@@ -42,6 +42,7 @@ public final class MetadataContainer {
     private @Nullable Int2ObjectOpenHashMap<EntityData<?>> resetOverflow;
     private @Nullable BitSet dirtyOverflow;
     private boolean overlayMode;
+    private int overlayDepth;
 
     public MetadataContainer(MetadataSchemaRegistry schema) {
         this.schema = schema;
@@ -52,11 +53,17 @@ public final class MetadataContainer {
     }
 
     public synchronized void beginOverlay() {
+        overlayDepth++;
         overlayMode = true;
     }
 
     public synchronized void endOverlay() {
-        overlayMode = false;
+        if (overlayDepth > 0) {
+            overlayDepth--;
+        }
+        if (overlayDepth == 0) {
+            overlayMode = false;
+        }
     }
 
     public synchronized boolean hasOverlayAt(int index) {
@@ -102,6 +109,7 @@ public final class MetadataContainer {
             overlayOverflow.clear();
         }
         overlayMode = false;
+        overlayDepth = 0;
     }
 
     public synchronized <T> void set(int index, EntityDataType<T> type, T value) {
@@ -330,53 +338,75 @@ public final class MetadataContainer {
         set(MetadataSchemaRegistry.ARMOR_STAND_FLAGS, EntityDataTypes.BYTE, mask);
     }
 
-    public void setArmorStandHeadRotation(float x, float y, float z) {
+    public synchronized void setArmorStandHeadRotation(float x, float y, float z) {
+        if (sameRotation(MetadataSchemaRegistry.ARMOR_STAND_HEAD_ROT, x, y, z)) return;
         set(MetadataSchemaRegistry.ARMOR_STAND_HEAD_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    public void setArmorStandBodyRotation(float x, float y, float z) {
+    public synchronized void setArmorStandBodyRotation(float x, float y, float z) {
+        if (sameRotation(MetadataSchemaRegistry.ARMOR_STAND_BODY_ROT, x, y, z)) return;
         set(MetadataSchemaRegistry.ARMOR_STAND_BODY_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    public void setArmorStandLeftArmRotation(float x, float y, float z) {
+    public synchronized void setArmorStandLeftArmRotation(float x, float y, float z) {
+        if (sameRotation(MetadataSchemaRegistry.ARMOR_STAND_LEFT_ARM_ROT, x, y, z)) return;
         set(MetadataSchemaRegistry.ARMOR_STAND_LEFT_ARM_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    public void setArmorStandRightArmRotation(float x, float y, float z) {
+    public synchronized void setArmorStandRightArmRotation(float x, float y, float z) {
+        if (sameRotation(MetadataSchemaRegistry.ARMOR_STAND_RIGHT_ARM_ROT, x, y, z)) return;
         set(MetadataSchemaRegistry.ARMOR_STAND_RIGHT_ARM_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    public void setArmorStandLeftLegRotation(float x, float y, float z) {
+    public synchronized void setArmorStandLeftLegRotation(float x, float y, float z) {
+        if (sameRotation(MetadataSchemaRegistry.ARMOR_STAND_LEFT_LEG_ROT, x, y, z)) return;
         set(MetadataSchemaRegistry.ARMOR_STAND_LEFT_LEG_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
     }
 
-    public void setArmorStandRightLegRotation(float x, float y, float z) {
+    public synchronized void setArmorStandRightLegRotation(float x, float y, float z) {
+        if (sameRotation(MetadataSchemaRegistry.ARMOR_STAND_RIGHT_LEG_ROT, x, y, z)) return;
         set(MetadataSchemaRegistry.ARMOR_STAND_RIGHT_LEG_ROT, EntityDataTypes.ROTATION, new Vector3f(x, y, z));
+    }
+
+    private boolean sameRotation(int index, float x, float y, float z) {
+        EntityData<?> existing = effective(index);
+        if (existing == null || !(existing.getValue() instanceof Vector3f v)) return false;
+        return Float.compare(v.x, x) == 0 && Float.compare(v.y, y) == 0 && Float.compare(v.z, z) == 0;
     }
 
     public void setPlayerSkinParts(byte mask) {
         set(schema.playerSkinPartsIndex(), EntityDataTypes.BYTE, mask);
     }
 
-    public void setDisplayScale(float x, float y, float z) {
+    public synchronized void setDisplayScale(float x, float y, float z) {
+        if (sameVector3f(MetadataSchemaRegistry.DISPLAY_SCALE, x, y, z)) return;
         set(MetadataSchemaRegistry.DISPLAY_SCALE, EntityDataTypes.VECTOR3F, new Vector3f(x, y, z));
     }
 
-    public void setDisplayLeftRotation(float x, float y, float z, float w) {
+    public synchronized void setDisplayLeftRotation(float x, float y, float z, float w) {
+        if (sameQuaternion(MetadataSchemaRegistry.DISPLAY_LEFT_ROTATION, x, y, z, w)) return;
         set(MetadataSchemaRegistry.DISPLAY_LEFT_ROTATION, EntityDataTypes.QUATERNION, new Quaternion4f(x, y, z, w));
     }
 
-    public void setDisplayLeftRotationEulerDeg(float pitch, float yaw, float roll) {
+    private boolean sameQuaternion(int index, float x, float y, float z, float w) {
+        EntityData<?> existing = effective(index);
+        if (existing == null || !(existing.getValue() instanceof Quaternion4f q)) return false;
+        return Float.compare(q.getX(), x) == 0 && Float.compare(q.getY(), y) == 0
+                && Float.compare(q.getZ(), z) == 0 && Float.compare(q.getW(), w) == 0;
+    }
+
+    public synchronized void setDisplayLeftRotationEulerDeg(float pitch, float yaw, float roll) {
         Quaternionf q = new Quaternionf().rotationYXZ(
                 (float) Math.toRadians(yaw), (float) Math.toRadians(pitch), (float) Math.toRadians(roll));
         setDisplayLeftRotation(q.x, q.y, q.z, q.w);
     }
 
-    public void setDisplayRightRotation(float x, float y, float z, float w) {
+    public synchronized void setDisplayRightRotation(float x, float y, float z, float w) {
+        if (sameQuaternion(MetadataSchemaRegistry.DISPLAY_RIGHT_ROTATION, x, y, z, w)) return;
         set(MetadataSchemaRegistry.DISPLAY_RIGHT_ROTATION, EntityDataTypes.QUATERNION, new Quaternion4f(x, y, z, w));
     }
 
-    public void setDisplayInterpolation(int delayTicks, int transformDurationTicks, int posRotDurationTicks) {
+    public synchronized void setDisplayInterpolation(int delayTicks, int transformDurationTicks, int posRotDurationTicks) {
         set(MetadataSchemaRegistry.DISPLAY_INTERPOLATION_DELAY, EntityDataTypes.INT, delayTicks);
         set(MetadataSchemaRegistry.DISPLAY_TRANSFORM_INTERP_DURATION, EntityDataTypes.INT, transformDurationTicks);
         set(MetadataSchemaRegistry.DISPLAY_POS_ROT_INTERP_DURATION, EntityDataTypes.INT, posRotDurationTicks);
@@ -386,15 +416,22 @@ public final class MetadataContainer {
         set(MetadataSchemaRegistry.BLOCK_DISPLAY_STATE, EntityDataTypes.BLOCK_STATE, globalBlockStateId);
     }
 
-    public void setDisplayTranslation(float x, float y, float z) {
+    public synchronized void setDisplayTranslation(float x, float y, float z) {
+        if (sameVector3f(MetadataSchemaRegistry.DISPLAY_TRANSLATION, x, y, z)) return;
         set(MetadataSchemaRegistry.DISPLAY_TRANSLATION, EntityDataTypes.VECTOR3F, new Vector3f(x, y, z));
+    }
+
+    private boolean sameVector3f(int index, float x, float y, float z) {
+        EntityData<?> existing = effective(index);
+        if (existing == null || !(existing.getValue() instanceof Vector3f v)) return false;
+        return Float.compare(v.x, x) == 0 && Float.compare(v.y, y) == 0 && Float.compare(v.z, z) == 0;
     }
 
     public void setTextDisplayText(Component text) {
         set(MetadataSchemaRegistry.TEXT_DISPLAY_TEXT, EntityDataTypes.ADV_COMPONENT, text);
     }
 
-    public void setTextDisplayStyle(int lineWidth, int backgroundColor, byte opacity, boolean shadow, boolean seeThrough) {
+    public synchronized void setTextDisplayStyle(int lineWidth, int backgroundColor, byte opacity, boolean shadow, boolean seeThrough) {
         set(MetadataSchemaRegistry.TEXT_DISPLAY_LINE_WIDTH, EntityDataTypes.INT, lineWidth);
         set(MetadataSchemaRegistry.TEXT_DISPLAY_BACKGROUND_COLOR, EntityDataTypes.INT, backgroundColor);
         set(MetadataSchemaRegistry.TEXT_DISPLAY_OPACITY, EntityDataTypes.BYTE, opacity);
@@ -404,7 +441,7 @@ public final class MetadataContainer {
         set(MetadataSchemaRegistry.TEXT_DISPLAY_FLAGS, EntityDataTypes.BYTE, flags);
     }
 
-    public void setInteractionSize(float width, float height, boolean responsive) {
+    public synchronized void setInteractionSize(float width, float height, boolean responsive) {
         set(MetadataSchemaRegistry.INTERACTION_WIDTH, EntityDataTypes.FLOAT, width);
         set(MetadataSchemaRegistry.INTERACTION_HEIGHT, EntityDataTypes.FLOAT, height);
         set(MetadataSchemaRegistry.INTERACTION_RESPONSIVE, EntityDataTypes.BOOLEAN, responsive);
@@ -450,7 +487,7 @@ public final class MetadataContainer {
         set(MetadataSchemaRegistry.ITEM_DISPLAY_TRANSFORM, EntityDataTypes.BYTE, transformOrdinal);
     }
 
-    public void setTextDisplayStyle(
+    public synchronized void setTextDisplayStyle(
             int lineWidth,
             int backgroundColor,
             byte textOpacity,

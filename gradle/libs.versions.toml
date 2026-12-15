@@ -64,5 +64,6 @@ aether-protection = { module = "com.aether:aether-protection", version.ref = "ae
 aether-economy = { module = "com.aether:aether-economy", version.ref = "aetherLib" }
 aether-dialog = { module = "com.aether:aether-dialog", version.ref = "aetherLib" }
 aether-action = { module = "com.aether:aether-action", version.ref = "aetherLib" }
+aether-objective = { module = "com.aether:aether-objective", version.ref = "aetherLib" }
 aether-advancement = { module = "com.aether:aether-advancement", version.ref = "aetherLib" }
 aether-trigger = { module = "com.aether:aether-trigger", version.ref = "aetherLib" }

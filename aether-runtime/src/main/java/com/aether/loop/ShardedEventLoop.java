@@ -30,6 +30,24 @@ public final class ShardedEventLoop extends SingleThreadEventExecutor {
 
     public static final long TICK_NANOS = 50_000_000L;
     public static final long TICK_MILLIS = 50L;
+
+    /** Dedicated shard worker thread carrying a back-reference to its owning {@link ShardedEventLoop}. */
+    public static final class ShardThread extends FastThreadLocalThread {
+        private volatile @Nullable ShardedEventLoop owner;
+
+        ShardThread(Runnable target, String name) {
+            super(target, name);
+            setDaemon(true);
+        }
+
+        public @Nullable ShardedEventLoop owner() {
+            return owner;
+        }
+
+        void owner(ShardedEventLoop owner) {
+            this.owner = owner;
+        }
+    }
     private static final Runnable[] EMPTY_TASKS = new Runnable[0];
     private static final ScheduledFuture<?> NOOP_FUTURE = new ScheduledFuture<>() {
         @Override public long getDelay(TimeUnit unit) { return 0L; }
@@ -79,11 +97,7 @@ public final class ShardedEventLoop extends SingleThreadEventExecutor {
     }
 
     private static ThreadFactory fastThreadFactory(String threadName) {
-        return task -> {
-            FastThreadLocalThread t = new FastThreadLocalThread(task, threadName);
-            t.setDaemon(true);
-            return t;
-        };
+        return task -> new ShardThread(task, threadName);
     }
 
     @Override
@@ -103,7 +117,11 @@ public final class ShardedEventLoop extends SingleThreadEventExecutor {
 
     @Override
     protected void run() {
-        workerThread = Thread.currentThread();
+        Thread current = Thread.currentThread();
+        if (current instanceof ShardThread shardThread) {
+            shardThread.owner(this);
+        }
+        workerThread = current;
         running.set(true);
         try {
             for (;;) {

@@ -197,6 +197,40 @@ public final class SpatialRegionChannel implements AutoCloseable {
         worlds.values().forEach(targets -> targets.values().forEach(target -> target.inside.remove(player)));
     }
 
+    public static boolean isSpatial(@Nullable String trigger) {
+        return REACH.equals(trigger) || ENTER.equals(trigger) || LEAVE.equals(trigger);
+    }
+
+    public static void validateParams(String trigger, Map<String, ?> params) {
+        if (!isSpatial(trigger)) {
+            throw new IllegalArgumentException("Invalid spatial trigger: " + trigger);
+        }
+        Objects.requireNonNull(params, "params");
+        String worldName = Objects.toString(params.get("world"), "").trim();
+        if (worldName.isBlank()) {
+            throw new IllegalArgumentException("Missing spatial objective world");
+        }
+        if (REACH.equals(trigger)) {
+            number(params.get("x"));
+            number(params.get("y"));
+            number(params.get("z"));
+            double radius = number(params.get("radius"));
+            if (radius < 0 || !Double.isFinite(radius * radius)) {
+                throw new IllegalArgumentException("Invalid spatial radius");
+            }
+            return;
+        }
+        Object rawRegion = params.get("region");
+        if (rawRegion != null && !rawRegion.toString().isBlank()) {
+            return;
+        }
+        var min = vector(params.get("min"));
+        var max = vector(params.get("max"));
+        if (min[0] > max[0] || min[1] > max[1] || min[2] > max[2]) {
+            throw new IllegalArgumentException("Spatial minimum exceeds maximum");
+        }
+    }
+
     static Predicate<PlayerPose> compile(String trigger, Map<String, ?> params) {
         return compile("", trigger, params, List.of());
     }

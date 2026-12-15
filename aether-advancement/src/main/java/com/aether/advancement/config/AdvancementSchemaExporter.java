@@ -1,5 +1,7 @@
 package com.aether.advancement.config;
 
+import com.aether.objective.ObjectiveSchema;
+
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -11,7 +13,7 @@ public final class AdvancementSchemaExporter {
     public static Path export(Path root) throws IOException {
         Path file = root.resolve("schema/achievements.schema.json");
         Files.createDirectories(file.getParent());
-        Files.writeString(file, """
+        Files.writeString(file, ("""
                 {
                   "$schema": "https://json-schema.org/draft/2020-12/schema",
                   "title": "Aether advancement pack",
@@ -71,37 +73,7 @@ public final class AdvancementSchemaExporter {
                         }
                       ]
                     },
-                    "objective": {"type": "object", "required": ["trigger"], "properties": {
-                      "trigger": {"$ref": "#/$defs/id"},
-                      "target": {"type": "number", "exclusiveMinimum": 0},
-                      "amount": {"type": "number", "exclusiveMinimum": 0},
-                      "currency": {"type": "string"},
-                      "item": {},
-                      "consume": {"type": "boolean"},
-                      "placeholder": {"type": "string"},
-                      "operator": {"enum": [">=", ">", "<=", "<", "==", "!=", "contains"]},
-                      "radius": {"type": "number", "exclusiveMinimum": 0},
-                      "own-island-only": {"type": "boolean"},
-                      "condition": {"$ref": "#/$defs/condition"},
-                      "mode": {"enum": ["INCREMENTAL", "STATEFUL_BOOL", "STATEFUL_VALUE"]},
-                      "value-var": {"type": "string"},
-                      "blocks": {"$ref": "#/$defs/stringListOrCountMap"},
-                      "entities": {"$ref": "#/$defs/stringListOrCountMap"},
-                      "items": {},
-                      "id": {"$ref": "#/$defs/stringOrList"},
-                      "anti-abuse": {
-                        "type": "object",
-                        "properties": {
-                          "ignore-game-modes": {"$ref": "#/$defs/stringOrList"},
-                          "world-whitelist": {"$ref": "#/$defs/stringOrList"},
-                          "ignore-silk-touch": {"type": "boolean"},
-                          "pvp-victim-cooldown": {"type": "string"},
-                          "world-blacklist": {"type": "array", "items": {"type": "string"}},
-                          "ignore-placed-blocks": {"type": "boolean"},
-                          "ignore-spawner": {"type": "boolean"}
-                        }
-                      }
-                    }},
+                    "objective": __OBJECTIVE_SCHEMA__,
                     "node": {"type": "object", "properties": {
                       "title": {"type": "string"},
                       "description": {"type": "string"},
@@ -147,7 +119,7 @@ public final class AdvancementSchemaExporter {
                     }}
                   }
                 }
-                """, StandardCharsets.UTF_8);
+                """).replace("__OBJECTIVE_SCHEMA__", ObjectiveSchema.OBJECTIVE_SCHEMA_JSON), StandardCharsets.UTF_8);
         return file;
     }
 }

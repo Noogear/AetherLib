@@ -1,10 +1,10 @@
 dependencies {
     annotationProcessor(project(":aether-database-apt"))
     api(project(":aether-trigger"))
+    api(project(":aether-objective"))
     api(project(":aether-packet"))
     implementation(project(":aether-config"))
     compileOnly(project(":aether-database"))
-    compileOnly(project(":aether-economy"))
     implementation(project(":aether-item"))
     compileOnly(libs.paper.api)
 

@@ -1,7 +1,10 @@
 package com.aether.packet.hud;
 
 import com.aether.hook.hud.ExternalHudDetector;
+import com.aether.packet.AetherNettyIngress;
 import com.aether.runtime.hub.AetherServiceHub;
+import com.github.retrooper.packetevents.protocol.player.User;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerActionBar;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -37,7 +40,22 @@ public final class HudArbitrator implements Listener, AutoCloseable {
 
     public record Slot(String channelId, ChannelPriority priority, Component content, long expiresAtNanos) {}
 
+    private static final long KEEPALIVE_NANOS = 1_500_000_000L;
+
+    private static final class DeliveryState {
+        final String channelId;
+        final Component content;
+        final long deliveredAtNanos;
+
+        DeliveryState(String channelId, Component content, long deliveredAtNanos) {
+            this.channelId = channelId;
+            this.content = content;
+            this.deliveredAtNanos = deliveredAtNanos;
+        }
+    }
+
     private final ConcurrentHashMap<UUID, ConcurrentHashMap<String, Slot>> playerSlots = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<UUID, DeliveryState> delivered = new ConcurrentHashMap<>();
     private final boolean externalHudDetected;
 
     private HudArbitrator(boolean externalHudDetected) {
@@ -70,12 +88,36 @@ public final class HudArbitrator implements Listener, AutoCloseable {
         Objects.requireNonNull(content, "content");
         long now = System.nanoTime();
         long expires = now + Math.max(100L, ttlMillis) * 1_000_000L;
-        var slots = playerSlots.computeIfAbsent(player.getUniqueId(), _ -> new ConcurrentHashMap<>());
+        UUID playerId = player.getUniqueId();
+        var slots = playerSlots.computeIfAbsent(playerId, _ -> new ConcurrentHashMap<>());
         slots.put(channelId, new Slot(channelId, priority, content, expires));
         Slot winner = selectWinner(slots, now);
-        if (winner != null) {
-            player.sendActionBar(winner.content());
+        if (winner == null) return;
+        DeliveryState last = delivered.get(playerId);
+        boolean winnerChanged = last == null || !winner.channelId().equals(last.channelId);
+        boolean contentChanged = last == null || !Objects.equals(winner.content(), last.content);
+        boolean keepaliveDue = last != null
+                && winner.channelId().equals(channelId)
+                && now - last.deliveredAtNanos >= KEEPALIVE_NANOS;
+        if (!winnerChanged && !contentChanged && !keepaliveDue) {
+            return;
         }
+        deliver(player, playerId, winner.content());
+        delivered.put(playerId, new DeliveryState(winner.channelId(), winner.content(), now));
+    }
+
+    private void deliver(Player player, UUID playerId, Component content) {
+        if (!externalHudDetected) {
+            try {
+                User user = AetherNettyIngress.user(playerId);
+                if (user != null) {
+                    user.sendPacketSilently(new WrapperPlayServerActionBar(content));
+                    return;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        player.sendActionBar(content);
     }
 
     public void clear(UUID playerId, String channelId) {
@@ -83,6 +125,10 @@ public final class HudArbitrator implements Listener, AutoCloseable {
         if (slots != null) {
             slots.remove(channelId);
             if (slots.isEmpty()) playerSlots.remove(playerId, slots);
+        }
+        DeliveryState last = delivered.get(playerId);
+        if (last != null && last.channelId.equals(channelId)) {
+            delivered.remove(playerId, last);
         }
     }
 
@@ -109,12 +155,15 @@ public final class HudArbitrator implements Listener, AutoCloseable {
 
     @EventHandler
     public void onQuit(PlayerQuitEvent event) {
-        playerSlots.remove(event.getPlayer().getUniqueId());
+        UUID id = event.getPlayer().getUniqueId();
+        playerSlots.remove(id);
+        delivered.remove(id);
     }
 
     @Override
     public void close() {
         HandlerList.unregisterAll(this);
         playerSlots.clear();
+        delivered.clear();
     }
 }

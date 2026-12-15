@@ -3,10 +3,12 @@ package com.aether.trigger.action;
 import com.aether.action.Action;
 import com.aether.action.ActionResult;
 import com.aether.action.EvalContext;
+import com.aether.action.delivery.RewardDisplay;
 import com.aether.runtime.TypedKey;
 import com.aether.item.InventoryOps;
 import com.aether.item.ItemMatcher;
 import com.aether.item.RegistryKeys;
+import com.aether.runtime.hub.AetherServices;
 import com.aether.runtime.scheduler.AetherScheduler;
 import com.aether.trigger.builtin.ExternalSignalChannel;
 import com.aether.trigger.bus.EventMutation;
@@ -28,6 +30,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.Color;
 import org.bukkit.FireworkEffect;
 import org.bukkit.Location;
+import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.advancement.Advancement;
 import org.bukkit.attribute.Attribute;
@@ -53,6 +56,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.function.BiFunction;
 import java.util.function.BiPredicate;
 import java.util.function.DoublePredicate;
+import java.util.function.Function;
 import java.util.function.LongPredicate;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -241,8 +245,23 @@ public final class TriggerActionLibrary {
             return ctx.player() != null && InventoryOps.take(ctx.player().getInventory(), cachedMatcher(item.id), item.amount)
                     ? ActionResult.CONTINUE : failure("ITEMS_MISSING");
         });
-        action("money", this::money);
-        action("give_level", (ctx, arg) -> changeLevel(ctx, nonNegative(arg)));
+        registerParsedDisplayableAction("money", "currency",
+                raw -> new MoneyArgs(raw, TriggerEconomyBridge.CurrencyAmount.parse(raw)),
+                (args, ctx) -> money(ctx, args.amount()),
+                args -> new RewardDisplay("currency", args.raw(), args.raw()));
+        registerParsedDisplayableAction("give_level", "level",
+                TriggerActionLibrary::nonNegative,
+                (delta, ctx) -> changeLevel(ctx, delta),
+                delta -> new RewardDisplay("level", Integer.toString(delta), "+" + delta + " LVL"));
+        registerParsedDisplayableAction("give_exp", "exp",
+                TriggerActionLibrary::nonNegative,
+                (xp, ctx) -> {
+                    Player player = ctx.player();
+                    if (player == null) return failure("PLAYER_REQUIRED");
+                    player.giveExp(xp);
+                    return ActionResult.CONTINUE;
+                },
+                xp -> new RewardDisplay("exp", Integer.toString(xp), "+" + xp + " XP"));
         action("take_level", (ctx, arg) -> changeLevel(ctx, -nonNegative(arg)));
         action("take_exp", (ctx, arg) -> {
             Player player = ctx.player();
@@ -265,6 +284,50 @@ public final class TriggerActionLibrary {
             int food = arg.isBlank() ? 20 : nonNegative(arg);
             ctx.player().setFoodLevel(Math.clamp((long) ctx.player().getFoodLevel() + food, 0, 20));
             return ActionResult.CONTINUE;
+        });
+        registerParsedAction("damage", TriggerActionLibrary::parsePositiveDouble, (amount, ctx) -> {
+            var actor = recipient(ctx);
+            if (actor == null) return failure("ENTITY_REQUIRED");
+            actor.damage(amount);
+            return ActionResult.CONTINUE;
+        });
+        registerParsedAction("velocity", TriggerActionLibrary::parseVector3, (vector, ctx) -> {
+            var actor = recipient(ctx);
+            if (actor == null) return failure("ENTITY_REQUIRED");
+            actor.setVelocity(new org.bukkit.util.Vector(vector[0], vector[1], vector[2]));
+            return ActionResult.CONTINUE;
+        });
+        registerParsedAction("launch", TriggerActionLibrary::parseLaunch, (launch, ctx) -> {
+            var actor = recipient(ctx);
+            if (actor == null) return failure("ENTITY_REQUIRED");
+            var direction = actor.getLocation().getDirection();
+            direction.setY(0.0);
+            if (direction.lengthSquared() > 1e-6) {
+                direction.normalize().multiply(launch.forward());
+            } else {
+                direction.zero();
+            }
+            direction.setY(launch.up());
+            actor.setVelocity(direction);
+            return ActionResult.CONTINUE;
+        });
+        registerParsedAction("highlight_block", HighlightBlockArgs::parse, (args, ctx) -> {
+            Player player = ctx.player();
+            if (player == null) return failure("PLAYER_REQUIRED");
+            var bridge = host == null ? null : AetherServices.find(host, com.aether.runtime.sandbox.BlockHighlightBridge.class);
+            if (bridge == null) return failure("BLOCK_HIGHLIGHT_UNAVAILABLE");
+            bridge.highlightBlock(player, args.x(), args.y(), args.z(), args.ticks());
+            return ActionResult.CONTINUE;
+        });
+        registerParsedAction("temp_block", TempBlockArgs::parse, (args, ctx) -> {
+            Player player = ctx.player();
+            if (player == null) return failure("PLAYER_REQUIRED");
+            var bridge = host == null ? null : AetherServices.find(host, com.aether.runtime.sandbox.TempBlockBridge.class);
+            if (bridge == null) return failure("TEMP_BLOCK_UNAVAILABLE");
+            if (player.getWorld() == null) return failure("TEMP_BLOCK_FAILED");
+            var loc = new Location(player.getWorld(), args.x(), args.y(), args.z());
+            return bridge.place(player, loc, args.material(), args.ticks(), true)
+                    ? ActionResult.CONTINUE : failure("TEMP_BLOCK_FAILED");
         });
         registry.registerPrefixCompiler("effect", this::compileEffectAction);
         registry.registerPrefixCompiler("clear_effect", this::compileClearEffectAction);
@@ -753,6 +816,79 @@ public final class TriggerActionLibrary {
         return value;
     }
 
+    private static double nonNegativeDouble(String text) {
+        double value = finiteDouble(text);
+        if (value < 0.0) throw new IllegalArgumentException("Expected a nonnegative number");
+        return value;
+    }
+
+    private static double finiteDouble(String text) {
+        double value = Double.parseDouble(text.trim());
+        if (!Double.isFinite(value)) throw new IllegalArgumentException("Expected a finite number");
+        return value;
+    }
+
+    private static double parsePositiveDouble(String text) {
+        double value = Double.parseDouble(text.trim());
+        if (!Double.isFinite(value) || value <= 0.0) {
+            throw new IllegalArgumentException("Expected a positive finite number");
+        }
+        return value;
+    }
+
+    private static double[] parseVector3(String text) {
+        String[] parts = text.trim().split("\\s+");
+        if (parts.length != 3) throw new IllegalArgumentException("Expected 3 vector components");
+        return new double[] {
+                finiteDouble(parts[0]),
+                finiteDouble(parts[1]),
+                finiteDouble(parts[2])
+        };
+    }
+
+    private static LaunchArgs parseLaunch(String text) {
+        String[] parts = text.trim().split("\\s+");
+        if (parts.length != 2) throw new IllegalArgumentException("Expected <forward> <up>");
+        return new LaunchArgs(nonNegativeDouble(parts[0]), finiteDouble(parts[1]));
+    }
+
+    private record MoneyArgs(String raw, TriggerEconomyBridge.CurrencyAmount amount) {}
+
+    private record LaunchArgs(double forward, double up) {}
+
+    private record HighlightBlockArgs(int x, int y, int z, long ticks) {
+        static HighlightBlockArgs parse(String text) {
+            String[] parts = text.trim().split("\\s+");
+            if (parts.length != 4) throw new IllegalArgumentException("Expected <x> <y> <z> <duration>");
+            long ticks = Long.parseLong(parts[3]);
+            if (ticks <= 0L) throw new IllegalArgumentException("Duration must be positive");
+            return new HighlightBlockArgs(
+                    Integer.parseInt(parts[0]),
+                    Integer.parseInt(parts[1]),
+                    Integer.parseInt(parts[2]),
+                    ticks
+            );
+        }
+    }
+
+    private record TempBlockArgs(Material material, int x, int y, int z, long ticks) {
+        static TempBlockArgs parse(String text) {
+            String[] parts = text.trim().split("\\s+");
+            if (parts.length != 5) throw new IllegalArgumentException("Expected <material> <x> <y> <z> <duration>");
+            Material material = Material.matchMaterial(parts[0]);
+            if (material == null || (Bukkit.getServer() != null && !material.isBlock())) {
+                throw new IllegalArgumentException("Invalid block material: " + parts[0]);
+            }
+            long ticks = Long.parseLong(parts[4]);
+            if (ticks <= 0L) throw new IllegalArgumentException("Duration must be positive");
+            return new TempBlockArgs(material,
+                    Integer.parseInt(parts[1]),
+                    Integer.parseInt(parts[2]),
+                    Integer.parseInt(parts[3]),
+                    ticks);
+        }
+    }
+
     private static ActionResult changeLevel(EvalContext context, int delta) {
         Player player = context.player();
         if (player == null) return failure("PLAYER_REQUIRED");
@@ -997,6 +1133,107 @@ public final class TriggerActionLibrary {
         });
     }
 
+    private interface DisplayableAction extends Action, com.aether.action.delivery.DisplayableReward {}
+
+    private <A> Action compileParsedAction(
+            String raw,
+            Function<String, A> parser,
+            BiFunction<A, EvalContext, ActionResult> body
+    ) {
+        if (!hasDynamicToken(raw)) {
+            final A fixed;
+            try {
+                fixed = parser.apply(raw);
+            } catch (IllegalArgumentException | ArithmeticException error) {
+                return ctx -> failure("INVALID_ACTION_ARGUMENT");
+            }
+            return ctx -> body.apply(fixed, ctx);
+        }
+        return ctx -> {
+            A parsed;
+            try {
+                parsed = parser.apply(ctx.expand(raw));
+            } catch (IllegalArgumentException | ArithmeticException error) {
+                return failure("INVALID_ACTION_ARGUMENT");
+            }
+            return body.apply(parsed, ctx);
+        };
+    }
+
+    private <A> void registerParsedAction(
+            String id,
+            Function<String, A> parser,
+            BiFunction<A, EvalContext, ActionResult> body
+    ) {
+        registry.registerPrefixCompiler(id, raw -> compileParsedAction(raw, parser, body));
+    }
+
+    private <A> void registerParsedDisplayableAction(
+            String id,
+            String kind,
+            Function<String, A> parser,
+            BiFunction<A, EvalContext, ActionResult> execute,
+            Function<A, RewardDisplay> displayFactory
+    ) {
+        registry.registerPrefixCompiler(id, raw -> {
+            if (!hasDynamicToken(raw)) {
+                final A fixed;
+                RewardDisplay fixedDisplay;
+                try {
+                    fixed = parser.apply(raw);
+                    fixedDisplay = displayFactory.apply(fixed);
+                } catch (RuntimeException error) {
+                    return invalidDisplayableAction(kind, raw);
+                }
+                final RewardDisplay staticDisplay = fixedDisplay;
+                return new DisplayableAction() {
+                    @Override
+                    public ActionResult execute(EvalContext ctx) {
+                        return execute.apply(fixed, ctx);
+                    }
+
+                    @Override
+                    public RewardDisplay display(EvalContext ctx) {
+                        return staticDisplay;
+                    }
+                };
+            }
+            return new DisplayableAction() {
+                @Override
+                public ActionResult execute(EvalContext ctx) {
+                    try {
+                        return execute.apply(parser.apply(ctx.expand(raw)), ctx);
+                    } catch (IllegalArgumentException | ArithmeticException error) {
+                        return failure("INVALID_ACTION_ARGUMENT");
+                    }
+                }
+
+                @Override
+                public RewardDisplay display(EvalContext ctx) {
+                    try {
+                        return displayFactory.apply(parser.apply(ctx.expand(raw)));
+                    } catch (RuntimeException error) {
+                        return new RewardDisplay(kind, raw, raw);
+                    }
+                }
+            };
+        });
+    }
+
+    private static DisplayableAction invalidDisplayableAction(String kind, String raw) {
+        return new DisplayableAction() {
+            @Override
+            public ActionResult execute(EvalContext ctx) {
+                return failure("INVALID_ACTION_ARGUMENT");
+            }
+
+            @Override
+            public RewardDisplay display(EvalContext ctx) {
+                return new RewardDisplay(kind, raw, raw);
+            }
+        };
+    }
+
     public static long ttlMillis(String text) {
         String ttl = text.trim().toLowerCase(Locale.ROOT);
         if (!ttl.matches("[0-9]+[tsmhd]?")) throw new IllegalArgumentException("Invalid TTL: " + text);
@@ -1026,11 +1263,11 @@ public final class TriggerActionLibrary {
         return TriggerEconomyBridge.hasMoney(host, player, TriggerEconomyBridge.CurrencyAmount.parse(raw));
     }
 
-    private ActionResult money(EvalContext ctx, String raw) {
+    private ActionResult money(EvalContext ctx, TriggerEconomyBridge.CurrencyAmount amount) {
         if (!ECONOMY_PRESENT || host == null || host.getServer() == null || ctx.player() == null) {
             return failure("ECONOMY_UNAVAILABLE");
         }
-        return TriggerEconomyBridge.execute(host, ctx, TriggerEconomyBridge.CurrencyAmount.parse(raw));
+        return TriggerEconomyBridge.execute(host, ctx, amount);
     }
 
     private static boolean isClassPresent(String name) {
@@ -1057,7 +1294,9 @@ public final class TriggerActionLibrary {
         }
     }
 
-    public record GiveItem(String payload) implements Action {
+    public record GiveItem(String payload)
+            implements com.aether.action.delivery.ItemReward, com.aether.action.delivery.DisplayableReward {
+        @Override
         public ItemStack resolve(EvalContext context) {
             var amount = ItemAmount.parse(context.expand(payload));
             var stack = ItemMatcher.item(amount.id);
@@ -1066,21 +1305,15 @@ public final class TriggerActionLibrary {
             return stack;
         }
 
-        public static ActionResult give(EvalContext context, ItemStack stack) {
-            var inventory = context.player().getInventory();
-            if (!InventoryOps.fits(inventory.getStorageContents(), inventory.getMaxStackSize(), List.of(stack))) {
-                return failure("INVENTORY_FULL");
-            }
-            return inventory.addItem(stack.clone()).isEmpty() ? ActionResult.CONTINUE : failure("INVENTORY_FULL");
-        }
-
         @Override
-        public ActionResult execute(EvalContext context) {
-            if (context.player() == null) return failure("PLAYER_REQUIRED");
+        public RewardDisplay display(EvalContext ctx) {
             try {
-                return give(context, resolve(context));
-            } catch (IllegalArgumentException invalid) {
-                return failure("INVALID_REWARD_ITEM");
+                ItemStack stack = resolve(ctx);
+                String id = ItemMatcher.itemId(stack);
+                return new RewardDisplay("item", id, id + " x" + stack.getAmount());
+            } catch (RuntimeException ignored) {
+                String expanded = ctx.expand(payload).trim();
+                return new RewardDisplay("item", expanded, expanded);
             }
         }
     }

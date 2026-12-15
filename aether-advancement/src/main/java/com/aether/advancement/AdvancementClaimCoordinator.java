@@ -3,7 +3,7 @@ package com.aether.advancement;
 import com.aether.action.EvalContext;
 import com.aether.advancement.AdvancementService.ClaimOutcome;
 import com.aether.advancement.AdvancementService.NodeView;
-import com.aether.advancement.delivery.DeliveryResult;
+import com.aether.action.delivery.DeliveryResult;
 import com.aether.advancement.model.AdvancementNodeDef.ClaimMode;
 import com.aether.advancement.model.AdvancementTabDef;
 import com.aether.advancement.model.PointMilestoneDef;

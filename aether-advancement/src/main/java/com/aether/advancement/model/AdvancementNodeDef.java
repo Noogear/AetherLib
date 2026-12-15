@@ -1,9 +1,11 @@
 package com.aether.advancement.model;
 
+import com.aether.objective.ObjectiveGroup;
+
 import com.aether.action.ConditionExpr;
 import com.aether.action.ReactionPlan;
 import com.aether.advancement.layout.TreeLayoutEngine.Position;
-import com.aether.advancement.objective.ObjectiveSpec;
+import com.aether.objective.ObjectiveSpec;
 import com.aether.packet.advancement.AdvancementFrame;
 import com.aether.trigger.scope.ScopeType;
 import org.jetbrains.annotations.Nullable;
@@ -19,7 +21,6 @@ public final class AdvancementNodeDef {
     public enum SoloPolicy { LOCKED, FALLBACK_PLAYER }
     public enum RewardScope { PER_PLAYER, PER_TEAM, BOTH }
     public enum ClaimPolicy { ANY_MEMBER, JOINED_BEFORE_COMPLETE, CONTRIBUTED_MIN }
-    public enum ObjectiveGroup { ALL, ANY, MIN }
 
     public record Rules(
             boolean enabled,

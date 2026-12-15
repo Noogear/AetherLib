@@ -15,9 +15,8 @@ import com.aether.packet.PacketDispatcher;
 import com.aether.packet.advancement.AdvancementFrame;
 import com.aether.packet.advancement.AdvancementNodeSpec;
 import com.aether.packet.advancement.AdvancementTabEvent;
-import com.aether.packet.advancement.LKeyProjectionHub;
 import com.aether.packet.advancement.PacketAdvancementService;
-import com.aether.packet.advancement.ProjectedTab;
+import com.aether.packet.hud.HudArbitrator;
 import com.aether.runtime.scheduler.AetherScheduler;
 import com.aether.text.TagArgs;
 import com.github.retrooper.packetevents.PacketEvents;
@@ -26,6 +25,7 @@ import com.github.retrooper.packetevents.event.PacketListenerCommon;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
 import com.github.retrooper.packetevents.protocol.item.ItemStack;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
+import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.resources.ResourceLocation;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerUpdateAdvancements;
 import io.github.retrooper.packetevents.util.SpigotConversionUtil;
@@ -64,14 +64,13 @@ public final class AdvancementSyncBridge implements AutoCloseable {
     private final MessageBundle messages;
     private final PacketAdvancementService packets;
     private final PacketDispatcher dispatcher;
-    private final LKeyProjectionHub projectionHub;
-    private final @Nullable AutoCloseable projectionHandle;
-    private final @Nullable PacketListenerCommon filter;
+    private final AetherScheduler scheduler;
+    private final HudArbitrator hudArbitrator;
     private final @Nullable AutoCloseable tabs;
+    private volatile @Nullable PacketListenerCommon filterHandle;
     private final AtomicLong toastSeq = new AtomicLong();
 
     private final ConcurrentHashMap<UUID, Set<String>> completed = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<UUID, List<AdvancementNodeSpec>> projectedNodes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ItemStack> icons = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<DisplayKey, RenderedDisplay> displayCache = new ConcurrentHashMap<>();
 
@@ -86,20 +85,32 @@ public final class AdvancementSyncBridge implements AutoCloseable {
         this.messages = messages;
         this.packets = PacketAdvancementService.sharedOrLocal(host);
         this.dispatcher = PacketDispatcher.sharedOrLocal(host);
-        this.projectionHub = LKeyProjectionHub.sharedOrLocal(host);
-        this.projectionHandle = projectionHub.register(host, "advancements", this::projectForPlayer);
-        var scheduler = new AetherScheduler(host);
+        this.scheduler = new AetherScheduler(host);
+        this.hudArbitrator = HudArbitrator.sharedOrLocal(host);
         this.tabs = packets.registerTabListener(event -> {
             if (event.action() != AdvancementTabEvent.Action.OPENED_TAB || event.tabId() == null) return;
             String hint = tabHints.get(event.tabId());
-            var player = hint == null ? null : host.getServer().getPlayer(event.playerId());
-            if (player != null) scheduler.runForEntity(player, () -> player.sendActionBar(render(player, hint)), null);
+            if (hint == null) return;
+            var player = host.getServer().getPlayer(event.playerId());
+            if (player != null) {
+                scheduler.runForEntity(player, () -> {
+                    if (!player.isOnline()) return;
+                    Locale locale = messages.resolveLocale(player);
+                    Component rendered = displayCache.computeIfAbsent(
+                            new DisplayKey(locale, "hint:" + event.tabId(), true, false),
+                            _ -> new RenderedDisplay(render(locale, hint, Map.of()), null, null)).title();
+                    hudArbitrator.publish(player, "advancement_tab_hint",
+                            HudArbitrator.ChannelPriority.PROGRESS, rendered, 2_500L);
+                }, null);
+            }
         });
-        var peApi = PacketEvents.getAPI();
-        this.filter = peApi == null ? null : peApi.getEventManager().registerListener(new PacketListenerAbstract() {
+    }
+
+    private static PacketListenerAbstract createFilterListener() {
+        return new PacketListenerAbstract() {
             @Override
             public void onPacketSend(PacketSendEvent event) {
-                if (!hideVanillaTabs || event.getPacketType() != PacketType.Play.Server.UPDATE_ADVANCEMENTS) return;
+                if (!event.getPacketType().equals(PacketType.Play.Server.UPDATE_ADVANCEMENTS)) return;
                 var packet = new WrapperPlayServerUpdateAdvancements(event);
                 var existingAdditions = packet.getAddedAdvancements();
                 var existingProgress = packet.getProgress();
@@ -120,18 +131,36 @@ public final class AdvancementSyncBridge implements AutoCloseable {
                 }
                 if (!hasVanilla) return;
                 var additions = existingAdditions.stream().filter(holder -> !vanilla(holder.getIdentifier())).toList();
-                packet.setAddedAdvancements(additions);
                 var progress = new LinkedHashMap<>(existingProgress);
                 progress.keySet().removeIf(AdvancementSyncBridge::vanilla);
+                if (!packet.isReset() && additions.isEmpty()
+                        && packet.getRemovedAdvancements().isEmpty() && progress.isEmpty()) {
+                    event.setCancelled(true);
+                    return;
+                }
+                packet.setAddedAdvancements(additions);
                 packet.setProgress(progress);
                 event.markForReEncode(true);
             }
-        });
+        };
     }
 
-    private List<ProjectedTab> projectForPlayer(Player player) {
-        var nodes = projectedNodes.get(player.getUniqueId());
-        return nodes == null || nodes.isEmpty() ? List.of() : List.of(new ProjectedTab(NAMESPACE, nodes));
+    private void attachFilter() {
+        if (filterHandle != null) return;
+        var peApi = PacketEvents.getAPI();
+        if (peApi == null) return;
+        filterHandle = peApi.getEventManager().registerListener(createFilterListener());
+    }
+
+    private void detachFilter() {
+        PacketListenerCommon handle = this.filterHandle;
+        this.filterHandle = null;
+        if (handle == null) return;
+        try {
+            var peApi = PacketEvents.getAPI();
+            if (peApi != null) peApi.getEventManager().unregisterListener(handle);
+        } catch (Throwable ignored) {
+        }
     }
 
     private static boolean vanilla(ResourceLocation id) {
@@ -139,8 +168,12 @@ public final class AdvancementSyncBridge implements AutoCloseable {
     }
 
     public void configure(Catalog catalog, boolean hidden) {
-        boolean removing = hidden && !hideVanillaTabs;
+        boolean wasHidden = hideVanillaTabs;
+        boolean enabling = hidden && !wasHidden;
+        boolean disabling = !hidden && wasHidden;
         hideVanillaTabs = hidden;
+        if (enabling) attachFilter();
+        else if (disabling) detachFilter();
         var roots = new HashMap<String, String>(catalog.tabs().size());
         var hints = new HashMap<String, String>();
         for (var tab : catalog.tabs().values()) {
@@ -151,14 +184,16 @@ public final class AdvancementSyncBridge implements AutoCloseable {
         rootIds = Map.copyOf(roots);
         tabHints = Map.copyOf(hints);
         displayCache.clear();
-        if (removing && host.getServer() != null) {
-            host.getServer().getOnlinePlayers().forEach(player -> {
+        if (enabling && host.getServer() != null) {
+            var users = new ArrayList<User>();
+            for (var player : host.getServer().getOnlinePlayers()) {
                 var user = AetherNettyIngress.user(player.getUniqueId());
-                if (user != null) {
-                    dispatcher.writeOrSend(user,
-                            new WrapperPlayServerUpdateAdvancements(false, List.of(), VANILLA_ROOTS, Map.of(), false));
-                }
-            });
+                if (user != null) users.add(user);
+            }
+            if (!users.isEmpty()) {
+                dispatcher.broadcastSharedPacket(users,
+                        new WrapperPlayServerUpdateAdvancements(false, List.of(), VANILLA_ROOTS, Map.of(), false));
+            }
         }
     }
 
@@ -312,8 +347,7 @@ public final class AdvancementSyncBridge implements AutoCloseable {
                 }
             }
         }
-        projectedNodes.put(player.getUniqueId(), List.copyOf(desired));
-        projectionHub.sync(player, false);
+        packets.syncNamespace(player, NAMESPACE, desired, false);
     }
 
     public void announce(Player actor, String node) {
@@ -323,30 +357,24 @@ public final class AdvancementSyncBridge implements AutoCloseable {
     public void announce(Player actor, String node, Map<String, String> vars) {
         if (host.getServer() == null) return;
         String name = actor.getName();
-        var scheduler = new AetherScheduler(host);
+        var renderedByLocale = new ConcurrentHashMap<Locale, Component>();
         scheduler.runGlobal(() -> host.getServer().getOnlinePlayers().forEach(viewer ->
-                scheduler.runForEntity(viewer, () -> messages.send(viewer, "advancement.announced",
-                        MessageBundle.component("node", render(viewer, node, vars)),
-                        MessageBundle.unparsed("player_name", name)), null)));
+                scheduler.runForEntity(viewer, () -> {
+                    Locale locale = messages.resolveLocale(viewer);
+                    Component rendered = renderedByLocale.computeIfAbsent(locale, l -> render(l, node, vars));
+                    messages.send(viewer, "advancement.announced",
+                            MessageBundle.component("node", rendered),
+                            MessageBundle.unparsed("player_name", name));
+                }, null)));
     }
 
     public void forget(UUID player) {
         completed.remove(player);
-        projectedNodes.remove(player);
     }
 
     @Override
     public void close() {
-        if (filter != null && PacketEvents.getAPI() != null) {
-            PacketEvents.getAPI().getEventManager().unregisterListener(filter);
-        }
-        if (projectionHandle != null) {
-            try {
-                projectionHandle.close();
-            } catch (Exception error) {
-                host.getSLF4JLogger().warn("Failed to close advancement projection provider", error);
-            }
-        }
+        detachFilter();
         if (tabs != null) {
             try {
                 tabs.close();
@@ -355,7 +383,6 @@ public final class AdvancementSyncBridge implements AutoCloseable {
             }
         }
         completed.clear();
-        projectedNodes.clear();
         icons.clear();
         displayCache.clear();
     }

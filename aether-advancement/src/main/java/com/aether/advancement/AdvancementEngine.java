@@ -8,8 +8,8 @@ import com.aether.advancement.config.AdvancementValidator.Catalog;
 import com.aether.advancement.config.AdvancementValidator.ObjectiveRef;
 import com.aether.advancement.config.AdvancementValidator.ValidationOutcome;
 import com.aether.advancement.config.DeclarativeAdvancementLoader.Settings;
-import com.aether.advancement.delivery.DeliveryResult;
-import com.aether.advancement.delivery.DeliveryRouter;
+import com.aether.action.delivery.DeliveryResult;
+import com.aether.action.delivery.DeliveryRouter;
 import com.aether.advancement.event.AdvancementCompleteEvent;
 import com.aether.advancement.event.AdvancementFirstClearEvent;
 import com.aether.advancement.event.AdvancementProgressEvent;
@@ -26,13 +26,16 @@ import com.aether.advancement.model.MemberLeavePolicy;
 import com.aether.advancement.model.PointMilestoneDef;
 import com.aether.advancement.model.ResetOptions;
 import com.aether.advancement.model.TeamDisbandPolicy;
-import com.aether.advancement.objective.InteractiveTriggerChannel;
-import com.aether.advancement.objective.NearbyScanHook;
-import com.aether.advancement.objective.ObjectiveMatcher;
-import com.aether.advancement.objective.ObjectiveMode;
-import com.aether.advancement.objective.ObjectiveRegistry;
-import com.aether.advancement.objective.ObjectiveSpec;
-import com.aether.advancement.objective.PapiObjective;
+import com.aether.objective.InteractiveSettlement;
+import com.aether.objective.InteractiveTriggerChannel;
+import com.aether.objective.ObjectiveEvaluator;
+import com.aether.objective.ObjectiveMode;
+import com.aether.objective.ObjectiveRegistry;
+import com.aether.objective.ObjectiveRuntimeBinding;
+import com.aether.objective.ObjectiveSpec;
+import com.aether.objective.ObjectiveValidator;
+import com.aether.objective.PapiObjective;
+import com.aether.objective.SubmitOutcome;
 import com.aether.advancement.runtime.AdvancementSyncBridge;
 import com.aether.advancement.runtime.OwnerIndexSnapshot;
 import com.aether.advancement.scope.TeamPolicyRegistry;
@@ -48,9 +51,6 @@ import com.aether.advancement.storage.RewardClaimService;
 import com.aether.advancement.storage.SqlAdvancementStorage;
 import com.aether.config.paper.MessageBundle;
 import com.aether.database.AetherDatabase;
-import com.aether.item.InventoryOps;
-import com.aether.item.ItemMatcher;
-import com.aether.packet.advancement.LKeyProjectionHub;
 import com.aether.runtime.PaperRuntime;
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.runtime.scheduler.AetherScheduler;
@@ -58,7 +58,6 @@ import com.aether.text.placeholder.registry.CompiledExpansion;
 import com.aether.text.placeholder.registry.PlaceholderModuleBuilder;
 import com.aether.trigger.TriggerService;
 import com.aether.trigger.action.TriggerActionLibrary;
-import com.aether.trigger.builtin.RepetitiveChannel;
 import com.aether.trigger.builtin.SpatialRegionChannel;
 import com.aether.trigger.bus.PlayerInterestIndex;
 import com.aether.trigger.bus.TriggerBus;
@@ -71,16 +70,13 @@ import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
-import org.bukkit.event.EventPriority;
 import org.bukkit.event.HandlerList;
 import org.bukkit.event.Listener;
 import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
-import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
-import java.math.BigDecimal;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -99,15 +95,14 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.function.IntPredicate;
 import java.util.stream.IntStream;
 
 public final class AdvancementEngine implements AdvancementService, Listener, AutoCloseable {
     private record Definition(AdvancementPack pack, Settings settings) {}
 
-    private record RefreshRequest(boolean toast, boolean projections) {
+    private record RefreshRequest(boolean toast) {
         RefreshRequest merge(RefreshRequest other) {
-            return new RefreshRequest(toast || other.toast, projections || other.projections);
+            return new RefreshRequest(toast || other.toast);
         }
     }
 
@@ -123,19 +118,15 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
     private final RewardClaimService rewards;
     private final @Nullable AdvancementSyncBridge bridge;
     private final @Nullable MessageBundle messages;
-    private final @Nullable LKeyProjectionHub projections;
     private final ObjectiveRegistry objectives;
     private final TeamPolicyRegistry teamPolicies = new TeamPolicyRegistry();
-    private final InteractiveObjectiveExecutor interactiveExecutor;
+    private final ObjectiveRuntimeBinding runtimeBinding;
     private final AdvancementClaimCoordinator claimCoordinator;
     private final AdvancementScopeLifecycle scopeLifecycle;
 
     private final Map<Object, Definition> packs = new LinkedHashMap<>();
     private final Map<Object, AutoCloseable> packHandles = new HashMap<>();
-    private final Map<String, TriggerBus.Subscription> subscriptions = new HashMap<>();
-    private final List<TriggerBus.Subscription> spatial = new ArrayList<>();
     private final List<AutoCloseable> engineHandles = new ArrayList<>();
-    private @Nullable TriggerBus.Subscription papiRepetitiveSub;
 
     private final ConcurrentHashMap<UUID, OwnerIndexSnapshot> views = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<UUID, RefreshRequest> refreshes = new ConcurrentHashMap<>();
@@ -170,20 +161,20 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
     private AdvancementEngine(Plugin host, AdvancementStorage storage, MessageBundle messages, TriggerService triggers)
             throws SQLException {
         this(host, storage, messages, triggers.bus(), triggers.scopes(), triggers.actions(), triggers,
-                new AdvancementSyncBridge(host, messages), LKeyProjectionHub.sharedOrLocal(host), true);
+                new AdvancementSyncBridge(host, messages), true);
     }
 
     /** Package-private constructor for deterministic unit tests without live Paper/PacketEvents server. */
     AdvancementEngine(Plugin host, AdvancementStorage storage, @Nullable MessageBundle messages,
                       TriggerBus bus, ScopeRegistry scopes, TriggerActionLibrary actionLibrary,
                       @Nullable AdvancementSyncBridge bridge) throws SQLException {
-        this(host, storage, messages, bus, scopes, actionLibrary, null, bridge, null, false);
+        this(host, storage, messages, bus, scopes, actionLibrary, null, bridge, false);
     }
 
     private AdvancementEngine(Plugin host, AdvancementStorage storage, @Nullable MessageBundle messages,
                               TriggerBus bus, ScopeRegistry scopes, TriggerActionLibrary actionLibrary,
                               @Nullable TriggerService triggers, @Nullable AdvancementSyncBridge bridge,
-                              @Nullable LKeyProjectionHub projections, boolean attachServerHooks) throws SQLException {
+                              boolean attachServerHooks) throws SQLException {
         this.host = Objects.requireNonNull(host, "host");
         this.storage = Objects.requireNonNull(storage, "storage");
         this.messages = messages;
@@ -195,22 +186,17 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         this.objectives = new ObjectiveRegistry(hub);
         this.scheduler = new AetherScheduler(host);
         this.bridge = bridge;
-        this.projections = projections;
         this.leaderboard = storage.leaderboard(100);
         this.teamLeaderboards.put(ScopeType.ISLAND, TeamLeaderboard.EMPTY);
         this.teamLeaderboards.put(ScopeType.TEAM, TeamLeaderboard.EMPTY);
         this.rewards = new RewardClaimService(host, storage, scopes, teamPolicies, delivery, actionLibrary::enrich);
-        this.interactiveExecutor = new InteractiveObjectiveExecutor(this, host, storage);
+        this.runtimeBinding = new ObjectiveRuntimeBinding(
+                host, bus, triggers == null ? null : triggers.spatial(), interestIndex,
+                this::onSignal, player -> evaluatePapi(player, true));
         this.claimCoordinator = new AdvancementClaimCoordinator(this, host, storage, rewards, actionLibrary, bridge, messages);
         this.scopeLifecycle = new AdvancementScopeLifecycle(this, host, storage, scopes, scheduler);
 
-        var channels = bus.registrar(host);
-        engineHandles.add(channels.declare(InteractiveTriggerChannel.CHECKMARK));
-        engineHandles.add(channels.declare(InteractiveTriggerChannel.SUBMIT_ITEM));
-        engineHandles.add(channels.declare(InteractiveTriggerChannel.SUBMIT_EXP));
-        engineHandles.add(channels.declare(InteractiveTriggerChannel.SUBMIT_CURRENCY));
-        engineHandles.add(channels.declare(InteractiveTriggerChannel.NEARBY_SCAN));
-        engineHandles.add(channels.declare(PapiObjective.ID));
+        engineHandles.addAll(ObjectiveValidator.ensureChannelsDeclared(host, bus));
 
         registerActionWords();
 
@@ -381,59 +367,37 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
             assets.add(new AdvancementPack(List.of(), List.of(), global.settings.milestones()));
         }
         var replacement = AdvancementValidator.validate(assets, bus::isRegistered);
-        var oldCatalog = catalog;
-        spatial.forEach(TriggerBus.Subscription::close);
-        spatial.clear();
-        try {
-            registerSpatial(replacement);
-        } catch (RuntimeException error) {
-            spatial.forEach(TriggerBus.Subscription::close);
-            spatial.clear();
-            registerSpatial(oldCatalog);
-            throw error;
-        }
-        for (String id : replacement.triggers().keySet()) {
-            if (InteractiveTriggerChannel.isInteractive(id)) continue;
-            subscriptions.computeIfAbsent(id, key -> bus.subscribe(host, key, EventPriority.MONITOR, true,
-                    null, interestIndex, this::onSignal));
-        }
+        var spatialRegs = collectSpatialRegistrations(replacement);
+        runtimeBinding.reconfigure(replacement.triggers().keySet(), spatialRegs, hasActivePapi(replacement));
         catalog = replacement;
         settings = global == null ? Settings.DEFAULT : global.settings;
         if (bridge != null) bridge.configure(replacement, settings.hideVanillaTabs());
-        subscriptions.entrySet().removeIf(entry -> {
-            if (replacement.triggers().containsKey(entry.getKey())) return false;
-            entry.getValue().close();
-            return true;
-        });
-        syncPapiSubscription();
         playerInterest.clear();
         replacement.warnings().forEach(warning -> host.getSLF4JLogger().warn("{}", warning));
         if (Bukkit.getServer() != null) {
-            Bukkit.getOnlinePlayers().forEach(player -> requestRefresh(player, false, true));
+            Bukkit.getOnlinePlayers().forEach(player -> requestRefresh(player, false));
         }
     }
 
-    private synchronized void syncPapiSubscription() {
-        boolean needsPapi = false;
-        var current = catalog;
-        for (ObjectiveRef ref : current.triggers().getOrDefault(PapiObjective.ID, List.of())) {
-            if (isNodeEffectivelyEnabled(current, ref.node())) {
-                needsPapi = true;
-                break;
+    private boolean hasActivePapi(Catalog targetCatalog) {
+        for (ObjectiveRef ref : targetCatalog.triggers().getOrDefault(PapiObjective.ID, List.of())) {
+            if (isNodeEffectivelyEnabled(targetCatalog, ref.node())) {
+                return true;
             }
         }
-        if (needsPapi && papiRepetitiveSub == null && !closed) {
-            papiRepetitiveSub = bus.subscribe(host, RepetitiveChannel.PLAYER, EventPriority.MONITOR, true,
-                    Set.of("world", "x", "y", "z"), interestIndex, this::onPapiRepetitive);
-        } else if (!needsPapi && papiRepetitiveSub != null) {
-            papiRepetitiveSub.close();
-            papiRepetitiveSub = null;
-        }
+        return false;
     }
 
-    private void onPapiRepetitive(TriggerSignal signal) {
-        if (closed || signal.actor() == null) return;
-        evaluatePapi(signal.actor(), true);
+    private static List<ObjectiveRuntimeBinding.SpatialRegistration> collectSpatialRegistrations(Catalog targetCatalog) {
+        var list = new ArrayList<ObjectiveRuntimeBinding.SpatialRegistration>();
+        for (String channel : List.of(SpatialRegionChannel.ENTER, SpatialRegionChannel.LEAVE, SpatialRegionChannel.REACH)) {
+            for (ObjectiveRef ref : targetCatalog.triggers().getOrDefault(channel, List.of())) {
+                var definition = ref.node().objectives().get(ref.index());
+                list.add(new ObjectiveRuntimeBinding.SpatialRegistration(
+                        "adv:" + ref.node().objectiveId(ref.index()), channel, definition.params()));
+            }
+        }
+        return list;
     }
 
     private void evaluatePapi(Player player, boolean toast) {
@@ -447,16 +411,6 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
             if (!isNodeEffectivelyEnabled(snapshot, ref.node())) continue;
             if (parentsComplete(snapshot, ref.node(), id)) {
                 apply(ref, signal, toast);
-            }
-        }
-    }
-
-    private void registerSpatial(Catalog targetCatalog) {
-        if (triggers == null) return;
-        for (String channel : List.of(SpatialRegionChannel.ENTER, SpatialRegionChannel.LEAVE, SpatialRegionChannel.REACH)) {
-            for (ObjectiveRef ref : targetCatalog.triggers().getOrDefault(channel, List.of())) {
-                var definition = ref.node().objectives().get(ref.index());
-                spatial.add(triggers.spatial().register(ref.node().objectiveId(ref.index()), channel, definition.params()));
             }
         }
     }
@@ -485,15 +439,6 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
     }
 
     @Override
-    public void setNearbyScanHook(@Nullable NearbyScanHook hook) {
-        objectives.setNearbyScanHook(hook);
-    }
-
-    public void syncProjections(Player player, boolean toast) {
-        if (projections != null) projections.sync(player, toast);
-    }
-
-    @Override
     public void setEnabledOverride(String id, @Nullable Boolean enabled) {
         Objects.requireNonNull(id, "id");
         if (enabled == null) {
@@ -501,10 +446,10 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         } else {
             enabledOverrides.put(id, enabled);
         }
-        syncPapiSubscription();
+        runtimeBinding.syncPapi(hasActivePapi(catalog));
         playerInterest.clear();
         if (Bukkit.getServer() != null) {
-            Bukkit.getOnlinePlayers().forEach(player -> requestRefresh(player, false, false));
+            Bukkit.getOnlinePlayers().forEach(player -> requestRefresh(player, false));
         }
     }
 
@@ -535,7 +480,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         scheduler.runForEntityLater(player, () -> {
             if (closed || !player.isOnline()) return;
             scan(player);
-            refresh(player, false, true);
+            refresh(player, false);
             autoClaim(player, false, false, false);
             int pending = snapshot(player.getUniqueId()).global().unclaimed();
             if (pending > 0 && messages != null) messages.sendArgs(player, "advancement.pending", "count", pending);
@@ -567,16 +512,10 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
             if (!isNodeEffectivelyEnabled(snapshot, ref.node())) continue;
             if (!parentsComplete(snapshot, ref.node(), id)) continue;
             var objective = ref.node().objectives().get(ref.index());
-            String trigger = objective.triggerId();
-            if (trigger.equals(PapiObjective.ID)) {
-                apply(ref, TriggerSignal.of(trigger, player, Map.of(), 0), false);
-                continue;
+            TriggerSignal sampleSignal = ObjectiveEvaluator.sampleStateful(objective, player, objectives);
+            if (sampleSignal != null) {
+                apply(ref, sampleSignal, false);
             }
-            var sampler = objectives.findStateful(trigger).orElse(null);
-            var sample = sampler == null ? null : sampler.sample(player, objective.params());
-            if (sample == null) continue;
-            if (objective.mode() == ObjectiveMode.STATEFUL_BOOL && sample.value() <= 0) continue;
-            apply(ref, TriggerSignal.of(trigger, player, sample.facts(), sample.value()), false);
         }
     }
 
@@ -591,7 +530,10 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         ObjectiveRef[] candidates = snapshot.dispatchIndex(triggerId).candidates(signal);
         for (int i = 0; i < candidates.length; i++) {
             ObjectiveRef ref = candidates[i];
-            if (target != null && !target.equals(ref.node().objectiveId(ref.index()))) continue;
+            if (target != null) {
+                String baseId = ref.node().objectiveId(ref.index());
+                if (!target.equals(baseId) && !target.equals("adv:" + baseId)) continue;
+            }
             if (!isNodeEffectivelyEnabled(snapshot, ref.node())) continue;
             if (parentsComplete(snapshot, ref.node(), id)) {
                 apply(ref, signal, true);
@@ -615,50 +557,27 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
                     && !owner.serializedId().equals(sourceIsland.toString())) {
                 return;
             }
-            if (!allowsTeamContribution(node, owner, id)) return;
+            if (checkTeamContribution(node, owner, id) != null) return;
         }
         var previous = storage.progress(owner, node.id());
+        if (previous != null && previous.done()) return;
+        if (!requirements(node, player, signal)) return;
+        double current = previous == null ? 0.0 : previous.current(ref.index());
+        double nextValue = ObjectiveEvaluator.evaluateSignal(objective, current, signal, signal, player);
+        if (!Double.isFinite(nextValue)) return;
         boolean replace = objective.mode() == ObjectiveMode.STATEFUL_VALUE;
-        if (previous != null && (previous.done() || !replace && previous.current(ref.index()) >= objective.target())) {
-            return;
-        }
-        if (!requirements(node, player, signal) || !ObjectiveMatcher.matches(objective, signal, signal)) return;
-        double value = switch (objective.mode()) {
-            case INCREMENTAL -> signal.amount();
-            case STATEFUL_BOOL -> objective.triggerId().equals(PapiObjective.ID)
-                    ? objective.target()
-                    : (signal.amount() > 0 ? objective.target() : Double.NaN);
-            case STATEFUL_VALUE -> sampledValue(objective, signal, player);
-        };
-        if (!Double.isFinite(value) || (!replace && value <= 0)) return;
-        advance(player, node, owner, ref.index(), Math.max(0.0, value), replace, toast, null);
+        advance(player, node, owner, ref.index(), replace ? nextValue : nextValue - current, replace, toast);
     }
 
-    boolean allowsTeamContribution(AdvancementNodeDef node, Owner owner, UUID playerId) {
-        if (owner.type() != ScopeType.ISLAND && owner.type() != ScopeType.TEAM) return true;
+    @Nullable String checkTeamContribution(AdvancementNodeDef node, Owner owner, UUID playerId) {
+        if (owner.type() != ScopeType.ISLAND && owner.type() != ScopeType.TEAM) return null;
         var policy = teamPolicies.find(owner.type()).orElse(null);
-        if (policy == null) return true;
-        if (!policy.canContribute(playerId, owner.scopeKey())) return false;
-        return node.minOnlineRatio() <= 0 || policy.onlineRatio(owner.scopeKey()) >= node.minOnlineRatio();
-    }
-
-    private static double sampledValue(ObjectiveSpec objective, TriggerSignal signal, Player player) {
-        if (objective.triggerId().equals(PapiObjective.ID)) {
-            String placeholder = (String) objective.params().get("placeholder");
-            return PapiObjective.sampleNumeric(player, placeholder);
+        if (policy == null) return null;
+        if (!policy.canContribute(playerId, owner.scopeKey())) return SubmitOutcome.REASON_CONTRIBUTE_DENIED;
+        if (node.minOnlineRatio() > 0 && policy.onlineRatio(owner.scopeKey()) < node.minOnlineRatio()) {
+            return SubmitOutcome.REASON_ONLINE_RATIO;
         }
-        if (objective.params().get("value-var") instanceof String key) {
-            double num = signal.numericVariable(key);
-            if (Double.isFinite(num)) return num;
-            String value = signal.variable(key);
-            if (value == null) return Double.NaN;
-            try {
-                return Double.parseDouble(value.trim());
-            } catch (NumberFormatException invalid) {
-                return Double.NaN;
-            }
-        }
-        return signal.amount();
+        return null;
     }
 
     boolean requirements(AdvancementNodeDef node, Player player, EvalContext context) {
@@ -668,8 +587,8 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
                 && tab.requirements().test(context) && node.rules().requirements().test(context);
     }
 
-    boolean advance(Player player, AdvancementNodeDef node, Owner owner, int index, double delta,
-                            boolean replace, boolean toast, @Nullable IntPredicate payment) {
+    private boolean advance(Player player, AdvancementNodeDef node, Owner owner, int index, double delta,
+                            boolean replace, boolean toast) {
         boolean[] changed = {false, false};
         double[] values = {0.0, 0.0};
         long now = System.currentTimeMillis();
@@ -681,7 +600,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
                 for (int i = 0; i < node.objectives().size(); i++) criteria.add(old == null ? 0d : old.current(i));
                 double before = criteria.get(index);
                 double after = Math.min(node.objectives().get(index).target(), replace ? delta : before + delta);
-                if (after == before || (payment != null && !payment.test((int) Math.round(after - before)))) {
+                if (after == before) {
                     return old;
                 }
                 criteria.set(index, after);
@@ -801,13 +720,142 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
     }
 
     @Override
-    public boolean interact(Player player, String nodeId, int index) {
-        return interactiveExecutor.interact(player, nodeId, index);
+    public SubmitOutcome submit(Player player, String nodeId) {
+        return submit(player, nodeId, null);
     }
 
     @Override
-    public boolean interactAllAtomic(Player player, String nodeId) {
-        return interactiveExecutor.interactAllAtomic(player, nodeId);
+    public SubmitOutcome submit(Player player, String nodeId, @Nullable Integer objectiveIndex) {
+        Objects.requireNonNull(player, "player");
+        var snapshot = catalog;
+        var node = snapshot.nodes().get(nodeId);
+        if (closed || node == null) return SubmitOutcome.fail(SubmitOutcome.REASON_INVALID);
+        if (!isNodeEffectivelyEnabled(snapshot, node)) return SubmitOutcome.fail(SubmitOutcome.REASON_DISABLED);
+        if (objectiveIndex != null && (objectiveIndex < 0 || objectiveIndex >= node.objectives().size())) {
+            return SubmitOutcome.fail(SubmitOutcome.REASON_INVALID);
+        }
+        UUID playerId = player.getUniqueId();
+        if (!parentsComplete(snapshot, node, playerId)) return SubmitOutcome.fail(SubmitOutcome.REASON_LOCKED);
+        var owner = owner(node, playerId);
+        if (owner == null) return SubmitOutcome.fail(SubmitOutcome.REASON_LOCKED);
+
+        String teamDenial = checkTeamContribution(node, owner, playerId);
+        if (teamDenial != null) {
+            runDeny(player, node, owner);
+            return SubmitOutcome.fail(teamDenial);
+        }
+        var ctx = hookContext(player, node, owner);
+        if (!requirements(node, player, ctx)) {
+            runDeny(player, node, owner);
+            return SubmitOutcome.fail(SubmitOutcome.REASON_DENIED);
+        }
+
+        List<Integer> touched;
+        List<Double> beforeVals;
+        List<Double> afterVals;
+        boolean completed;
+        long now = System.currentTimeMillis();
+        boolean denied = false;
+        String failReason = null;
+
+        synchronized (lock(owner)) {
+            if (!owner.equals(owner(node, playerId))) {
+                return SubmitOutcome.fail(SubmitOutcome.REASON_LOCKED);
+            }
+            var old = storage.progress(owner, node.id());
+            if (old != null && old.done()) {
+                return SubmitOutcome.fail(SubmitOutcome.REASON_MAX_TIMES);
+            }
+            var objectivesList = node.objectives();
+            var currentCriteria = new ArrayList<Double>(objectivesList.size());
+            for (int i = 0; i < objectivesList.size(); i++) {
+                currentCriteria.add(old == null ? 0.0 : old.current(i));
+            }
+            boolean hasInteractive;
+            if (objectiveIndex != null) {
+                var spec = objectivesList.get(objectiveIndex);
+                hasInteractive = InteractiveTriggerChannel.isInteractive(spec.triggerId())
+                        && currentCriteria.get(objectiveIndex) < spec.target();
+            } else {
+                hasInteractive = ObjectiveValidator.hasUnfinishedInteractive(objectivesList, currentCriteria);
+            }
+            if (!hasInteractive) {
+                return SubmitOutcome.fail(SubmitOutcome.REASON_NO_INTERACTIVE);
+            }
+
+            long version = old == null ? 0L : old.version();
+            var request = new InteractiveSettlement.Request(
+                    host, player, actionLibrary, objectivesList, currentCriteria,
+                    node::objectiveId, snapshot.scanners(),
+                    "aether-advancement",
+                    "adv/" + owner.type() + "/" + owner.serializedId() + "/" + node.id() + "/" + version,
+                    "adv:" + node.id()
+            );
+
+            if (objectiveIndex == null && node.atomicSubmit()) {
+                var res = InteractiveSettlement.settleAtomicBatch(request, 1, true, null);
+                if (!res.succeeded()) {
+                    denied = true;
+                    failReason = SubmitOutcome.REASON_INSUFFICIENT;
+                    touched = List.of();
+                    beforeVals = List.of();
+                    afterVals = List.of();
+                    completed = false;
+                } else {
+                    touched = res.touchedIndices();
+                    beforeVals = res.beforeCriteria();
+                    afterVals = res.afterCriteria();
+                    completed = node.goalsComplete(afterVals);
+                }
+            } else {
+                var res = InteractiveSettlement.settleIncremental(request, objectiveIndex);
+                if (!res.progressed()) {
+                    denied = true;
+                    failReason = SubmitOutcome.REASON_INSUFFICIENT;
+                    touched = List.of();
+                    beforeVals = List.of();
+                    afterVals = List.of();
+                    completed = false;
+                } else {
+                    touched = res.touchedIndices();
+                    beforeVals = res.beforeCriteria();
+                    afterVals = res.afterCriteria();
+                    completed = node.goalsComplete(afterVals);
+                }
+            }
+
+            if (!denied) {
+                final List<Double> finalAfter = afterVals;
+                final boolean finalCompleted = completed;
+                storage.update(owner, node.id(), prev -> new Progress(
+                        finalAfter, finalCompleted ? now : 0L, finalCompleted ? playerId : null,
+                        prev == null ? 1 : prev.version() + 1));
+            }
+        }
+
+        if (denied) {
+            runDeny(player, node, owner);
+            return SubmitOutcome.fail(failReason);
+        }
+
+        double totalContributed = 0.0;
+        for (int idx : touched) {
+            totalContributed += Math.max(0.0, afterVals.get(idx) - beforeVals.get(idx));
+        }
+        if (totalContributed > 0.0 && (node.trackContributions() || node.claimPolicy() == ClaimPolicy.CONTRIBUTED_MIN)) {
+            storage.addContribution(owner, node.id(), playerId, totalContributed);
+        }
+        int lastIdx = touched.getLast();
+        boolean async = PaperRuntime.isCurrentThreadAsync();
+        for (int i = 0; i < touched.size() - 1; i++) {
+            int idx = touched.get(i);
+            PaperRuntime.callEvent(new AdvancementProgressEvent(
+                    player, node, owner.type(), owner.scopeKey(), idx,
+                    beforeVals.get(idx), afterVals.get(idx), node.objectives().get(idx).target(), async));
+        }
+        onProgressChanged(player, node, owner, lastIdx, beforeVals.get(lastIdx), afterVals.get(lastIdx),
+                completed, now, true);
+        return completed ? SubmitOutcome.ok(1, 0) : SubmitOutcome.partialProgress();
     }
 
     private void notifyOwner(Owner owner, @Nullable Player actor, boolean toast, boolean completed) {
@@ -833,7 +881,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
     }
 
     private void notifyPlayer(Player player, boolean toast, boolean completed) {
-        requestRefresh(player, toast, false);
+        requestRefresh(player, toast);
         if (completed) {
             if (Bukkit.getServer() != null) {
                 scheduler.runForEntity(player, () -> autoClaim(player, false, toast, true), null);
@@ -948,17 +996,13 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
     }
 
     public void requestRefresh(Player player, boolean toast) {
-        requestRefresh(player, toast, false);
-    }
-
-    void requestRefresh(Player player, boolean toast, boolean includeProjections) {
         if (closed) return;
         if (Bukkit.getServer() == null) {
-            refresh(player, toast, includeProjections);
+            refresh(player, toast);
             return;
         }
         UUID id = player.getUniqueId();
-        var incoming = new RefreshRequest(toast, includeProjections);
+        var incoming = new RefreshRequest(toast);
         boolean[] scheduled = {false};
         refreshes.compute(id, (_, previous) -> {
             if (previous == null) {
@@ -970,16 +1014,12 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         if (!scheduled[0]) return;
         scheduler.runForEntityLater(player, () -> {
             RefreshRequest request = refreshes.remove(id);
-            if (!closed && request != null) refresh(player, request.toast(), request.projections());
+            if (!closed && request != null) refresh(player, request.toast());
         }, () -> refreshes.remove(id), 1);
     }
 
     @Override
     public void refresh(Player player, boolean toast) {
-        refresh(player, toast, false);
-    }
-
-    void refresh(Player player, boolean toast, boolean includeProjections) {
         var definition = catalog;
         UUID id = player.getUniqueId();
         var all = new ArrayList<NodeView>(definition.nodes().size());
@@ -993,7 +1033,6 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         if (bridge != null) {
             bridge.sync(player, definition, settings, all, profile, showToast, this::isTabEnabled, this::isEnabled);
         }
-        if (includeProjections) syncProjections(player, showToast);
     }
 
     void refreshSnapshot(Player player) {
@@ -1040,7 +1079,6 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
 
     private void rebuildPlayerInterest(UUID playerId, Catalog definition, List<NodeView> activeNodes, Set<String> doneSet) {
         var bits = new BitSet();
-        int repetitiveSlot = -1;
         for (var view : activeNodes) {
             if (view.done() || view.owner() == null) continue;
             var node = view.node();
@@ -1053,11 +1091,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
                 if (spec.mode() != ObjectiveMode.STATEFUL_VALUE && progress != null && progress.current(i) >= spec.target()) {
                     continue;
                 }
-                bits.set(bus.slotOf(spec.triggerId()));
-                if (PapiObjective.ID.equals(spec.triggerId())) {
-                    if (repetitiveSlot < 0) repetitiveSlot = bus.slotOf(RepetitiveChannel.PLAYER);
-                    bits.set(repetitiveSlot);
-                }
+                ObjectiveRuntimeBinding.markInterest(bits, bus, spec.triggerId());
             }
         }
         playerInterest.put(playerId, bits);
@@ -1145,7 +1179,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
             try {
                 boolean cleared = storage.clearFirstClear(nodeId);
                 if (cleared && Bukkit.getServer() != null) {
-                    Bukkit.getOnlinePlayers().forEach(player -> requestRefresh(player, false, false));
+                    Bukkit.getOnlinePlayers().forEach(player -> requestRefresh(player, false));
                 }
                 future.complete(cleared);
             } catch (SQLException | RuntimeException error) {
@@ -1319,14 +1353,7 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
         closed = true;
         if (maintenance != null) maintenance.cancel();
         HandlerList.unregisterAll(this);
-        if (papiRepetitiveSub != null) {
-            papiRepetitiveSub.close();
-            papiRepetitiveSub = null;
-        }
-        spatial.forEach(TriggerBus.Subscription::close);
-        spatial.clear();
-        subscriptions.values().forEach(TriggerBus.Subscription::close);
-        subscriptions.clear();
+        runtimeBinding.close();
         for (AutoCloseable handle : engineHandles) {
             try {
                 handle.close();

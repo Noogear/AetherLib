@@ -90,10 +90,17 @@ public final class ParticleEmitter {
         if (name == null || name.isBlank()) {
             return null;
         }
+        ParticleType<?> rawCached = typeCache.getIfPresent(name);
+        if (rawCached != null) {
+            return rawCached;
+        }
         String key = name.trim().toLowerCase(Locale.ROOT);
-        ParticleType<?> cached = typeCache.getIfPresent(key);
-        if (cached != null) {
-            return cached;
+        if (!key.equals(name)) {
+            ParticleType<?> keyCached = typeCache.getIfPresent(key);
+            if (keyCached != null) {
+                typeCache.put(name, keyCached);
+                return keyCached;
+            }
         }
         String namespaced = key.indexOf(':') >= 0 ? key : "minecraft:" + key;
         ParticleType<?> resolved = ParticleTypes.getByName(namespaced);
@@ -109,6 +116,7 @@ public final class ParticleEmitter {
         }
         if (resolved != null) {
             typeCache.put(key, resolved);
+            typeCache.put(name, resolved);
         }
         return resolved;
     }
@@ -284,15 +292,31 @@ public final class ParticleEmitter {
         dispatcher.broadcastSharedBatch(viewers, batch);
     }
 
+    @SuppressWarnings({"rawtypes", "unchecked"})
     public void emitAtBlocks(Collection<User> viewers, @Nullable String particleName, List<BlockPos> points, int count) {
-        if (viewers.isEmpty() || points.isEmpty()) {
+        if (viewers.isEmpty() || points.isEmpty() || particleName == null) {
             return;
         }
-        List<Vector3d> positions = new ArrayList<>(points.size());
+        ParticleType<?> type = resolveParticleType(particleName);
+        if (type == null) {
+            return;
+        }
+        Particle particle = new Particle(type);
+        int amount = Math.max(1, count);
+        if (points.size() == 1) {
+            BlockPos p = points.getFirst();
+            dispatcher.broadcastSharedPacket(viewers, new WrapperPlayServerParticle(
+                    particle, false, new Vector3d(p.centerX(), p.y() + 1.0, p.centerZ()),
+                    DEFAULT_BLOCK_OFFSET, 0.02f, amount));
+            return;
+        }
+        List<PacketWrapper<?>> batch = new ArrayList<>(points.size());
         for (int i = 0, size = points.size(); i < size; i++) {
             BlockPos p = points.get(i);
-            positions.add(new Vector3d(p.centerX(), p.y() + 1.0, p.centerZ()));
+            batch.add(new WrapperPlayServerParticle(
+                    particle, false, new Vector3d(p.centerX(), p.y() + 1.0, p.centerZ()),
+                    DEFAULT_BLOCK_OFFSET, 0.02f, amount));
         }
-        emitAtPoints(viewers, particleName, positions, DEFAULT_BLOCK_OFFSET, 0.02f, count);
+        dispatcher.broadcastSharedBatch(viewers, batch);
     }
 }

@@ -10,7 +10,6 @@ import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.wrapper.PacketWrapper;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerBundle;
 import io.netty.util.concurrent.FastThreadLocal;
-import io.netty.util.concurrent.FastThreadLocalThread;
 import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.jetbrains.annotations.Nullable;
@@ -47,20 +46,16 @@ public final class PacketDispatcher {
     }
 
     private volatile @Nullable ShardedEventLoopGroup loops;
-    private static volatile @Nullable WrapperPlayServerBundle bundleDelimiter;
 
     private final FastThreadLocal<FrameBuffer> threadFrame = new FastThreadLocal<>() {
         @Override protected FrameBuffer initialValue() { return new FrameBuffer(); }
     };
     private final ThreadLocal<FrameBuffer> manualFrame = new ThreadLocal<>();
+    private final ThreadLocal<WrapperPlayServerBundle> bundleDelimiter =
+            ThreadLocal.withInitial(WrapperPlayServerBundle::new);
 
-    private static WrapperPlayServerBundle bundleDelimiter() {
-        WrapperPlayServerBundle cached = bundleDelimiter;
-        if (cached == null) {
-            cached = new WrapperPlayServerBundle();
-            bundleDelimiter = cached;
-        }
-        return cached;
+    private WrapperPlayServerBundle bundleDelimiter() {
+        return bundleDelimiter.get();
     }
 
     /** Flushes deferred Netty writes queued on the current {@link ShardedEventLoop} thread. */
@@ -88,8 +83,15 @@ public final class PacketDispatcher {
     }
 
     private @Nullable FrameBuffer currentFrame() {
-        if (loops != null && Thread.currentThread() instanceof FastThreadLocalThread) {
-            return threadFrame.get();
+        var group = loops;
+        if (group != null) {
+            Thread current = Thread.currentThread();
+            if (current instanceof ShardedEventLoop.ShardThread shardThread) {
+                ShardedEventLoop owner = shardThread.owner();
+                if (group.owns(owner)) {
+                    return threadFrame.get();
+                }
+            }
         }
         return manualFrame.get();
     }
@@ -126,10 +128,15 @@ public final class PacketDispatcher {
             target.execute(() -> writeOrSendBatch(user, snapshot));
             return;
         }
+        FrameBuffer frame = currentFrame();
         for (int i = 0, size = packets.size(); i < size; i++) {
-            user.writePacket(packets.get(i));
+            user.writePacketSilently(packets.get(i));
         }
-        markDirtyOrFlush(user);
+        if (frame != null) {
+            frame.markDirty(user);
+        } else {
+            user.flushPackets();
+        }
     }
 
     public void writeAtomicBundle(@Nullable User user, @Nullable List<PacketWrapper<?>> packets) {
@@ -140,12 +147,19 @@ public final class PacketDispatcher {
             target.execute(() -> writeAtomicBundle(user, snapshot));
             return;
         }
-        if (packets.size() > 1) user.writePacket(bundleDelimiter());
-        for (var packet : packets) {
-            user.writePacket(packet);
+        FrameBuffer frame = currentFrame();
+        boolean bundled = packets.size() > 1;
+        WrapperPlayServerBundle delimiter = bundled ? bundleDelimiter() : null;
+        if (bundled) user.writePacketSilently(delimiter);
+        for (int i = 0, size = packets.size(); i < size; i++) {
+            user.writePacketSilently(packets.get(i));
         }
-        if (packets.size() > 1) user.writePacket(bundleDelimiter());
-        markDirtyOrFlush(user);
+        if (bundled) user.writePacketSilently(delimiter);
+        if (frame != null) {
+            frame.markDirty(user);
+        } else {
+            user.flushPackets();
+        }
     }
 
     public void broadcastAtomicBundle(Collection<User> users, List<PacketWrapper<?>> packets) {
@@ -161,11 +175,7 @@ public final class PacketDispatcher {
             }
             return;
         }
-        var bundled = new ArrayList<PacketWrapper<?>>(packets.size() + 2);
-        bundled.add(bundleDelimiter());
-        bundled.addAll(packets);
-        bundled.add(bundleDelimiter());
-        broadcastSharedBatch(users, bundled);
+        dispatchPreEncoded(users, packets, true);
     }
 
     public void broadcastSharedPacket(Collection<User> users, @Nullable PacketWrapper<?> packet) {
@@ -176,7 +186,7 @@ public final class PacketDispatcher {
             }
             return;
         }
-        dispatchPreEncoded(users, List.of(packet));
+        dispatchPreEncoded(users, List.of(packet), false);
     }
 
     public void broadcastSharedBatch(Collection<User> users, List<PacketWrapper<?>> packets) {
@@ -188,11 +198,11 @@ public final class PacketDispatcher {
             }
             return;
         }
-        dispatchPreEncoded(users, packets);
+        dispatchPreEncoded(users, packets, false);
     }
 
     /** Encodes each packet ONCE per ClientVersion bucket BEFORE dispatching retained slices across shards. */
-    private void dispatchPreEncoded(Collection<User> users, List<PacketWrapper<?>> packets) {
+    private void dispatchPreEncoded(Collection<User> users, List<PacketWrapper<?>> packets, boolean bundled) {
         ClientVersion firstVersion = null;
         boolean mixedVersions = false;
         Object sampleChannel = null;
@@ -208,14 +218,11 @@ public final class PacketDispatcher {
             }
         }
         if (sampleChannel == null || PacketEvents.getAPI() == null) {
-            List<PacketWrapper<?>> snap = loops != null ? List.copyOf(packets) : packets;
-            for (User u : users) {
-                if (u != null) writeOrSendBatch(u, snap);
-            }
+            dispatchFallback(users, packets, bundled);
             return;
         }
         if (!mixedVersions) {
-            encodeAndFanOut(users, sampleChannel, packets);
+            encodeAndFanOut(users, sampleChannel, packets, bundled);
             return;
         }
         EnumMap<ClientVersion, List<User>> byVersion = new EnumMap<>(ClientVersion.class);
@@ -232,15 +239,23 @@ public final class PacketDispatcher {
         }
         for (List<User> group : byVersion.values()) {
             Object ch = firstChannel(group);
-            if (ch != null) encodeAndFanOut(group, ch, packets);
-            else {
-                List<PacketWrapper<?>> snap = loops != null ? List.copyOf(packets) : packets;
-                for (User u : group) writeOrSendBatch(u, snap);
-            }
+            if (ch != null) encodeAndFanOut(group, ch, packets, bundled);
+            else dispatchFallback(group, packets, bundled);
         }
         if (noVersion != null) {
-            List<PacketWrapper<?>> snap = loops != null ? List.copyOf(packets) : packets;
-            for (User u : noVersion) writeOrSendBatch(u, snap);
+            dispatchFallback(noVersion, packets, bundled);
+        }
+    }
+
+    private void dispatchFallback(Collection<User> users, List<PacketWrapper<?>> packets, boolean bundled) {
+        List<PacketWrapper<?>> snap = loops != null ? List.copyOf(packets) : packets;
+        for (User u : users) {
+            if (u == null) continue;
+            if (bundled) {
+                writeAtomicBundle(u, snap);
+            } else {
+                writeOrSendBatch(u, snap);
+            }
         }
     }
 
@@ -251,10 +266,22 @@ public final class PacketDispatcher {
         return null;
     }
 
-    private void encodeAndFanOut(Collection<User> users, Object sampleChannel, List<PacketWrapper<?>> packets) {
+    private void encodeAndFanOut(
+            Collection<User> users,
+            Object sampleChannel,
+            List<PacketWrapper<?>> packets,
+            boolean bundled
+    ) {
         var proto = PacketEvents.getAPI().getProtocolManager();
-        List<Object> encoded = new ArrayList<>(packets.size());
+        int capacity = packets.size() + (bundled ? 2 : 0);
+        List<Object> encoded = new ArrayList<>(capacity);
         try {
+            if (bundled) {
+                Object[] delimiterBufs = proto.transformWrappers(new WrapperPlayServerBundle(), sampleChannel, true);
+                for (Object buf : delimiterBufs) {
+                    if (buf != null) encoded.add(buf);
+                }
+            }
             for (int i = 0, n = packets.size(); i < n; i++) {
                 PacketWrapper<?> pkt = packets.get(i);
                 if (pkt == null) continue;
@@ -262,6 +289,11 @@ public final class PacketDispatcher {
                 for (Object buf : bufs) {
                     if (buf != null) encoded.add(buf);
                 }
+            }
+            if (bundled) {
+                if (encoded.size() <= 1) return;
+                Object first = encoded.getFirst();
+                encoded.add(ByteBufHelper.retainedDuplicate(first));
             }
             if (encoded.isEmpty()) return;
             var group = loops;
@@ -342,10 +374,10 @@ public final class PacketDispatcher {
             ownManual = true;
         }
         try {
-            for (int i = 0, n = encoded.size(); i < n; i++) {
-                Object buf = encoded.get(i);
-                for (User target : users) {
-                    if (target == null || target.getChannel() == null) continue;
+            for (User target : users) {
+                if (target == null || target.getChannel() == null) continue;
+                for (int i = 0, n = encoded.size(); i < n; i++) {
+                    Object buf = encoded.get(i);
                     Object slice = ByteBufHelper.retainedDuplicate(buf);
                     try {
                         target.writePacketSilently(slice);
@@ -353,8 +385,8 @@ public final class PacketDispatcher {
                         if (ByteBufHelper.refCnt(slice) > 0) ByteBufHelper.release(slice);
                         throw failure;
                     }
-                    frame.markDirty(target);
                 }
+                frame.markDirty(target);
             }
         } finally {
             if (ownManual) {
@@ -366,19 +398,10 @@ public final class PacketDispatcher {
 
     private void writeDirect(User user, PacketWrapper<?> packet, @Nullable FrameBuffer frame) {
         if (frame != null) {
-            user.writePacket(packet);
+            user.writePacketSilently(packet);
             frame.markDirty(user);
         } else {
-            user.sendPacket(packet);
-        }
-    }
-
-    private void markDirtyOrFlush(User user) {
-        FrameBuffer buffer = currentFrame();
-        if (buffer != null) {
-            buffer.markDirty(user);
-        } else {
-            user.flushPackets();
+            user.sendPacketSilently(packet);
         }
     }
 
