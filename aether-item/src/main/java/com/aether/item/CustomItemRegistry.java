@@ -57,6 +57,21 @@ public final class CustomItemRegistry {
         return REGISTRY.providers();
     }
 
+    public static java.util.Map<String, List<String>> knownItemIdsByNamespace() {
+        var result = new java.util.LinkedHashMap<String, List<String>>();
+        for (CustomItemProvider provider : REGISTRY.providers()) {
+            if (!provider.isAvailable()) continue;
+            try {
+                var ids = provider.knownItemIds();
+                if (ids != null && !ids.isEmpty()) {
+                    result.put(provider.namespace(), ids.stream().filter(s -> s != null && !s.isBlank()).sorted().toList());
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return java.util.Collections.unmodifiableMap(result);
+    }
+
     public static boolean hasPrefix(@Nullable String spec) {
         return REGISTRY.hasPrefix(spec);
     }
@@ -231,6 +246,28 @@ public final class CustomItemRegistry {
             } catch (Throwable ignored) {
             }
             return null;
+        }
+
+        @Override
+        public Collection<String> knownItemIds() {
+            try {
+                Class<?> itemsCls = Class.forName("net.momirealms.craftengine.bukkit.api.CraftEngineItems");
+                for (String methodName : List.of("loadedItems", "items")) {
+                    try {
+                        Method m = itemsCls.getMethod(methodName);
+                        Object raw = m.invoke(null);
+                        if (raw instanceof java.util.Map<?, ?> map) {
+                            return map.keySet().stream().map(Object::toString).toList();
+                        }
+                        if (raw instanceof Collection<?> col) {
+                            return col.stream().map(Object::toString).toList();
+                        }
+                    } catch (NoSuchMethodException ignored) {
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            return List.of();
         }
 
         @Override

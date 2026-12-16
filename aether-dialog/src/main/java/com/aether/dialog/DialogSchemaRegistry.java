@@ -74,11 +74,18 @@ public final class DialogSchemaRegistry {
         nodes.put("body.item", List.of(
                 new Property("type", "literal(item)", true),
                 new Property("permission", "string", false),
-                new Property("condition", "expression", false),
-                new Property("visible-if", "expression", false),
+                new Property("condition", "condition", false),
+                new Property("visible-if", "condition", false),
                 new Property("item-ref", "template", false),
                 new Property("slot", "enum(mainhand,offhand)", false),
                 new Property("display", "gui-item", false),
+                new Property("material", "item-spec", false),
+                new Property("item-model", "key", false),
+                new Property("tooltip-style", "key", false),
+                new Property("name", "template", false),
+                new Property("lore", "list<template>", false),
+                new Property("glow", "boolean", false),
+                new Property("head", "template", false),
                 new Property("empty-fallback", "string", false),
                 new Property("description", "template", false),
                 new Property("show-decorations", "boolean", false),
@@ -211,6 +218,21 @@ public final class DialogSchemaRegistry {
 
     public List<Property> properties(String node) { return nodes.getOrDefault(node, List.of()); }
     public Map<String, List<Property>> nodes() { return Map.copyOf(nodes); }
+
+    public Map<String, List<Map<String, Object>>> toSchemaMap() {
+        var out = new java.util.LinkedHashMap<String, List<Map<String, Object>>>();
+        nodes.keySet().stream().sorted().forEach(key -> {
+            var props = nodes.get(key).stream().map(p -> {
+                var m = new java.util.LinkedHashMap<String, Object>();
+                m.put("key", p.key());
+                m.put("type", p.type());
+                m.put("required", p.required());
+                return (Map<String, Object>) m;
+            }).toList();
+            out.put(key, props);
+        });
+        return java.util.Collections.unmodifiableMap(out);
+    }
 
     public AutoCloseable register(String node, List<Property> properties) {
         var schema = List.copyOf(properties);

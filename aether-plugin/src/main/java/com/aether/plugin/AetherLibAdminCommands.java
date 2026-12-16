@@ -14,6 +14,7 @@ import com.aether.packet.AetherNettyIngress;
 import com.aether.runtime.diagnostics.DiagnosticsRegistry;
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.runtime.spatial.AsyncSpatialEngine;
+import com.aether.runtime.studio.StudioDevBridgeRegistry;
 import com.aether.text.TagArgs;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.trigger.TriggerService;
@@ -44,6 +45,8 @@ public final class AetherLibAdminCommands {
     private final SkinService skins;
     private final AsyncSpatialEngine spatial;
     private final TriggerService triggers;
+    private final StudioDevBridge devBridge;
+    private final StudioDevBridgeRegistry devBridgeRegistry;
 
     private AetherLibAdminCommands(
             AetherLibPlugin plugin,
@@ -53,7 +56,9 @@ public final class AetherLibAdminCommands {
             AetherPlaceholders placeholders,
             SkinService skins,
             AsyncSpatialEngine spatial,
-            TriggerService triggers
+            TriggerService triggers,
+            StudioDevBridge devBridge,
+            StudioDevBridgeRegistry devBridgeRegistry
     ) {
         this.plugin = plugin;
         this.runtime = runtime;
@@ -63,6 +68,8 @@ public final class AetherLibAdminCommands {
         this.skins = skins;
         this.spatial = spatial;
         this.triggers = triggers;
+        this.devBridge = devBridge;
+        this.devBridgeRegistry = devBridgeRegistry;
     }
 
     static AetherCommands register(
@@ -73,11 +80,15 @@ public final class AetherLibAdminCommands {
             AetherPlaceholders placeholders,
             SkinService skins,
             AsyncSpatialEngine spatial,
-            TriggerService triggers
+            TriggerService triggers,
+            StudioDevBridge devBridge,
+            StudioDevBridgeRegistry devBridgeRegistry
     ) {
         AetherCommands commands = AetherCommands.create(plugin);
         commands.registerSuggester("aetherlib", "plugins",
                 SuggestionSource.strings(_ -> diagnosticsRegistry.registeredPlugins()));
+        commands.registerSuggester("aetherlib", "devbridge-actions",
+                SuggestionSource.strings(_ -> List.of("status", "enable", "disable", "token", "rotate-token")));
         commands.registerSuggester("aetherlib", "debug-targets", SuggestionSource.strings(_ -> {
             List<String> targets = new ArrayList<>();
             targets.add("*");
@@ -94,7 +105,7 @@ public final class AetherLibAdminCommands {
             return ids;
         }));
         commands.register("aetherlib", new AetherLibAdminCommands(
-                plugin, runtime, messages, diagnosticsRegistry, placeholders, skins, spatial, triggers));
+                plugin, runtime, messages, diagnosticsRegistry, placeholders, skins, spatial, triggers, devBridge, devBridgeRegistry));
         commands.attachToLifecycle();
         return commands;
     }
@@ -183,6 +194,50 @@ public final class AetherLibAdminCommands {
         placeholders.hub().clearCaches();
         com.aether.protection.ProtectionService.clearSharedCache(runtime);
         messages.send(sender, "admin.gc-caches-done");
+    }
+
+    @Sub(value = "devbridge", desc = "Manage localhost StudioDevBridge for AetherStudio live preview & reload")
+    public void devBridge(
+            CommandSender sender,
+            @Arg(value = "action", optional = true, suggest = "devbridge-actions") @Nullable String action
+    ) {
+        String op = (action == null || action.isBlank()) ? "status" : action.trim().toLowerCase(java.util.Locale.ROOT);
+        switch (op) {
+            case "enable", "start" -> {
+                try {
+                    devBridge.start();
+                    plugin.getConfig().set("dev-bridge.enabled", true);
+                    plugin.getConfig().set("dev-bridge.token", devBridge.token());
+                    plugin.saveConfig();
+                    messages.send(sender, "admin.devbridge-started", TagArgs.of(
+                            "port", devBridge.boundPort(),
+                            "token", devBridge.token()));
+                } catch (Exception ex) {
+                    messages.send(sender, "admin.devbridge-error", TagArgs.of("error", ex.getMessage()));
+                }
+            }
+            case "disable", "stop" -> {
+                devBridge.stop();
+                plugin.getConfig().set("dev-bridge.enabled", false);
+                plugin.saveConfig();
+                messages.send(sender, "admin.devbridge-stopped");
+            }
+            case "token" -> messages.send(sender, "admin.devbridge-token", TagArgs.of(
+                    "port", devBridge.boundPort(),
+                    "token", devBridge.token()));
+            case "rotate-token", "rotate" -> {
+                String next = devBridge.rotateToken();
+                plugin.getConfig().set("dev-bridge.token", next);
+                plugin.saveConfig();
+                messages.send(sender, "admin.devbridge-token", TagArgs.of(
+                        "port", devBridge.boundPort(),
+                        "token", next));
+            }
+            default -> messages.send(sender, "admin.devbridge-status", TagArgs.of(
+                    "state", devBridge.isRunning() ? "RUNNING" : "STOPPED",
+                    "port", devBridge.boundPort(),
+                    "plugins", devBridgeRegistry.pluginNames()));
+        }
     }
 
     private void sendCoreStatus(CommandSender sender) {

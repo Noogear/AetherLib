@@ -1,6 +1,5 @@
 package com.aether.text;
 
-import com.aether.common.format.NumberFormatUtil;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
@@ -13,16 +12,10 @@ import java.util.Locale;
 import java.util.Objects;
 
 /**
- * Shared design-system MiniMessage tag pack providing:
- * <ul>
- *   <li>Theme color tags: {@code <primary>}, {@code <accent>}, {@code <ok>}, {@code <warn>},
- *       {@code <err>}, {@code <muted>}, {@code <cmd>}</li>
- *   <li>Injection-safe interactive button tags: {@code <btn_run:'cmd':'hover'>label</btn_run>},
- *       {@code <btn_suggest:'cmd':'hover'>label</btn_suggest>},
- *       {@code <btn_copy:'value':'hover'>label</btn_copy>}</li>
- *   <li>Locale-aware value formatters: {@code <bool:true>}, {@code <time:90s>},
- *       {@code <num:125000>}, {@code <bar:0.65:10>}</li>
- * </ul>
+ * Shared design-system MiniMessage tag pack providing semantic theme colors
+ * ({@code <primary>}, {@code <accent>}, {@code <ok>}, {@code <warn>}, {@code <err>},
+ * {@code <muted>}, {@code <cmd>}) and interactive button shorthands
+ * ({@code <btn_run>}, {@code <btn_suggest>}, {@code <btn_copy>}).
  */
 public final class AetherTagPack {
 
@@ -31,7 +24,6 @@ public final class AetherTagPack {
 
     public static TagResolver build(ThemePalette palette, @Nullable Locale locale) {
         Objects.requireNonNull(palette, "palette");
-        boolean zh = isChinese(locale);
         return TagResolver.builder()
                 .tag("primary", Tag.styling(palette.primary()))
                 .tag("accent", Tag.styling(palette.accent()))
@@ -43,10 +35,6 @@ public final class AetherTagPack {
                 .tag("btn_run", (args, ctx) -> buildButton(ClickEvent::runCommand, args, ctx))
                 .tag("btn_suggest", (args, ctx) -> buildButton(ClickEvent::suggestCommand, args, ctx))
                 .tag("btn_copy", (args, ctx) -> buildButton(ClickEvent::copyToClipboard, args, ctx))
-                .tag("bool", (args, ctx) -> resolveBool(args, palette, zh))
-                .tag("time", (args, ctx) -> resolveTime(args, zh))
-                .tag("num", (args, ctx) -> resolveNumber(args))
-                .tag("bar", (args, ctx) -> resolveProgressBar(args, palette))
                 .build();
     }
 
@@ -71,68 +59,6 @@ public final class AetherTagPack {
                 builder.hoverEvent(HoverEvent.showText(hoverComp));
             }
         });
-    }
-
-    private static @Nullable Tag resolveBool(ArgumentQueue args, ThemePalette palette, boolean zh) {
-        if (!args.hasNext()) {
-            return null;
-        }
-        String raw = args.pop().value().trim().toLowerCase(Locale.ROOT);
-        boolean truthy = "true".equals(raw) || "yes".equals(raw) || "on".equals(raw) || "1".equals(raw);
-        String label = truthy ? (zh ? "已启用" : "Enabled") : (zh ? "已禁用" : "Disabled");
-        return Tag.selfClosingInserting(Component.text(label, truthy ? palette.ok() : palette.err()));
-    }
-
-    private static @Nullable Tag resolveTime(ArgumentQueue args, boolean zh) {
-        if (!args.hasNext()) {
-            return null;
-        }
-        String raw = args.pop().value().trim();
-        long seconds = parseDurationSeconds(raw);
-        if (seconds < 0L) {
-            return Tag.selfClosingInserting(Component.text(raw));
-        }
-        return Tag.selfClosingInserting(Component.text(formatDuration(seconds, zh)));
-    }
-
-    private static @Nullable Tag resolveNumber(ArgumentQueue args) {
-        if (!args.hasNext()) {
-            return null;
-        }
-        String raw = args.pop().value().trim();
-        try {
-            double val = Double.parseDouble(raw);
-            return Tag.selfClosingInserting(Component.text(NumberFormatUtil.formatCompact(val)));
-        } catch (NumberFormatException ignored) {
-            return Tag.selfClosingInserting(Component.text(raw));
-        }
-    }
-
-    private static @Nullable Tag resolveProgressBar(ArgumentQueue args, ThemePalette palette) {
-        if (!args.hasNext()) {
-            return null;
-        }
-        double ratio;
-        try {
-            ratio = Double.parseDouble(args.pop().value().trim());
-        } catch (NumberFormatException ex) {
-            return null;
-        }
-        int width = 10;
-        if (args.hasNext()) {
-            try {
-                width = Math.max(2, Math.min(40, Integer.parseInt(args.pop().value().trim())));
-            } catch (NumberFormatException ignored) {
-            }
-        }
-        double clamped = Math.max(0.0, Math.min(1.0, ratio));
-        int filled = (int) Math.round(clamped * width);
-        String filledPart = "█".repeat(filled);
-        String emptyPart = "░".repeat(width - filled);
-        Component comp = Component.empty()
-                .append(Component.text(filledPart, palette.ok()))
-                .append(Component.text(emptyPart, palette.muted()));
-        return Tag.selfClosingInserting(comp);
     }
 
     public static long parseDurationSeconds(@Nullable String raw) {
@@ -193,9 +119,5 @@ public final class AetherTagPack {
         if (mins > 0) sb.append(mins).append(zh ? "分" : "m ");
         if (secs > 0 || sb.isEmpty()) sb.append(secs).append(zh ? "秒" : "s");
         return sb.toString().trim();
-    }
-
-    private static boolean isChinese(@Nullable Locale locale) {
-        return locale != null && "zh".equalsIgnoreCase(locale.getLanguage());
     }
 }

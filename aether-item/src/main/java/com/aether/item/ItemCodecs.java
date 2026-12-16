@@ -29,8 +29,9 @@ public final class ItemCodecs {
             val -> {
                 if (val.node() instanceof ConfigNode.ScalarNode) {
                     String raw = val.asString("STONE");
-                    if (raw != null && raw.trim().toLowerCase(Locale.ROOT).startsWith("head:")) {
-                        String head = blankToNull(raw.trim().substring("head:".length()));
+                    String trimmed = raw != null ? raw.trim() : "";
+                    if (trimmed.toLowerCase(Locale.ROOT).startsWith("head:")) {
+                        String head = blankToNull(trimmed.substring("head:".length()));
                         return new GuiItemSpec(
                                 "PLAYER_HEAD", 1, null, List.of(), false, false,
                                 null, head, null, List.of(), null,
@@ -38,7 +39,27 @@ public final class ItemCodecs {
                                 List.of(), List.of(), List.of(), List.of(), List.of()
                         );
                     }
-                    return GuiItemSpec.simple(raw != null && !raw.isBlank() ? raw.trim() : "STONE");
+                    if (trimmed.toLowerCase(Locale.ROOT).startsWith("model:")) {
+                        String model = blankToNull(trimmed.substring("model:".length()));
+                        return new GuiItemSpec(
+                                "PAPER", 1, null, List.of(), false, false,
+                                model, null, null, List.of(), null,
+                                Map.of(), null, null, null, null, null, false, null, null, null,
+                                List.of(), List.of(), List.of(), List.of(), List.of()
+                        );
+                    }
+                    int hashIdx = trimmed.indexOf('#');
+                    if (hashIdx > 0 && hashIdx < trimmed.length() - 1) {
+                        String mat = trimmed.substring(0, hashIdx).trim();
+                        String model = blankToNull(trimmed.substring(hashIdx + 1));
+                        return new GuiItemSpec(
+                                mat.isBlank() ? "PAPER" : mat, 1, null, List.of(), false, false,
+                                model, null, null, List.of(), null,
+                                Map.of(), null, null, null, null, null, false, null, null, null,
+                                List.of(), List.of(), List.of(), List.of(), List.of()
+                        );
+                    }
+                    return GuiItemSpec.simple(!trimmed.isBlank() ? trimmed : "STONE");
                 }
                 return parseGuiItemSpec(val.asSection());
             },

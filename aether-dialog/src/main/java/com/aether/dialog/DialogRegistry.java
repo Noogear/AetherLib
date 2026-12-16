@@ -85,6 +85,10 @@ public final class DialogRegistry {
     }
 
     public CompiledDialog compiled(String id) { return current.dialogs().get(id); }
+    public java.util.Set<String> dialogIds() { return java.util.Set.copyOf(current.dialogs().keySet()); }
+    public java.util.Set<String> actionHandlerIds() { return java.util.Set.copyOf(actions.keySet()); }
+    public java.util.Set<String> dataSourceIds() { return java.util.Set.copyOf(sources.keySet()); }
+    public java.util.Set<String> optionSourceIds() { return java.util.Set.copyOf(options.keySet()); }
     public void requireDialog(String id) { required.add(id); }
 
     public void clearLocalizedCaches() {
@@ -121,6 +125,34 @@ public final class DialogRegistry {
         var context = new DialogActionContext(null, session, dialog, player, DialogSubmission.EMPTY, Map.of());
         return com.aether.text.placeholder.PlaceholderEvalScope.call(() ->
                 new PaperDialogRenderer(this, snapshot, context, locale, null).render(session.page).dialog());
+    }
+
+    public io.papermc.paper.dialog.Dialog previewYaml(
+            String id,
+            String yamlContent,
+            org.bukkit.entity.Player player,
+            java.util.Locale locale,
+            Map<String, ?> variables
+    ) {
+        String safeId = (id == null || id.isBlank()) ? "studio_preview" : id.trim();
+        String source = "preview:" + safeId;
+        var diagnostics = new ConfigDiagnostics();
+        var node = com.aether.config.yaml.YamlFormat.create().parse(source, new java.io.StringReader(yamlContent == null ? "" : yamlContent), diagnostics);
+        if (diagnostics.hasErrors()) {
+            throw new IllegalArgumentException(diagnostics.formatAll());
+        }
+        var section = com.aether.config.view.ConfigSection.ofNode(source, "", node, diagnostics, com.aether.config.codec.CodecRegistry.defaults());
+        var spec = new DialogParser(actionEngine.actions()).parse(safeId, section);
+        if (diagnostics.hasErrors()) {
+            throw new IllegalArgumentException(diagnostics.formatAll());
+        }
+        var snapshot = current;
+        var compiled = new CompiledDialog(spec, snapshot.templates(), this);
+        var session = new DialogSessionManager.Session(player, compiled, variables == null ? Map.of() : variables, null, null, false);
+        var context = new DialogActionContext(null, session, compiled, player, DialogSubmission.EMPTY, Map.of());
+        return com.aether.text.placeholder.PlaceholderEvalScope.call(() ->
+                new PaperDialogRenderer(this, snapshot, context, locale != null ? locale : java.util.Locale.ROOT, null)
+                        .render(session.page).dialog());
     }
     Snapshot snapshot() { return current; }
     MessageBundle messages() { return messages; }

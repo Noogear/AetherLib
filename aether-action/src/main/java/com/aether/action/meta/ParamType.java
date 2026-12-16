@@ -6,6 +6,8 @@ package com.aether.action.meta;
  * and client-side validators.
  */
 public enum ParamType {
+    FORMULA,
+    ACTION_LINE,
     STRING,
     MINIMESSAGE,
     INT,

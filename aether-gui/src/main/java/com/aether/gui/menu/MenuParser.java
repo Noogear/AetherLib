@@ -158,10 +158,14 @@ public final class MenuParser {
 
         GuiItemSpec display;
         if (sec.has("display")) {
-            ConfigSection dispSec = sec.section("display");
-            GuiItemSpec parsed = parseDisplay(dispSec);
-            boolean inheritDisplay = parentDisplay != null && !parentDisplay.hideTooltip() && !parsed.hideTooltip();
-            display = inheritDisplay ? mergeDisplay(parentDisplay, dispSec, parsed) : parsed;
+            if (sec.isSection("display")) {
+                ConfigSection dispSec = sec.section("display");
+                GuiItemSpec parsed = parseDisplay(dispSec);
+                boolean inheritDisplay = parentDisplay != null && !parentDisplay.hideTooltip() && !parsed.hideTooltip();
+                display = inheritDisplay ? mergeDisplay(parentDisplay, dispSec, parsed) : parsed;
+            } else {
+                display = ItemCodecs.GUI_ITEM_SPEC.decode(sec.valueExact("display"));
+            }
         } else {
             display = parentDisplay;
         }

@@ -77,7 +77,7 @@ public final class DialogParser {
                 nodes.add(switch (node.getString("type", "text")) {
                     case "text", "plain-message" -> textBody(node, true);
                     case "item" -> new ItemBody(gate(node), template(node, "item-ref", null),
-                            node.getString("slot", ""), node.has("display") ? ItemCodecs.parseGuiItemSpec(section(node, "display")) : null,
+                            node.getString("slot", ""), parseItemBodyDisplay(node),
                             node.getString("empty-fallback", "hide"), template(node, "description", null),
                             node.getBoolean("show-decorations", true), node.getBoolean("show-tooltip", true),
                             bounded(node, "width", 16, 1, 256), bounded(node, "height", 16, 1, 256));
@@ -276,6 +276,19 @@ public final class DialogParser {
             section.diagnostics().error(DiagnosticCategory.SCHEMA, raw.span(), section.basePath(), exception.getMessage());
             return List.of();
         }
+    }
+
+    private static com.aether.item.GuiItemSpec parseItemBodyDisplay(ConfigSection node) {
+        if (node.has("display")) {
+            if (node.node().child("display") instanceof ConfigNode.ScalarNode) {
+                return ItemCodecs.GUI_ITEM_SPEC.decode(node.valueExact("display"));
+            }
+            return ItemCodecs.parseGuiItemSpec(section(node, "display"));
+        }
+        if (node.has("material") || node.has("item-model") || node.has("head") || node.has("skull") || node.has("skin")) {
+            return ItemCodecs.parseGuiItemSpec(node);
+        }
+        return null;
     }
 
     private Gate gate(ConfigSection node) {

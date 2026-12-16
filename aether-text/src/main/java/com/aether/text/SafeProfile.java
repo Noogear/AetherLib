@@ -15,6 +15,8 @@ public enum SafeProfile {
     SAFE_USER,
     /** Safe user styling plus hover and non-executable click actions (suggest_command / copy_to_clipboard only). */
     CHAT_INTERACTIVE,
+    /** Interactive chat styling plus native inline sprite and player-head icons (no run_command / obfuscated / nbt). */
+    CHAT_ICONS,
     /** Full trusted MiniMessage with Aether design-system semantic tags (config/admin only). */
     TRUSTED_CONFIG
 }

@@ -19,7 +19,7 @@ import java.util.Map;
 import java.util.Objects;
 
 public final class StudioManifestJson {
-    public static final int SCHEMA_VERSION = 3;
+    public static final int SCHEMA_VERSION = 4;
 
     private StudioManifestJson() {}
 
@@ -34,6 +34,32 @@ public final class StudioManifestJson {
             List<String> customItemNamespaces,
             List<String> currencies,
             List<String> worlds,
+            Map<String, Object> extras
+    ) {
+        return buildManifest(
+                pluginName, pluginVersion, triggers, actions, conditions, variables,
+                savedItems, customItemNamespaces, Map.of(), currencies, worlds,
+                List.of(), List.of(), List.of(), List.of(), Map.of(), extras
+        );
+    }
+
+    public static Map<String, Object> buildManifest(
+            String pluginName,
+            String pluginVersion,
+            Map<String, TriggerType> triggers,
+            Map<String, ActionType> actions,
+            Map<String, ConditionType> conditions,
+            Map<String, Map<String, String>> variables,
+            List<Map<String, Object>> savedItems,
+            List<String> customItemNamespaces,
+            Map<String, List<String>> customItems,
+            List<String> currencies,
+            List<String> worlds,
+            List<String> dialogIds,
+            List<String> menuIds,
+            List<String> dialogActions,
+            List<String> canvasGlyphs,
+            Map<String, Object> schemas,
             Map<String, Object> extras
     ) {
         var root = new LinkedHashMap<String, Object>();
@@ -56,8 +82,16 @@ public final class StudioManifestJson {
         root.put("variables", variables == null ? Map.of() : variables);
         root.put("savedItems", savedItems == null ? List.of() : savedItems);
         root.put("customItemNamespaces", customItemNamespaces == null ? List.of() : customItemNamespaces);
+        root.put("customItems", customItems == null ? Map.of() : customItems);
         root.put("currencies", currencies == null ? List.of() : currencies);
         root.put("worlds", worlds == null ? List.of() : worlds);
+        root.put("dialogIds", dialogIds == null ? List.of() : dialogIds);
+        root.put("menuIds", menuIds == null ? List.of() : menuIds);
+        root.put("dialogActions", dialogActions == null ? List.of() : dialogActions);
+        root.put("canvasGlyphs", canvasGlyphs == null ? List.of() : canvasGlyphs);
+        if (schemas != null && !schemas.isEmpty()) {
+            root.put("schemas", schemas);
+        }
         if (extras != null && !extras.isEmpty()) {
             root.put("extras", extras);
         }
@@ -126,11 +160,12 @@ public final class StudioManifestJson {
         return m;
     }
 
-    private static Map<String, Object> serializeParam(ParamSpec p) {
+    public static Map<String, Object> serializeParam(ParamSpec p) {
         var m = new LinkedHashMap<String, Object>();
         m.put("key", p.key());
         m.put("type", p.type().name());
         m.put("required", p.required());
+        if (p.advanced()) m.put("advanced", true);
         if (p.defaultValue() != null) m.put("defaultValue", p.defaultValue());
         if (p.refKind() != null) m.put("refKind", p.refKind());
         if (!p.options().isEmpty()) m.put("options", p.options());

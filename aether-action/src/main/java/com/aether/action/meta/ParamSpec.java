@@ -14,8 +14,26 @@ public record ParamSpec(
         List<String> options,
         @Nullable Double min,
         @Nullable Double max,
-        @Nullable ParamType elementType
+        @Nullable ParamType elementType,
+        boolean advanced
 ) {
+    public ParamSpec(String key, ParamType type, boolean required, @Nullable Object defaultValue,
+                     @Nullable String refKind, List<String> options, @Nullable Double min,
+                     @Nullable Double max, @Nullable ParamType elementType) {
+        this(key, type, required, defaultValue, refKind, options, min, max, elementType, false);
+    }
+
+    public ParamSpec asAdvanced() {
+        return new ParamSpec(key, type, required, defaultValue, refKind, options, min, max, elementType, true);
+    }
+
+    public static <E extends Enum<E>> ParamSpec enumOf(String key, Class<E> type, boolean required,
+                                                       @Nullable E defaultValue) {
+        return select(key, required, java.util.Arrays.stream(type.getEnumConstants())
+                .map(e -> e.name().toLowerCase(java.util.Locale.ROOT)).toList(),
+                defaultValue == null ? null : defaultValue.name().toLowerCase(java.util.Locale.ROOT));
+    }
+
     public ParamSpec {
         Objects.requireNonNull(key, "key");
         if (key.isBlank()) throw new IllegalArgumentException("ParamSpec key must not be blank");

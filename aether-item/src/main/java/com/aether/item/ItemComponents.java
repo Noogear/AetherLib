@@ -7,6 +7,7 @@ import io.papermc.paper.datacomponent.item.ItemEnchantments;
 import io.papermc.paper.datacomponent.item.ItemLore;
 import io.papermc.paper.datacomponent.item.ResolvableProfile;
 import com.destroystokyo.paper.profile.PlayerProfile;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -34,6 +35,36 @@ public final class ItemComponents {
 
     public static void setCustomName(ItemStack stack, Component name) {
         stack.setData(DataComponentTypes.CUSTOM_NAME, name);
+    }
+
+    public static @Nullable Component displayName(@Nullable ItemStack stack) {
+        if (stack == null || isAir(stack.getType())) return null;
+        Component custom = stack.getData(DataComponentTypes.CUSTOM_NAME);
+        if (custom != null) return custom;
+        return stack.isDataOverridden(DataComponentTypes.ITEM_NAME)
+                ? stack.getData(DataComponentTypes.ITEM_NAME)
+                : null;
+    }
+
+    public static @Nullable Key itemModel(@Nullable ItemStack stack) {
+        if (stack == null || isAir(stack.getType()) || !stack.isDataOverridden(DataComponentTypes.ITEM_MODEL)) {
+            return null;
+        }
+        return stack.getData(DataComponentTypes.ITEM_MODEL);
+    }
+
+    public static @Nullable Key tooltipStyle(@Nullable ItemStack stack) {
+        if (stack == null || isAir(stack.getType()) || !stack.hasData(DataComponentTypes.TOOLTIP_STYLE)) {
+            return null;
+        }
+        return stack.getData(DataComponentTypes.TOOLTIP_STYLE);
+    }
+
+    public static @Nullable CustomModelData customModelData(@Nullable ItemStack stack) {
+        if (stack == null || isAir(stack.getType()) || !stack.hasData(DataComponentTypes.CUSTOM_MODEL_DATA)) {
+            return null;
+        }
+        return stack.getData(DataComponentTypes.CUSTOM_MODEL_DATA);
     }
 
     public static List<Component> lore(ItemStack stack) {

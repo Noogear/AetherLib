@@ -384,6 +384,54 @@ class DialogCoreTest {
         assertTrue(reg.reload(dialogsDir).formatAll().contains("incompatible type"));
     }
 
+    @Test void itemBodyAcceptsUnifiedFlatAndShorthandSpecsAndSchemaExportsToMap() throws Exception {
+        var spec = parse("""
+                title: Items
+                body:
+                  flat:
+                    type: item
+                    material: PAPER
+                    item-model: aether:quest/scroll
+                    tooltip-style: aether:parchment
+                    name: '<gold>Quest Scroll'
+                    lore:
+                      - '<gray>Line 1'
+                    description: 'Scroll desc'
+                  shorthand:
+                    type: item
+                    display: 'model:aether:icon/star'
+                """);
+        var bodies = spec.pages().get("main").body();
+        assertEquals(2, bodies.size());
+        var flat = (DialogSpec.ItemBody) bodies.get(0);
+        assertEquals("PAPER", flat.display().material());
+        assertEquals("aether:quest/scroll", flat.display().itemModel());
+        assertEquals("aether:parchment", flat.display().tooltipStyle());
+        assertEquals("<gold>Quest Scroll", flat.display().name());
+        assertEquals(java.util.List.of("<gray>Line 1"), flat.display().lore());
+        assertNotNull(flat.description());
+
+        var shorthand = (DialogSpec.ItemBody) bodies.get(1);
+        assertEquals("aether:icon/star", shorthand.display().itemModel());
+
+        var schemaMap = DialogSchemaRegistry.defaults().toSchemaMap();
+        assertTrue(schemaMap.containsKey("body.item"));
+        var propKeys = schemaMap.get("body.item").stream().map(m -> String.valueOf(m.get("key"))).toList();
+        assertTrue(propKeys.contains("item-model"));
+        assertTrue(propKeys.contains("tooltip-style"));
+
+        Files.writeString(root.resolve("sample.yml"), "title: Sample\n");
+        var reg = new DialogRegistry(null);
+        reg.registerActionHandle("demo:act", _ -> com.aether.action.ActionResult.CONTINUE);
+        reg.registerDataSourceHandle("demo:src", _ -> java.util.List.of());
+        reg.registerOptionSourceHandle("demo:opt", _ -> java.util.List.of());
+        assertFalse(reg.reload(root).hasErrors());
+        assertTrue(reg.dialogIds().contains("sample"));
+        assertTrue(reg.actionHandlerIds().contains("demo:act"));
+        assertTrue(reg.dataSourceIds().contains("demo:src"));
+        assertTrue(reg.optionSourceIds().contains("demo:opt"));
+    }
+
     private static DialogSpec parse(String source) {
         var diagnostics = new ConfigDiagnostics();
         var raw = YamlFormat.create().parse("test.yml", new StringReader(source), diagnostics);

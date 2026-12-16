@@ -14,3 +14,8 @@ admin:
   trigger-debug-on: "<green>正在为 {player} 追踪 {trigger}。</green>"
   trigger-debug-off: "<gray>触发器追踪已关闭。</gray>"
   trigger-debug-invalid: "<red>找不到在线玩家或触发器。</red>"
+  devbridge-status: "<gray>StudioDevBridge 状态=<white>{state}</white> 地址=<white>http://127.0.0.1:{port}</white> 已注册插件=<white>{plugins}</white></gray>"
+  devbridge-started: "<green>StudioDevBridge 已启动：http://127.0.0.1:{port}</green> <gray>Token: <click:copy_to_clipboard:'{token}'><aqua>{token}</aqua></click> (点击复制)</gray>"
+  devbridge-stopped: "<gray>StudioDevBridge 已停止。</gray>"
+  devbridge-token: "<gray>StudioDevBridge 地址=<white>http://127.0.0.1:{port}</white> Token=<click:copy_to_clipboard:'{token}'><aqua>{token}</aqua></click> (点击复制)</gray>"
+  devbridge-error: "<red>StudioDevBridge 操作失败：{error}</red>"

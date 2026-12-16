@@ -14,3 +14,8 @@ admin:
   trigger-debug-on: "<green>Tracing {trigger} for {player}.</green>"
   trigger-debug-off: "<gray>Trigger tracing disabled.</gray>"
   trigger-debug-invalid: "<red>Online player or trigger unavailable.</red>"
+  devbridge-status: "<gray>StudioDevBridge state=<white>{state}</white> url=<white>http://127.0.0.1:{port}</white> plugins=<white>{plugins}</white></gray>"
+  devbridge-started: "<green>StudioDevBridge listening on http://127.0.0.1:{port}</green> <gray>Token: <click:copy_to_clipboard:'{token}'><aqua>{token}</aqua></click> (click to copy)</gray>"
+  devbridge-stopped: "<gray>StudioDevBridge stopped.</gray>"
+  devbridge-token: "<gray>StudioDevBridge url=<white>http://127.0.0.1:{port}</white> Token=<click:copy_to_clipboard:'{token}'><aqua>{token}</aqua></click> (click to copy)</gray>"
+  devbridge-error: "<red>StudioDevBridge failed: {error}</red>"

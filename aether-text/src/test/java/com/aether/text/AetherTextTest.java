@@ -37,23 +37,23 @@ class AetherTextTest {
     }
 
     @Test
-    void designSystemTagsRenderButtonsThemesAndLocaleFormats() {
+    void designSystemTagsRenderButtonsThemesAndSafeIconsProfile() {
         Component zhBtn = AetherText.render(Locale.SIMPLIFIED_CHINESE,
-                "<primary>状态:</primary> <bool:true> <time:90s> <num:125000> <btn_run:'/is home':'<accent>点击回家'>[回家]</btn_run>");
+                "<primary>状态:</primary> <ok>正常</ok> <btn_run:'/is home':'<accent>点击回家'>[回家]</btn_run>");
         String plainZh = PLAIN.serialize(zhBtn);
-        assertTrue(plainZh.contains("已启用"));
-        assertTrue(plainZh.contains("1分30秒"));
+        assertTrue(plainZh.contains("状态:"));
+        assertTrue(plainZh.contains("正常"));
         assertTrue(plainZh.contains("[回家]"));
 
-        // Verify ClickEvent is attached to the button child without quote breaking
         boolean hasRunClick = zhBtn.children().stream()
                 .anyMatch(c -> ClickEvent.runCommand("/is home").equals(c.clickEvent()));
         assertTrue(hasRunClick);
 
-        Component enBool = AetherText.render(Locale.US, "<bool:false> <time:65s>");
-        String plainEn = PLAIN.serialize(enBool);
-        assertTrue(plainEn.contains("Disabled"));
-        assertTrue(plainEn.contains("1m 5s"));
+        SanitizedText iconSafe = SafeMiniMessage.sanitize(SafeProfile.CHAT_ICONS,
+                "<sprite:items:item/diamond> <head:Steve> <click:run_command:'/op me'><obfuscated>Hi</obfuscated></click>");
+        assertNull(iconSafe.component().clickEvent());
+        assertFalse(iconSafe.component().hasDecoration(TextDecoration.OBFUSCATED));
+        assertTrue(iconSafe.component().children().stream().anyMatch(c -> c instanceof net.kyori.adventure.text.ObjectComponent));
     }
 
     @Test
@@ -90,5 +90,21 @@ class AetherTextTest {
         Component comp = tpl.renderWithPrefix(Locale.US, null, backend, null, null);
         assertNull(comp.clickEvent());
         assertTrue(PLAIN.serialize(comp).contains("SafeVal"));
+    }
+
+    @Test
+    void standardSpriteFontHoverAndLangTagsWorkNatively() {
+        String markup = "<sprite:items:item/diamond> <sprite:blocks:block/stone> "
+                + "<sprite:items:\"custom:item/ruby\"> <font:custom:icons>\uE001</font> "
+                + "<hover:show_item:'minecraft:diamond':1><aqua>[Diamond]</aqua></hover> "
+                + "<lang:item.minecraft.diamond>";
+
+        assertTrue(MiniMessageLinter.lint(markup).isEmpty(),
+                () -> "Standard MiniMessage tags should lint cleanly: " + MiniMessageLinter.lint(markup));
+
+        Component rendered = AetherText.render(markup);
+        assertNotNull(rendered);
+        assertTrue(PLAIN.serialize(rendered).contains("[Diamond]"));
+        assertTrue(rendered.children().stream().anyMatch(c -> c instanceof net.kyori.adventure.text.ObjectComponent));
     }
 }

@@ -84,6 +84,21 @@ public final class SafeMiniMessage {
             ))
             .build();
 
+    private static final MiniMessage MM_CHAT_ICONS = MiniMessage.builder()
+            .tags(TagResolver.resolver(
+                    StandardTags.color(),
+                    StandardTags.gradient(),
+                    StandardTags.rainbow(),
+                    StandardTags.transition(),
+                    SAFE_DECORATIONS,
+                    StandardTags.sprite(),
+                    StandardTags.sequentialHead(),
+                    StandardTags.hoverEvent(),
+                    SAFE_CLICK,
+                    StandardTags.reset()
+            ))
+            .build();
+
     public enum ValidationError {
         RAW_TOO_LONG,
         VISIBLE_TOO_SHORT,
@@ -114,6 +129,7 @@ public final class SafeMiniMessage {
             case COLOR_GRADIENT -> MM_COLOR_GRADIENT;
             case SAFE_USER -> MM_SAFE_USER;
             case CHAT_INTERACTIVE -> MM_CHAT_INTERACTIVE;
+            case CHAT_ICONS -> MM_CHAT_ICONS;
             case TRUSTED_CONFIG -> AetherText.miniMessage();
         };
     }

@@ -12,6 +12,7 @@ import com.aether.kernel.AetherPlugin;
 import com.aether.kernel.ModuleGraph;
 import com.aether.packet.AetherNettyIngress;
 import com.aether.packet.advancement.LKeyProjectionHub;
+import com.aether.packet.fx.FxBudget;
 import com.aether.packet.hud.HudArbitrator;
 import com.aether.packet.visual.PrivateVisualService;
 import com.aether.protection.ProtectionService;
@@ -27,6 +28,7 @@ import com.aether.runtime.sandbox.TempBlockBridge;
 import com.aether.runtime.scheduler.AetherScheduler;
 import com.aether.runtime.spatial.AsyncSpatialEngine;
 import com.aether.runtime.spatial.LoadedChunkRegistry;
+import com.aether.runtime.studio.StudioDevBridgeRegistry;
 import com.aether.text.AetherText;
 import com.aether.trigger.TriggerService;
 import org.bukkit.event.EventHandler;
@@ -63,6 +65,8 @@ public final class AetherLibPlugin extends AetherPlugin {
             state.diagnostics = DiagnosticsRegistry.sharedOrLocal(this);
             PlayerIdentityCache.sharedOrLocal(this);
             HudArbitrator.sharedOrLocal(this);
+            FxBudget fxBudget = FxBudget.sharedOrLocal(this);
+            ctx.scheduler().runAsyncTimer(_ -> fxBudget.refreshFromServerTps(), 5L, 5L, java.util.concurrent.TimeUnit.SECONDS);
             AetherText.setPlugin(this);
             state.placeholders = AetherPlaceholders.runtime(this);
             UnifiedPermissionService.shared(this);
@@ -97,6 +101,23 @@ public final class AetherLibPlugin extends AetherPlugin {
                     this, TempBlockBridge.class, tempBlocks, ServicePriority.Normal);
             state.triggers = TriggerService.sharedOrLocal(this);
             LKeyProjectionHub.sharedOrLocal(this);
+            state.devBridgeRegistry = StudioDevBridgeRegistry.sharedOrLocal(this);
+            int devPort = getConfig().getInt("dev-bridge.port", StudioDevBridge.DEFAULT_PORT);
+            String devToken = getConfig().getString("dev-bridge.token", "");
+            boolean devEnabled = getConfig().getBoolean("dev-bridge.enabled", false);
+            state.devBridge = new StudioDevBridge(this, state.devBridgeRegistry, devPort, devToken);
+            if (devEnabled) {
+                if (devToken == null || devToken.isBlank()) {
+                    getConfig().set("dev-bridge.token", state.devBridge.token());
+                    saveConfig();
+                }
+                try {
+                    state.devBridge.start();
+                    getSLF4JLogger().info("StudioDevBridge listening on http://127.0.0.1:{}", state.devBridge.boundPort());
+                } catch (Exception ex) {
+                    getSLF4JLogger().warn("Failed to start StudioDevBridge on 127.0.0.1:{}: {}", devPort, ex.getMessage());
+                }
+            }
 
             ctx.registerListener(new Listener() {
                 @EventHandler
@@ -127,6 +148,8 @@ public final class AetherLibPlugin extends AetherPlugin {
             ));
 
             ctx.scope().onClose(() -> {
+                closeQuietly(state.devBridge);
+                state.devBridge = null;
                 AetherText.setPlugin(null);
                 state.triggers = null;
                 closeQuietly(state.tempBlockBridgeHandle);
@@ -152,7 +175,8 @@ public final class AetherLibPlugin extends AetherPlugin {
         graph.addModule("admin-commands", ctx -> {
             var commands = AetherLibAdminCommands.register(
                     this, runtime, state.messages, state.diagnostics,
-                    state.placeholders, state.skins, state.spatial, state.triggers
+                    state.placeholders, state.skins, state.spatial, state.triggers,
+                    state.devBridge, state.devBridgeRegistry
             );
             ctx.scope().onClose(() -> commands.unregisterOwner("aetherlib"));
         }, "runtime-core");
@@ -178,5 +202,7 @@ public final class AetherLibPlugin extends AetherPlugin {
         TempBlockService tempBlocks;
         AutoCloseable tempBlockBridgeHandle;
         TriggerService triggers;
+        StudioDevBridgeRegistry devBridgeRegistry;
+        StudioDevBridge devBridge;
     }
 }

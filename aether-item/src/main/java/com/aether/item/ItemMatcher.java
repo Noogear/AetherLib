@@ -33,7 +33,7 @@ import java.util.Set;
 public final class ItemMatcher {
 
     private static final Set<String> CRITERIA_KEYS = Set.of(
-            "ignore-meta", "enchants", "enchantments", "potion", "durability", "custom-model-data");
+            "ignore-meta", "enchants", "enchantments", "potion", "durability", "custom-model-data", "item-model");
 
     private final String raw;
     final Kind kind;
@@ -82,6 +82,23 @@ public final class ItemMatcher {
             return key != null
                     ? new ItemMatcher(trimmed, Kind.TAG, null, key, null, null, ItemCriteria.ANY_META)
                     : new ItemMatcher(trimmed, Kind.INVALID, null, null, null, null, ItemCriteria.ANY_META);
+        }
+        if (trimmed.toLowerCase(Locale.ROOT).startsWith("model:") && trimmed.length() > 6) {
+            String modelKey = trimmed.substring(6).trim();
+            if (!modelKey.isEmpty()) {
+                var modelCriteria = new ItemCriteria(true, Map.of(), null, null, null, modelKey);
+                return new ItemMatcher(trimmed, Kind.ANY, null, null, null, null, modelCriteria);
+            }
+        }
+        int hashIdx = trimmed.indexOf('#');
+        if (hashIdx > 0 && hashIdx < trimmed.length() - 1) {
+            String matPart = trimmed.substring(0, hashIdx).trim();
+            String modelKey = trimmed.substring(hashIdx + 1).trim();
+            Material mat = PaperMaterials.find(matPart);
+            if (mat != null && !modelKey.isEmpty()) {
+                var modelCriteria = new ItemCriteria(true, Map.of(), null, null, null, modelKey);
+                return new ItemMatcher(trimmed, Kind.MATERIAL, mat, null, null, null, modelCriteria);
+            }
         }
         if (CustomItemRegistry.hasPrefix(trimmed)) {
             return new ItemMatcher(trimmed, Kind.CUSTOM, null, null, trimmed, null, ItemCriteria.ANY_META);

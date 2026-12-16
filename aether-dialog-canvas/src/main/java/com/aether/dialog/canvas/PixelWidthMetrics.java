@@ -3,15 +3,19 @@ package com.aether.dialog.canvas;
 import java.util.ArrayList;
 import java.util.List;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.ObjectComponent;
 import net.kyori.adventure.text.TextComponent;
 import net.kyori.adventure.text.format.Style;
 import net.kyori.adventure.text.format.TextDecoration;
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 
 public final class PixelWidthMetrics {
+    public static final int OBJECT_GLYPH_ADVANCE = 9;
     private static final String NARROW = "!:;.,i|'\u0060";
 
-    private record Run(String text, Style style, boolean bold) {}
+    private sealed interface Run permits TextRun, AtomicRun {}
+    private record TextRun(String text, Style style, boolean bold) implements Run {}
+    private record AtomicRun(Component component, int width) implements Run {}
 
     public int width(Component text) { return componentWidth(text, false); }
 
@@ -23,52 +27,81 @@ public final class PixelWidthMetrics {
         var currentLine = Component.text();
         int lineWidth = 0;
         for (Run run : runs) {
-            String text = run.text();
-            int start = 0;
-            for (int index = 0; index < text.length();) {
-                int point = text.codePointAt(index);
-                int next = index + Character.charCount(point);
-                if (point == '\n' || point == '\r') {
-                    if (index > start) currentLine.append(Component.text(text.substring(start, index), run.style()));
-                    lines.add(currentLine.build());
-                    currentLine = Component.text();
-                    lineWidth = 0;
-                    start = next;
-                } else {
-                    int adv = advance(point) + (run.bold() && point != ' ' ? 1 : 0);
-                    if (lineWidth > 0 && lineWidth + adv > limit) {
-                        if (index > start) currentLine.append(Component.text(text.substring(start, index), run.style()));
+            switch (run) {
+                case AtomicRun atomic -> {
+                    if (lineWidth > 0 && lineWidth + atomic.width() > limit) {
                         lines.add(currentLine.build());
                         currentLine = Component.text();
                         lineWidth = 0;
-                        start = index;
                     }
-                    lineWidth += adv;
+                    currentLine.append(atomic.component());
+                    lineWidth += atomic.width();
                 }
-                index = next;
-            }
-            if (start < text.length()) {
-                currentLine.append(Component.text(text.substring(start), run.style()));
+                case TextRun textRun -> {
+                    String text = textRun.text();
+                    int start = 0;
+                    for (int index = 0; index < text.length();) {
+                        int point = text.codePointAt(index);
+                        int next = index + Character.charCount(point);
+                        if (point == '\n' || point == '\r') {
+                            if (index > start) currentLine.append(Component.text(text.substring(start, index), textRun.style()));
+                            lines.add(currentLine.build());
+                            currentLine = Component.text();
+                            lineWidth = 0;
+                            start = next;
+                        } else {
+                            int adv = advance(point) + (textRun.bold() && point != ' ' ? 1 : 0);
+                            if (lineWidth > 0 && lineWidth + adv > limit) {
+                                if (index > start) currentLine.append(Component.text(text.substring(start, index), textRun.style()));
+                                lines.add(currentLine.build());
+                                currentLine = Component.text();
+                                lineWidth = 0;
+                                start = index;
+                            }
+                            lineWidth += adv;
+                        }
+                        index = next;
+                    }
+                    if (start < text.length()) {
+                        currentLine.append(Component.text(text.substring(start), textRun.style()));
+                    }
+                }
             }
         }
         lines.add(currentLine.build());
         return List.copyOf(lines);
     }
 
-    private static void collectRuns(Component component, Style inherited, List<Run> out) {
+    private void collectRuns(Component component, Style inherited, List<Run> out) {
         Style merged = component.style().merge(inherited, Style.Merge.Strategy.IF_ABSENT_ON_TARGET);
         boolean bold = merged.decoration(TextDecoration.BOLD) == TextDecoration.State.TRUE;
-        String own = component instanceof TextComponent literal ? literal.content()
-                : PlainTextComponentSerializer.plainText().serialize(component.children(List.of()));
-        if (!own.isEmpty()) out.add(new Run(own, merged, bold));
+        if (component instanceof ObjectComponent obj) {
+            out.add(new AtomicRun(obj.children(List.of()).style(merged), OBJECT_GLYPH_ADVANCE));
+        } else if (component instanceof TextComponent literal) {
+            if (!literal.content().isEmpty()) {
+                out.add(new TextRun(literal.content(), merged, bold));
+            }
+        } else {
+            Component self = component.children(List.of()).style(merged);
+            String plain = PlainTextComponentSerializer.plainText().serialize(self);
+            int est = plain.isEmpty() ? OBJECT_GLYPH_ADVANCE : stringWidth(plain, bold);
+            out.add(new AtomicRun(self, est));
+        }
         for (Component child : component.children()) collectRuns(child, merged, out);
     }
 
     private int componentWidth(Component text, boolean inheritedBold) {
         var own = text.decoration(TextDecoration.BOLD);
         boolean bold = own == TextDecoration.State.NOT_SET ? inheritedBold : own == TextDecoration.State.TRUE;
-        int width = text instanceof TextComponent literal ? stringWidth(literal.content(), bold)
-                : stringWidth(PlainTextComponentSerializer.plainText().serialize(text.children(List.of())), bold);
+        int width;
+        if (text instanceof ObjectComponent) {
+            width = OBJECT_GLYPH_ADVANCE;
+        } else if (text instanceof TextComponent literal) {
+            width = stringWidth(literal.content(), bold);
+        } else {
+            String plain = PlainTextComponentSerializer.plainText().serialize(text.children(List.of()));
+            width = plain.isEmpty() ? 0 : stringWidth(plain, bold);
+        }
         for (var child : text.children()) width += componentWidth(child, bold);
         return width;
     }
@@ -118,11 +151,7 @@ public final class PixelWidthMetrics {
         if ("()[]{}tI*<>".indexOf(point) >= 0) return 4;
         if (point == 'f' || point == 'k') return 5;
         if (point == '@' || point == '~') return 7;
-        if ((point >= 0x2E80 && point <= 0x9FFF)
-                || (point >= 0xAC00 && point <= 0xD7AF)
-                || (point >= 0xFF00 && point <= 0xFFEF)
-                || (point >= 0x1F000 && point <= 0x1FAFF)
-                || (point >= 0x20000 && point <= 0x2FA1F)) return 9;
+        if (point >= 0x2E80) return 9;
         return 6;
     }
 }

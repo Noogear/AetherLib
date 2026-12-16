@@ -4,6 +4,7 @@ plugins {
 
 val bundled by configurations.creating
 configurations.compileClasspath { extendsFrom(bundled) }
+configurations.testImplementation { extendsFrom(bundled) }
 
 dependencies {
     rootProject.subprojects.filter { it != project && it.name !in setOf("aether-bom", "aether-database-apt") }.forEach {
@@ -12,6 +13,7 @@ dependencies {
     bundled(libs.sparrow.ui) { isTransitive = false }
     compileOnly(libs.paper.api)
     compileOnly(libs.packetevents.spigot)
+    testImplementation(libs.paper.api)
 }
 
 tasks.processResources {

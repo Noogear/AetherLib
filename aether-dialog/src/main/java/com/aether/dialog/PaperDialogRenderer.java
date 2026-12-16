@@ -296,6 +296,12 @@ final class PaperDialogRenderer {
         @Override public List<Map<String, Object>> rows(Source source) { return pageRows(source); }
         @Override public Object variable(String key) { return resolve(key, row); }
         @Override public ClickEvent<?> click(String action, String argument) { return inlineClick(row, action, argument); }
+        @Override public ClickEvent<?> clickReactions(List<com.aether.action.ReactionSpec> reactions) {
+            if (view == null || reactions == null || reactions.isEmpty()) return null;
+            var compiledPlan = new CompiledDialog.ButtonPlan(null, registry.actionEngine().compile(reactions));
+            return ClickEvent.callback(audience -> PaperDialogRenderer.this.click(
+                    null, audience, false, false, null, null, compiledPlan, row, null, null), callbackOptions());
+        }
         @Override public <R> R row(Map<String, Object> row, Function<DialogBodyContributor.Context, R> render) {
             return render.apply(new ExtensionContext(row));
         }
@@ -303,14 +309,20 @@ final class PaperDialogRenderer {
         @Override public Locale locale() { return locale; }
         @Override public String plain(DialogTemplate template) { return PaperDialogRenderer.this.plain(template, row); }
         @Override public boolean allows(String permission, String condition) {
-            if ((permission == null || permission.isEmpty()) && (condition == null || condition.isEmpty())) return true;
-            String perm = permission == null ? "" : permission;
-            String expr = condition == null ? "" : condition;
-            if (!perm.isEmpty() && (context.player() == null || !context.player().hasPermission(perm))) return false;
-            if (expr.isEmpty()) return true;
+            return allowsCondition(permission, condition);
+        }
+        @Override public boolean allowsCondition(String permission, Object conditionSpec) {
+            if (permission != null && !permission.isEmpty() && (context.player() == null || !context.player().hasPermission(permission))) {
+                return false;
+            }
+            if (conditionSpec == null) return true;
             var ctx = withRow(row);
-            var registered = registry.condition(expr);
-            return registered != null ? registered.test(ctx) : registry.compiledCondition(expr).test(ctx);
+            if (conditionSpec instanceof String expr) {
+                if (expr.isBlank()) return true;
+                var registered = registry.condition(expr);
+                return registered != null ? registered.test(ctx) : registry.compiledCondition(expr).test(ctx);
+            }
+            return registry.actionEngine().actions().compileCondition(conditionSpec).test(ctx);
         }
     }
 

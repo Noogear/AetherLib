@@ -60,7 +60,7 @@ final class StudioManifestTest {
     }
 
     @Test
-    void actionRegistryExposesTypesAndWritesV3Manifest(@TempDir Path dir) throws Exception {
+    void actionRegistryExposesTypesAndWritesV4Manifest(@TempDir Path dir) throws Exception {
         var registry = ActionRegistry.createDefault();
         registry.register(ActionType.custom(ActionKeys.of("testplugin", "custom_action"), _ -> _ -> ActionResult.CONTINUE));
         registry.register(ActionType.reward(ActionKeys.of("testplugin", "custom_gem"), _ -> _ -> ActionResult.CONTINUE,
@@ -87,16 +87,35 @@ final class StudioManifestTest {
         var manifest = StudioManifestJson.buildManifest(
                 "AetherQuests", "1.0.0", triggerMap, actions, conditions,
                 Map.of("sky", Map.of("island_level", "number")),
-                List.of(Map.of("id", "boss_key", "material", "TRIPWIRE_HOOK")),
-                List.of("saved"), List.of("coins"), List.of("world"), Map.of());
+                List.of(Map.of("id", "boss_key", "material", "TRIPWIRE_HOOK", "itemModel", "aether:key/boss")),
+                List.of("saved"),
+                Map.of("saved", List.of("boss_key")),
+                List.of("coins"), List.of("world"),
+                List.of("quest_detail", "claim_confirm"),
+                List.of("quests_main", "claim_box"),
+                List.of("quests:claim"),
+                List.of("banner_gold"),
+                Map.of("dialog", com.aether.dialog.DialogSchemaRegistry.defaults().toSchemaMap()),
+                Map.of());
         Path file = StudioManifestJson.writeManifest(dir, manifest);
         assertTrue(Files.exists(file));
         String json = Files.readString(file);
-        assertTrue(json.contains("\"schemaVersion\": 3"));
+        assertTrue(json.contains("\"schemaVersion\": 4"));
         assertTrue(json.contains("\"testplugin:custom_gem\""));
         assertTrue(json.contains("\"antiAbuseGuards\""));
         assertTrue(json.contains("\"PLACED_BLOCK\""));
         assertTrue(json.contains("\"boss_key\""));
+        assertTrue(json.contains("\"customItems\""));
+        assertTrue(json.contains("\"dialogIds\""));
+        assertTrue(json.contains("\"quest_detail\""));
+        assertTrue(json.contains("\"menuIds\""));
+        assertTrue(json.contains("\"quests_main\""));
+        assertTrue(json.contains("\"dialogActions\""));
+        assertTrue(json.contains("\"quests:claim\""));
+        assertTrue(json.contains("\"canvasGlyphs\""));
+        assertTrue(json.contains("\"banner_gold\""));
+        assertTrue(json.contains("\"schemas\""));
+        assertTrue(json.contains("\"body.item\""));
         assertFalse(json.contains("\"aliases\""));
     }
 }

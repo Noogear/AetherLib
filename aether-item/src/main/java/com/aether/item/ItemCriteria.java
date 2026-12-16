@@ -26,16 +26,28 @@ public record ItemCriteria(
         Map<String, IntRange> enchants,
         @Nullable PotionCriteria potion,
         @Nullable IntRange durability,
-        @Nullable FloatRange customModelData
+        @Nullable FloatRange customModelData,
+        @Nullable String itemModel
 ) {
-    public static final ItemCriteria ANY_META = new ItemCriteria(true, Map.of(), null, null, null);
+    public static final ItemCriteria ANY_META = new ItemCriteria(true, Map.of(), null, null, null, null);
+
+    public ItemCriteria(
+            boolean ignoreMeta,
+            Map<String, IntRange> enchants,
+            @Nullable PotionCriteria potion,
+            @Nullable IntRange durability,
+            @Nullable FloatRange customModelData
+    ) {
+        this(ignoreMeta, enchants, potion, durability, customModelData, null);
+    }
 
     public ItemCriteria {
         enchants = enchants == null || enchants.isEmpty() ? Map.of() : Collections.unmodifiableMap(new LinkedHashMap<>(enchants));
+        itemModel = itemModel == null || itemModel.isBlank() ? null : normalizeNamespaced(itemModel);
     }
 
     public boolean isUnconstrained() {
-        return ignoreMeta && enchants.isEmpty() && potion == null && durability == null && customModelData == null;
+        return ignoreMeta && enchants.isEmpty() && potion == null && durability == null && customModelData == null && itemModel == null;
     }
 
     public record IntRange(int min, int max) {
@@ -248,11 +260,15 @@ public record ItemCriteria(
         PotionCriteria potion = map.get("potion") != null ? PotionCriteria.parse(map.get("potion")) : null;
         IntRange durability = map.get("durability") != null ? IntRange.parse(map.get("durability")) : null;
         FloatRange cmd = map.get("custom-model-data") != null ? FloatRange.parse(map.get("custom-model-data")) : null;
-        return new ItemCriteria(ignoreMeta, enchants, potion, durability, cmd);
+        String itemModel = map.get("item-model") != null ? String.valueOf(map.get("item-model")).trim() : null;
+        return new ItemCriteria(ignoreMeta, enchants, potion, durability, cmd, itemModel);
     }
 
     public boolean matches(ItemStack stack) {
         if (isUnconstrained()) return true;
+        if (itemModel != null && !matchesItemModel(stack, itemModel)) {
+            return false;
+        }
         Material type = stack.getType();
         if (potion != null && potion.splash() != null) {
             boolean isSplash = type == Material.SPLASH_POTION || type == Material.LINGERING_POTION;
@@ -316,7 +332,14 @@ public record ItemCriteria(
             return true;
         }
         if (customModelData == null && hasAnyCustomModelData(stack, meta)) return true;
+        if (itemModel == null && Bukkit.getServer() != null && ItemComponents.itemModel(stack) != null) return true;
         return false;
+    }
+
+    static boolean matchesItemModel(ItemStack stack, String expectedModel) {
+        if (Bukkit.getServer() == null) return false;
+        var actual = ItemComponents.itemModel(stack);
+        return actual != null && actual.asString().equalsIgnoreCase(expectedModel);
     }
 
     private boolean hasDisallowedEnchants(Map<?, Integer> present) {

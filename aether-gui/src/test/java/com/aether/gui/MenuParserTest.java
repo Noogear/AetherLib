@@ -365,4 +365,29 @@ class MenuParserTest {
         assertTrue(warnings.stream().anyMatch(w -> w.contains("ui.missing_lore")));
         assertFalse(warnings.stream().anyMatch(w -> w.contains("ui.ok")));
     }
+
+    @Test
+    void introspectionIdsAndDraftYamlCompilationWork() {
+        MenuRegistry reg = new MenuRegistry();
+        reg.registerAction("demo:click", ctx -> ActionResult.CONTINUE);
+        reg.registerDataSource("demo:items", MenuDataSource.ofList((p, s) -> List.of(), (p, s, i) -> null));
+        assertTrue(reg.actionHandlerIds().contains("demo:click"));
+        assertTrue(reg.dataSourceIds().contains("demo:items"));
+
+        String draftYaml = """
+                title: '<gold>Draft Preview'
+                layout:
+                  - '####A####'
+                icons:
+                  A:
+                    display: 'model:aether:ui/badge'
+                    actions:
+                      all:
+                        - 'call: demo:click'
+                """;
+        var compiled = reg.compileDraftYaml("draft_test", draftYaml);
+        assertEquals("draft_test", compiled.spec().id());
+        assertEquals("aether:ui/badge", compiled.spec().icon('A').display().itemModel());
+        assertTrue(reg.validateMenuSpec(compiled.spec(), java.util.Set.of("draft_test")).isEmpty());
+    }
 }

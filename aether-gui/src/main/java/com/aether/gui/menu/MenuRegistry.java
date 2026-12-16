@@ -482,6 +482,34 @@ public final class MenuRegistry {
         return Collections.unmodifiableMap(new LinkedHashMap<>(menus));
     }
 
+    public Set<String> menuIds() {
+        return Set.copyOf(menus.keySet());
+    }
+
+    public Set<String> actionHandlerIds() {
+        return Set.copyOf(actionHandlers.keySet());
+    }
+
+    public Set<String> dataSourceIds() {
+        return Set.copyOf(dataSources.keySet());
+    }
+
+    public CompiledMenu compileDraftYaml(String id, String yamlContent) {
+        String safeId = (id == null || id.isBlank()) ? "studio_preview" : id.trim();
+        String source = "preview:" + safeId;
+        var diagnostics = new com.aether.config.diagnostic.ConfigDiagnostics();
+        var node = com.aether.config.yaml.YamlFormat.create().parse(source, new java.io.StringReader(yamlContent == null ? "" : yamlContent), diagnostics);
+        if (diagnostics.hasErrors()) {
+            throw new IllegalArgumentException(diagnostics.formatAll());
+        }
+        var section = ConfigSection.ofNode(source, "", node, diagnostics, com.aether.config.codec.CodecRegistry.defaults());
+        MenuSpec spec = MenuParser.parse(safeId, section, menuDefaults);
+        if (diagnostics.hasErrors()) {
+            throw new IllegalArgumentException(diagnostics.formatAll());
+        }
+        return new CompiledMenu(spec, this);
+    }
+
     public boolean open(String menuId, Player player) {
         return open(menuId, player, MenuSession.EMPTY);
     }

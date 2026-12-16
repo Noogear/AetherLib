@@ -1,5 +1,6 @@
 package com.aether.dialog.canvas;
 
+import com.aether.action.ReactionSpec;
 import com.aether.config.node.ConfigNode;
 import com.aether.config.view.ConfigSection;
 import com.aether.dialog.DialogBodyContributor;
@@ -11,34 +12,54 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.UUID;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.TextDecoration;
+import net.kyori.adventure.text.object.ObjectContents;
+import net.kyori.adventure.text.object.PlayerHeadObjectContents;
 import org.bukkit.Material;
 
 public final class CanvasBodyContributor implements DialogBodyContributor<CanvasBodyContributor.Layout> {
     public enum Type { PANEL, IMAGE, TEXT, HEAD, ITEM, BUTTON, BADGE, LIST, BUBBLE_LIST, PROGRESS_BAR }
     public record Rect(int x, int y, int width, int height) {}
+
     public record Element(String id, Type type, Rect bounds, DialogTemplate text, String glyph,
-                          String action, DialogTemplate argument, Source source, int rowHeight,
-                          boolean bottomUp, List<Element> children, DialogTemplate value,
-                          String permission, String condition, DialogTemplate align) {
+                          String action, DialogTemplate argument, List<ReactionSpec> actions,
+                          Source source, int rowHeight, boolean bottomUp, List<Element> children,
+                          DialogTemplate value, String permission, Object conditionSpec, DialogTemplate align) {
         public Element(String id, Type type, Rect bounds, DialogTemplate text, String glyph,
                        String action, DialogTemplate argument, Source source, int rowHeight,
                        boolean bottomUp, List<Element> children) {
-            this(id, type, bounds, text, glyph, action, argument, source, rowHeight, bottomUp, children,
-                    DialogTemplate.EMPTY, "", "", DialogTemplate.EMPTY);
+            this(id, type, bounds, text, glyph, action, argument, List.of(), source, rowHeight, bottomUp, children,
+                    DialogTemplate.EMPTY, "", null, DialogTemplate.EMPTY);
         }
 
         public Element(String id, Type type, Rect bounds, DialogTemplate text, String glyph,
                        String action, DialogTemplate argument, Source source, int rowHeight,
                        boolean bottomUp, List<Element> children, DialogTemplate value) {
-            this(id, type, bounds, text, glyph, action, argument, source, rowHeight, bottomUp, children,
-                    value, "", "", DialogTemplate.EMPTY);
+            this(id, type, bounds, text, glyph, action, argument, List.of(), source, rowHeight, bottomUp, children,
+                    value, "", null, DialogTemplate.EMPTY);
+        }
+
+        public Element(String id, Type type, Rect bounds, DialogTemplate text, String glyph,
+                       String action, DialogTemplate argument, Source source, int rowHeight,
+                       boolean bottomUp, List<Element> children, DialogTemplate value,
+                       String permission, String condition, DialogTemplate align) {
+            this(id, type, bounds, text, glyph, action, argument, List.of(), source, rowHeight, bottomUp, children,
+                    value, permission, condition, align);
+        }
+
+        public String condition() {
+            return conditionSpec instanceof String s ? s : "";
         }
     }
+
     public record Layout(int width, int height, boolean grid, List<Element> elements) {}
+
+    private static final Key ATLAS_ITEMS = Key.key("minecraft:items");
+    private static final Key ATLAS_BLOCKS = Key.key("minecraft:blocks");
 
     private final GlyphBridge glyphs;
     private final SpaceFont spacing;
@@ -50,8 +71,8 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
     private static final List<com.aether.dialog.DialogSchemaRegistry.Property> CANVAS_BODY_SCHEMA = List.of(
             new com.aether.dialog.DialogSchemaRegistry.Property("type", "literal(canvas)", true),
             new com.aether.dialog.DialogSchemaRegistry.Property("permission", "string", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("condition", "expression", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("visible-if", "expression", false),
+            new com.aether.dialog.DialogSchemaRegistry.Property("condition", "condition", false),
+            new com.aether.dialog.DialogSchemaRegistry.Property("visible-if", "condition", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("width", "int(1..1016)", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("height", "int(1..1024)", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("grid-snap-only", "boolean", false),
@@ -65,13 +86,14 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
             new com.aether.dialog.DialogSchemaRegistry.Property("width", "int", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("height", "int", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("permission", "string", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("condition", "expression", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("visible-if", "expression", false),
+            new com.aether.dialog.DialogSchemaRegistry.Property("condition", "condition", false),
+            new com.aether.dialog.DialogSchemaRegistry.Property("visible-if", "condition", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("glyph", "template", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("text", "template", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("align", "template", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("action", "action-id", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("argument", "template", false),
+            new com.aether.dialog.DialogSchemaRegistry.Property("actions", "list<reaction>", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("player", "template", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("item", "template", false),
             new com.aether.dialog.DialogSchemaRegistry.Property("value", "template", false),
@@ -139,16 +161,22 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
             String defaultGlyph = type == Type.HEAD ? node.getString("player", node.getString("glyph", key))
                     : type == Type.ITEM ? node.getString("item", node.getString("glyph", key))
                     : node.getString("glyph", key);
+            ConfigNode rawActions = node.node().child("actions");
+            List<ReactionSpec> reactions = rawActions == null ? List.of() : ReactionSpec.parseObject(rawActions.rawValue());
+            ConfigNode condNode = node.node().child("condition");
+            if (condNode == null) condNode = node.node().child("visible-if");
+            Object conditionSpec = condNode == null ? null : condNode.rawValue();
             nodes.add(new Element(key, type, rect, new DialogTemplate(node.getString("text", "")),
                     defaultGlyph, node.getString("action", ""),
                     new DialogTemplate(node.getString("argument", "")),
+                    reactions,
                     source == null ? null : new Source(source, bound(node, "per-page", Integer.MAX_VALUE, 1, Integer.MAX_VALUE)),
                     bound(node, "row-height", Math.min(18, rect.height()), 1, rect.height()),
                     node.getString("direction", "top-down").equals("bottom-up"),
                     elements(node.section("children"), rect.width(), rect.height()),
                     new DialogTemplate(node.getString("value", "0")),
                     node.getString("permission", ""),
-                    node.getString("condition", node.getString("visible-if", "")),
+                    conditionSpec,
                     new DialogTemplate(node.getString("align", ""))));
         }
         return List.copyOf(nodes);
@@ -190,7 +218,7 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
     }
 
     private void draw(LineComposer frame, boolean grid, Element element, int originX, int originY, Context context) {
-        if (context != null && !context.allows(element.permission(), element.condition())) return;
+        if (context != null && !context.allowsCondition(element.permission(), element.conditionSpec())) return;
         Rect bounds = element.bounds();
         int x = originX + bounds.x();
         int y = originY + bounds.y();
@@ -198,8 +226,7 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
             list(frame, grid, element, x, y, context);
             return;
         }
-        ClickEvent<?> click = (context == null || element.action().isBlank()) ? null
-                : context.click(element.action(), resolvePlain(element.argument(), context));
+        ClickEvent<?> click = resolveClick(element, context);
         switch (element.type()) {
             case PANEL -> {
                 String id = bitmap(element.glyph(), context);
@@ -209,14 +236,26 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
                     }
                 }
             }
-            case IMAGE -> glyph(frame, grid, bitmap(element.glyph(), context), x, y, bounds.width(), click);
+            case IMAGE -> {
+                String id = bitmap(element.glyph(), context);
+                if (!glyph(frame, grid, id, x, y, bounds.width(), click)) {
+                    Component spriteComp = resolveSpriteObject(id);
+                    if (spriteComp != null) {
+                        drawObject(frame, grid, spriteComp, x, y, bounds.width(), click);
+                    }
+                }
+            }
             case HEAD -> {
                 String target = bitmap(element.glyph(), context);
                 if (!glyph(frame, grid, "head/" + target, x, y, bounds.width(), click)
-                        && !glyph(frame, grid, target, x, y, bounds.width(), click)
-                        && !target.isBlank()) {
-                    Component badge = Component.text("[" + target + "]").clickEvent(click);
-                    text(frame, grid, badge, x, y, bounds.width(), bounds.height(), click, "left");
+                        && !glyph(frame, grid, target, x, y, bounds.width(), click)) {
+                    Component headComp = resolvePlayerHeadObject(target, context);
+                    if (headComp != null) {
+                        drawObject(frame, grid, headComp, x, y, bounds.width(), click);
+                    } else if (!target.isBlank()) {
+                        Component badge = Component.text("[" + target + "]").clickEvent(click);
+                        text(frame, grid, badge, x, y, bounds.width(), bounds.height(), click, "left");
+                    }
                 }
             }
             case ITEM -> {
@@ -224,9 +263,14 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
                 if (!glyph(frame, grid, "item/" + itemId, x, y, bounds.width(), click)
                         && !glyph(frame, grid, itemId, x, y, bounds.width(), click)
                         && !itemId.isBlank()) {
-                    Material material = Material.matchMaterial(itemId);
-                    Component fallback = material != null ? Component.translatable(material.translationKey()) : Component.text(itemId);
-                    text(frame, grid, fallback, x, y, bounds.width(), bounds.height(), click, "left");
+                    Component spriteComp = resolveItemSpriteObject(itemId);
+                    if (spriteComp != null) {
+                        drawObject(frame, grid, spriteComp, x, y, bounds.width(), click);
+                    } else {
+                        Material material = Material.matchMaterial(itemId);
+                        Component fallback = material != null ? Component.translatable(material.translationKey()) : Component.text(itemId);
+                        text(frame, grid, fallback, x, y, bounds.width(), bounds.height(), click, "left");
+                    }
                 }
             }
             case PROGRESS_BAR -> {
@@ -252,11 +296,12 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
                     }
                 }
                 String align = resolvePlain(element.align(), context);
-                text(frame, grid, context.text(element.text()), x, y, bounds.width(), bounds.height(), click, align);
+                text(frame, grid, context == null ? Component.text(element.text().raw()) : context.text(element.text()),
+                        x, y, bounds.width(), bounds.height(), click, align);
             }
             case BADGE -> {
                 String id = bitmap(element.glyph(), context);
-                Component content = context.text(element.text());
+                Component content = context == null ? Component.text(element.text().raw()) : context.text(element.text());
                 int textWidth = metrics.width(content);
                 int badgeWidth = Math.min(bounds.width(), Math.max(16, textWidth + 8));
                 boolean drewBg = nineSlice(frame, grid, id, x, y, badgeWidth, bounds.height(), click)
@@ -266,11 +311,118 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
                 }
                 text(frame, grid, content, x + 4, y, Math.max(1, badgeWidth - 8), bounds.height(), click, "center");
             }
-            case TEXT -> text(frame, grid, context.text(element.text()), x, y, bounds.width(), bounds.height(), click,
-                    resolvePlain(element.align(), context));
+            case TEXT -> text(frame, grid, context == null ? Component.text(element.text().raw()) : context.text(element.text()),
+                    x, y, bounds.width(), bounds.height(), click, resolvePlain(element.align(), context));
             case LIST, BUBBLE_LIST -> throw new IllegalStateException("Canvas lists require a row context");
         }
         for (var child : element.children()) draw(frame, grid, child, x, y, context);
+    }
+
+    private static ClickEvent<?> resolveClick(Element element, Context context) {
+        if (context == null) return null;
+        if (element.actions() != null && !element.actions().isEmpty()) {
+            return context.clickReactions(element.actions());
+        }
+        if (!element.action().isBlank()) {
+            return context.click(element.action(), resolvePlain(element.argument(), context));
+        }
+        return null;
+    }
+
+    private void drawObject(LineComposer frame, boolean grid, Component obj, int x, int y, int width, ClickEvent<?> click) {
+        if (width < PixelWidthMetrics.OBJECT_GLYPH_ADVANCE) return;
+        Component styled = shifted(click == null ? obj : obj.clickEvent(click), grid, y % 9);
+        frame.draw(x, y / 9, styled, PixelWidthMetrics.OBJECT_GLYPH_ADVANCE);
+    }
+
+    static Component resolvePlayerHeadObject(String rawTarget, Context context) {
+        String target = rawTarget == null ? "" : rawTarget.trim();
+        if (target.isEmpty()) {
+            if (context != null && context.player() != null) {
+                return Component.object(ObjectContents.playerHead().id(context.player().getUniqueId()).hat(true).build());
+            }
+            return null;
+        }
+        try {
+            UUID uuid = UUID.fromString(target);
+            return Component.object(ObjectContents.playerHead().id(uuid).hat(true).build());
+        } catch (IllegalArgumentException ignored) {
+        }
+        if (context != null && context.player() != null && target.equalsIgnoreCase(context.player().getName())) {
+            return Component.object(ObjectContents.playerHead().id(context.player().getUniqueId()).hat(true).build());
+        }
+        if (PlayerHeadObjectContents.isValidName(target)) {
+            return Component.object(ObjectContents.playerHead().name(target).hat(true).build());
+        }
+        return null;
+    }
+
+    static Component resolveItemSpriteObject(String rawItem) {
+        if (rawItem == null || rawItem.isBlank()) return null;
+        String clean = rawItem.trim().toLowerCase(Locale.ROOT);
+        if (clean.startsWith("sprite:")) return resolveSpriteObject(clean);
+        int at = clean.indexOf('@');
+        if (at > 0) clean = clean.substring(0, at);
+        int hash = clean.indexOf('#');
+        if (hash > 0) clean = clean.substring(hash + 1);
+        if (clean.startsWith("model:")) clean = clean.substring(6);
+
+        try {
+            if (clean.contains(":")) {
+                String[] parts = clean.split(":", 2);
+                String ns = parts[0];
+                String path = parts[1];
+                if ("minecraft".equals(ns)) {
+                    boolean isBlock = isBlockOnlyMaterial(path);
+                    String prefix = path.contains("/") ? "" : (isBlock ? "block/" : "item/");
+                    Key atlas = (path.startsWith("block/") || isBlock) ? ATLAS_BLOCKS : ATLAS_ITEMS;
+                    return Component.object(ObjectContents.sprite(atlas, Key.key(ns, prefix + path)));
+                }
+                boolean isBlock = path.startsWith("block/");
+                String fullPath = path.contains("/") ? path : "item/" + path;
+                return Component.object(ObjectContents.sprite(isBlock ? ATLAS_BLOCKS : ATLAS_ITEMS, Key.key(ns, fullPath)));
+            }
+            boolean blockOnly = isBlockOnlyMaterial(clean);
+            Key atlas = blockOnly ? ATLAS_BLOCKS : ATLAS_ITEMS;
+            String spritePath = (blockOnly ? "block/" : "item/") + clean;
+            return Component.object(ObjectContents.sprite(atlas, Key.key("minecraft", spritePath)));
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isBlockOnlyMaterial(String name) {
+        if (org.bukkit.Bukkit.getServer() == null) return false;
+        try {
+            Material mat = Material.matchMaterial(name);
+            return mat != null && mat.isBlock() && !mat.isItem();
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    static Component resolveSpriteObject(String rawSpec) {
+        if (rawSpec == null || !rawSpec.toLowerCase(Locale.ROOT).startsWith("sprite:")) return null;
+        String rest = rawSpec.substring(7).trim();
+        if (rest.isEmpty()) return null;
+        try {
+            String[] parts = rest.split(":", 2);
+            if (parts.length == 1) {
+                return Component.object(ObjectContents.sprite(Key.key(parts[0].replace("\"", ""))));
+            }
+            String first = parts[0].replace("\"", "").trim().toLowerCase(Locale.ROOT);
+            String second = parts[1].replace("\"", "").trim().toLowerCase(Locale.ROOT);
+            if (first.equals("items") || first.equals("blocks") || first.equals("gui") || first.equals("particles")) {
+                return Component.object(ObjectContents.sprite(Key.key("minecraft", first), Key.key(second)));
+            }
+            if (second.contains(":")) {
+                String[] sub = second.split(":", 2);
+                return Component.object(ObjectContents.sprite(Key.key(first, sub[0]), Key.key(sub[1])));
+            }
+            return Component.object(ObjectContents.sprite(Key.key(first, second)));
+        } catch (RuntimeException ignored) {
+            return null;
+        }
     }
 
     private void list(LineComposer frame, boolean grid, Element element, int x, int y, Context context) {
@@ -322,8 +474,7 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
                     case "center" -> x + (areaWidth - bubbleWidth) / 2;
                     default -> x;
                 };
-                ClickEvent<?> click = element.action().isBlank() ? null
-                        : row.click(element.action(), resolvePlain(element.argument(), row));
+                ClickEvent<?> click = resolveClick(element, row);
                 String skin = bitmap(element.glyph(), row);
                 if (nineSlice(frame, grid, skin, bubbleX, rowY, bubbleWidth, bubbleHeight, click)) {
                     drawLines(frame, grid, lines, bubbleX + 6, rowY + 3, bubbleWidth - 12, bubbleHeight - 4, click, "left");

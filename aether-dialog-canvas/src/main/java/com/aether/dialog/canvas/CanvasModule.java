@@ -40,6 +40,7 @@ public final class CanvasModule implements AutoCloseable {
         float oversample = 2.0f;
         String exportDir = null;
         String spaceFontSpec = null;
+        String fontDir = null;
         if (host instanceof JavaPlugin jp) {
             var cfg = jp.getConfig();
             rawMode = cfg.getString("dialog-canvas.pack.mode", rawMode);
@@ -50,6 +51,7 @@ public final class CanvasModule implements AutoCloseable {
             oversample = (float) cfg.getDouble("dialog-canvas.pack.ttf-oversample", oversample);
             exportDir = cfg.getString("dialog-canvas.pack.export-dir", null);
             spaceFontSpec = cfg.getString("dialog-canvas.pack.space-font", null);
+            fontDir = cfg.getString("dialog-canvas.pack.font-dir", null);
         }
         PackSyncTarget.Mode resolvedMode = resolveMode(rawMode);
         Path export = (exportDir == null || exportDir.isBlank())
@@ -62,6 +64,16 @@ public final class CanvasModule implements AutoCloseable {
             syncTarget = PackSyncTarget.discover(resolvedMode, host, null, ns);
         }
         var glyphBridge = new CanvasGlyphBridge(ns);
+        Path packFontsPath = (fontDir != null && !fontDir.isBlank())
+                ? host.getDataFolder().toPath().resolve(fontDir).normalize()
+                : host.getDataFolder().toPath().resolve("resourcepack");
+        if (java.nio.file.Files.exists(packFontsPath)) {
+            try {
+                glyphBridge.loadResourcePackFonts(packFontsPath);
+            } catch (IOException ex) {
+                host.getSLF4JLogger().warn("Failed to scan resource pack fonts from {}", packFontsPath, ex);
+            }
+        }
         Key spaceFont = (spaceFontSpec == null || spaceFontSpec.isBlank())
                 ? SpaceFont.font(ns) : Key.key(spaceFontSpec);
         Key ttfKey = (ttf == null || ttf.isBlank()) ? null : Key.key(ttf);
@@ -127,6 +139,9 @@ public final class CanvasModule implements AutoCloseable {
     }
 
     public GlyphBridge glyphs() { return glyphs; }
+    public java.util.Set<String> registeredGlyphIds() {
+        return glyphs instanceof CanvasGlyphBridge bridge ? bridge.registeredGlyphIds() : java.util.Set.of();
+    }
     public PackSyncTarget.Mode mode() { return mode; }
     public String namespace() { return namespace; }
 

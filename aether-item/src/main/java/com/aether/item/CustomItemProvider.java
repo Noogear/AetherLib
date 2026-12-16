@@ -46,4 +46,12 @@ public interface CustomItemProvider {
     }
 
     default boolean matchesPlainItems() { return false; }
+
+    /**
+     * Optional enumeration of registered provider-local item IDs (without namespace prefix)
+     * for editor discovery and validation.
+     */
+    default Collection<String> knownItemIds() {
+        return List.of();
+    }
 }

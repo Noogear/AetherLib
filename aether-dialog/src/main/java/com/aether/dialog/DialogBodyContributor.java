@@ -1,5 +1,6 @@
 package com.aether.dialog;
 
+import com.aether.action.ReactionSpec;
 import com.aether.config.view.ConfigSection;
 import com.aether.dialog.ast.DialogSpec.Source;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
@@ -25,11 +26,15 @@ public interface DialogBodyContributor<T> {
         List<Map<String, Object>> rows(Source source);
         Object variable(String key);
         ClickEvent<?> click(String action, String argument);
+        default ClickEvent<?> clickReactions(List<ReactionSpec> reactions) { return null; }
         <R> R row(Map<String, Object> row, Function<Context, R> render);
 
         default Player player() { return null; }
         default Locale locale() { return Locale.ROOT; }
         default String plain(DialogTemplate template) { return template == null ? "" : template.raw(); }
         default boolean allows(String permission, String condition) { return true; }
+        default boolean allowsCondition(String permission, Object conditionSpec) {
+            return allows(permission, conditionSpec instanceof String expr ? expr : "");
+        }
     }
 }
