@@ -4,12 +4,14 @@ on:
   push:
     branches:
       - main
+      - master
     paths-ignore:
       - '**.md'
       - 'LICENSE'
   pull_request:
     branches:
       - main
+      - master
     paths-ignore:
       - '**.md'
       - 'LICENSE'
@@ -27,27 +29,36 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up JDK 25
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 25
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
         with:
           cache-provider: basic
 
       - name: Build, test, and verify Maven publication
         run: |
           chmod +x gradlew
-          ./gradlew check publishToMavenLocal --no-daemon --stacktrace
+          ./gradlew check :aether-plugin:shadowJar publishToMavenLocal --no-daemon --stacktrace
+
+      - name: Upload plugin artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: AetherLib-jar
+          path: |
+            aether-plugin/build/libs/AetherLib-*.jar
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Upload test reports on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: test-reports
           path: '**/build/reports/tests/**'
