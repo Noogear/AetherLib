@@ -45,7 +45,7 @@ jobs:
       - name: Build, test, and verify Maven publication
         run: |
           chmod +x gradlew
-          ./gradlew check :aether-plugin:shadowJar publishToMavenLocal --no-daemon --stacktrace
+          ./gradlew check :aether-plugin:shadowJar publishToMavenLocal --parallel --build-cache --no-daemon --stacktrace
 
       - name: Upload plugin artifact
         uses: actions/upload-artifact@v7

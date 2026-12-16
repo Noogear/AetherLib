@@ -73,7 +73,7 @@ jobs:
           ./gradlew clean check :aether-plugin:shadowJar \
             -Pversion="${{ steps.meta.outputs.version }}" \
             -Dorg.gradle.jvmargs="-Xmx4g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
-            --no-daemon --stacktrace
+            --parallel --build-cache --no-daemon --stacktrace
 
       - name: Prepare release assets
         shell: bash
