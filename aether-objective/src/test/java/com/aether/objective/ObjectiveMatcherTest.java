@@ -1,6 +1,6 @@
 package com.aether.objective;
 
-import com.aether.action.Action;
+import com.aether.action.ActionRegistry;
 import com.aether.trigger.bus.TriggerSignal;
 import com.aether.trigger.filter.AntiAbusePolicy;
 import com.aether.trigger.filter.TriggerFilterCompiler;
@@ -17,7 +17,7 @@ class ObjectiveMatcherTest {
     @Test
     void objectiveCompilesFiltersExposesPrimaryMaterialsAndRejectsPlacedMaterials() {
         String id = "vanilla:block_break";
-        var filter = TriggerFilterCompiler.compile(Action.Registry.core(), "{x} >= 2 || {debug}",
+        var filter = TriggerFilterCompiler.compile(ActionRegistry.createDefault(), "{x} >= 2 || {debug}",
                 Map.of("blocks", List.of("stone", "minecraft:granite")));
         var objective = new ObjectiveSpec(id, filter, 4, ObjectiveMode.INCREMENTAL, Map.of(), AntiAbusePolicy.DEFAULT);
         assertEquals(Set.of(Material.STONE, Material.GRANITE), objective.primaryMaterials());

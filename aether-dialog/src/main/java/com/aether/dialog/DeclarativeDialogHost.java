@@ -30,7 +30,7 @@ public final class DeclarativeDialogHost implements AutoCloseable {
                                  DialogPresentationPolicy policy, String namespace) {
         this.directory = directory;
         this.namespace = namespace;
-        registry = new DialogRegistry(messages);
+        registry = new DialogRegistry(messages, com.aether.action.ActionRegistry.sharedOrLocal(plugin));
         sessions = new DialogSessionManager(plugin, registry, policy);
         clicks = new DialogClickRouter(plugin);
         screen = ScreenOpener.Registry.forPlugin(plugin).register(plugin, "dialog", sessions::open,

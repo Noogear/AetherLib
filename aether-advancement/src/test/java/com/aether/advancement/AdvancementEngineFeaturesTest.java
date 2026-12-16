@@ -304,10 +304,10 @@ class AdvancementEngineFeaturesTest {
                     });
             var player = playerProxy(playerId, "Bob", exp, new AtomicInteger(5), new Location(mockWorld, 2, 4, 2));
             var denyCount = new AtomicInteger();
-            h.actions().registry().registerPrefixCompiler("count_deny", _ -> _ -> {
+            h.actions().registry().register(com.aether.action.ActionType.custom(com.aether.action.ActionKeys.of("test", "count_deny"), _ -> _ -> {
                 denyCount.incrementAndGet();
                 return ActionResult.CONTINUE;
-            });
+            }));
 
             var tab = new AdvancementTabDef("t:main", "t", "Main", "book", "stone", 0, false,
                     ScopeType.PLAYER, Visibility.ALWAYS, new Position(1, 1), "", true, "",
@@ -435,14 +435,14 @@ class AdvancementEngineFeaturesTest {
             var tabRewardRuns = new AtomicInteger();
             var nodeRewardRuns = new AtomicInteger();
 
-            h.actions().registry().registerPrefixCompiler("tab_reward", _ -> _ -> {
+            h.actions().registry().register(com.aether.action.ActionType.reward(com.aether.action.ActionKeys.of("test", "tab_reward"), _ -> _ -> {
                 tabRewardRuns.incrementAndGet();
                 return ActionResult.CONTINUE;
-            });
-            h.actions().registry().registerPrefixCompiler("node_reward", _ -> _ -> {
+            }));
+            h.actions().registry().register(com.aether.action.ActionType.reward(com.aether.action.ActionKeys.of("test", "node_reward"), _ -> _ -> {
                 nodeRewardRuns.incrementAndGet();
                 return ActionResult.CONTINUE;
-            });
+            }));
 
             h.scopes().register(h.plugin(), new ScopeProvider() {
                 @Override public ScopeType scopeType() { return ScopeType.ISLAND; }

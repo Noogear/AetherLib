@@ -38,6 +38,21 @@ public final class SkinService {
     public static final int DEFAULT_MAX_CACHE = 1024;
     public static final long DEFAULT_CACHE_TTL_MS = 30L * 60_000L;
     public static final long DEFAULT_NEGATIVE_CACHE_TTL_MS = 60_000L;
+    private static final Cache<String, PlayerProfile> TEXTURE_PROFILE_CACHE = Caffeine.newBuilder().maximumSize(512).build();
+
+    public static @Nullable PlayerProfile textureProfile(@Nullable String base64, @Nullable String signature) {
+        if (base64 == null || base64.isBlank() || Bukkit.getServer() == null) {
+            return null;
+        }
+        String cacheKey = (signature != null && !signature.isBlank()) ? base64 + "|" + signature : base64;
+        return TEXTURE_PROFILE_CACHE.get(cacheKey, _ -> {
+            UUID id = UUID.nameUUIDFromBytes(cacheKey.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            PlayerProfile created = Bukkit.createProfile(id, "aether_head");
+            created.setProperty(new ProfileProperty("textures", base64,
+                    (signature != null && !signature.isBlank()) ? signature : null));
+            return created;
+        });
+    }
 
     private record CacheEntry(@Nullable ResolvedSkin skin, long expiresAtMs) {
     }
@@ -72,18 +87,6 @@ public final class SkinService {
         namedCache.policy().eviction().orElseThrow().setMaximum(this.maxCacheSize);
         this.cacheTtlMs = Math.max(0L, cacheTtlMs);
         this.negativeCacheTtlMs = Math.max(0L, negativeCacheTtlMs);
-    }
-
-    public int maxCacheSize() {
-        return maxCacheSize;
-    }
-
-    public long cacheTtlMs() {
-        return cacheTtlMs;
-    }
-
-    public long negativeCacheTtlMs() {
-        return negativeCacheTtlMs;
     }
 
     public void cachePlayerTextures(@Nullable Player player) {

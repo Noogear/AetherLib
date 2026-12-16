@@ -120,7 +120,7 @@ public final class CompiledMenu {
         this.closeActions = GuiReactionCompiler.compile(spec.closeActions(), registry);
 
         this.destructiveDialog = MenuCondition.compile(
-                spec.dialog() != null ? spec.dialog().destructiveIf() : "false", registry.conditionEvaluators());
+                spec.dialog() != null ? spec.dialog().destructiveIf() : "false", registry.actionRegistry());
         this.hasSlotState = spec.icons().values().stream().anyMatch(CompiledMenu::hasSlotState);
 
         Map<Character, List<CompiledVariant>> variantMap = new LinkedHashMap<>();
@@ -1245,7 +1245,7 @@ public final class CompiledMenu {
     }
 
     private CompiledVariant compileVariant(MenuIconSpec iconSpec) {
-        MenuCondition condition = MenuCondition.compile(iconSpec.condition(), registry.conditionEvaluators());
+        MenuCondition condition = MenuCondition.compile(iconSpec.condition(), registry.actionRegistry());
         String permission = iconSpec.permission();
         GuiItemSpec display = iconSpec.display();
         ItemStack staticStack = (Bukkit.getServer() != null && display != null && MenuIconSpec.isDisplayStatic(display))

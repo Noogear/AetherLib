@@ -1,10 +1,11 @@
 package com.aether.advancement.config;
 
-import com.aether.action.Action;
+import com.aether.action.ActionRegistry;
 import com.aether.action.ConditionExpr;
 import com.aether.action.GroupDefinitions;
 import com.aether.action.ReactionPlan;
 import com.aether.action.ReactionSpec;
+import org.bukkit.GameMode;
 import com.aether.advancement.layout.TreeLayoutEngine.Position;
 import com.aether.advancement.model.AdvancementNodeDef;
 import com.aether.advancement.model.AdvancementNodeDef.ClaimMode;
@@ -59,12 +60,20 @@ public final class DeclarativeAdvancementLoader {
         }
     }
 
-    private final Action.Registry actions;
+    private final ActionRegistry actions;
     private final ObjectiveParser objectiveParser;
 
-    public DeclarativeAdvancementLoader(Action.Registry actions) {
+    public DeclarativeAdvancementLoader(ActionRegistry actions) {
+        this(actions, null, null);
+    }
+
+    public DeclarativeAdvancementLoader(ActionRegistry actions, @Nullable TriggerBus bus) {
+        this(actions, bus, null);
+    }
+
+    public DeclarativeAdvancementLoader(ActionRegistry actions, @Nullable TriggerBus bus, @Nullable Set<GameMode> globalIgnoredGameModes) {
         this.actions = actions;
-        this.objectiveParser = new ObjectiveParser(actions);
+        this.objectiveParser = new ObjectiveParser(actions, bus, globalIgnoredGameModes);
     }
 
     public GroupDefinitions groups(Path file) throws IOException, InvalidConfigurationException {

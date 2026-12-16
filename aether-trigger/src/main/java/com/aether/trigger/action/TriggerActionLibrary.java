@@ -1,9 +1,20 @@
 package com.aether.trigger.action;
 
 import com.aether.action.Action;
+import com.aether.action.ActionKeys;
+import com.aether.action.ActionRegistry;
 import com.aether.action.ActionResult;
+import com.aether.action.ActionType;
+import com.aether.action.ConditionType;
 import com.aether.action.EvalContext;
 import com.aether.action.delivery.RewardDisplay;
+import com.aether.action.meta.ActionRole;
+import com.aether.action.meta.ParamSpec;
+import com.aether.action.meta.ParamType;
+import org.bukkit.block.Biome;
+import org.bukkit.damage.DamageType;
+import org.bukkit.enchantments.Enchantment;
+import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import com.aether.runtime.TypedKey;
 import com.aether.item.InventoryOps;
 import com.aether.item.ItemMatcher;
@@ -66,7 +77,7 @@ public final class TriggerActionLibrary {
     private static final boolean ECONOMY_PRESENT = isClassPresent("com.aether.economy.ledger.EconomyLedgerService");
     private static final int COMPILE_CACHE_LIMIT = 2_048;
 
-    private final Action.Registry registry = Action.Registry.core().child();
+    private final ActionRegistry registry;
     private final @Nullable Plugin host;
     private final @Nullable AetherScheduler scheduler;
     private final @Nullable TriggerBus bus;
@@ -138,6 +149,7 @@ public final class TriggerActionLibrary {
             VariableRegistry variables
     ) {
         this.host = host;
+        this.registry = ActionRegistry.sharedOrLocal(host);
         this.scheduler = host != null ? new AetherScheduler(host) : null;
         this.bus = bus;
         this.scopes = scopes;
@@ -145,56 +157,54 @@ public final class TriggerActionLibrary {
         this.variables = variables;
         this.contextBridge = new LibraryContextBridge();
 
-        playerCondition("biome", (player, arg) -> {
-            var biome = player.getWorld().getBiome(
-                    (int) Math.floor(player.getX()),
-                    (int) Math.floor(player.getY()),
-                    (int) Math.floor(player.getZ()));
-            String full = RegistryKeys.biome(biome);
-            if (full.equalsIgnoreCase(arg)) return true;
-            int colon = full.indexOf(':');
-            return colon > 0 && full.regionMatches(true, colon + 1, arg, 0, arg.length())
-                    && full.length() - (colon + 1) == arg.length();
-        });
-        playerCondition("dimension", (player, arg) -> player.getWorld().getEnvironment().name().equalsIgnoreCase(arg));
-        playerCondition("time", (player, arg) -> {
+        safeCondition("biome", "world", this::matchesBiome, ParamSpec.of("biome", ParamType.BIOME, true));
+        playerCondition("dimension", "world",
+                (player, arg) -> player.getWorld().getEnvironment().name().equalsIgnoreCase(arg),
+                ParamSpec.select("dimension", true, List.of("NORMAL", "NETHER", "THE_END"), "NORMAL"));
+        playerCondition("time", "world", (player, arg) -> {
             var pred = cachedTime(arg);
             return pred != null && pred.test(player.getWorld().getTime());
-        });
-        playerCondition("weather", (player, arg) -> {
+        }, ParamSpec.string("range", true));
+        playerCondition("weather", "world", (player, arg) -> {
             var world = player.getWorld();
             return arg.equalsIgnoreCase(world.isThundering() ? "thunder" : world.hasStorm() ? "rain" : "clear");
-        });
-        playerCondition("gamemode", (player, arg) -> player.getGameMode().name().equalsIgnoreCase(arg));
-        playerCondition("holding", (player, arg) -> cachedMatcher(arg).matches(player.getInventory().getItemInMainHand()));
-        playerCondition("offhand", (player, arg) -> cachedMatcher(arg).matches(player.getInventory().getItemInOffHand()));
-        playerCondition("wearing", (player, arg) -> {
+        }, ParamSpec.select("weather", true, List.of("clear", "rain", "thunder"), "clear"));
+        playerCondition("gamemode", "player",
+                (player, arg) -> player.getGameMode().name().equalsIgnoreCase(arg),
+                ParamSpec.select("mode", true, List.of("SURVIVAL", "CREATIVE", "ADVENTURE", "SPECTATOR"), "SURVIVAL"));
+        playerCondition("holding", "inventory",
+                (player, arg) -> cachedMatcher(arg).matches(player.getInventory().getItemInMainHand()),
+                ParamSpec.of("item", ParamType.ITEM_SPEC, true));
+        playerCondition("offhand", "inventory",
+                (player, arg) -> cachedMatcher(arg).matches(player.getInventory().getItemInOffHand()),
+                ParamSpec.of("item", ParamType.ITEM_SPEC, true));
+        playerCondition("wearing", "inventory", (player, arg) -> {
             ItemMatcher matcher = cachedMatcher(arg);
             for (ItemStack stack : player.getInventory().getArmorContents()) {
                 if (matcher.matches(stack)) return true;
             }
             return false;
-        });
-        playerCondition("empty_slots", (player, arg) -> {
+        }, ParamSpec.of("item", ParamType.ITEM_SPEC, true));
+        playerCondition("empty_slots", "inventory", (player, arg) -> {
             int required = nonNegative(arg);
             for (ItemStack stack : player.getInventory().getStorageContents()) {
                 if ((stack == null || stack.isEmpty()) && --required <= 0) return true;
             }
             return required == 0;
-        });
-        playerCondition("height", (player, arg) -> {
+        }, ParamSpec.integer("slots", true, 1, 0.0, 36.0));
+        playerCondition("height", "player", (player, arg) -> {
             var pred = cachedNumeric(arg, false);
             return pred != null && pred.test(player.getY());
-        });
-        playerCondition("health", (player, arg) -> {
+        }, ParamSpec.string("expr", true));
+        playerCondition("health", "player", (player, arg) -> {
             var pred = cachedNumeric(arg, false);
             return pred != null && pred.test(player.getHealth());
-        });
-        playerCondition("hunger", (player, arg) -> {
+        }, ParamSpec.string("expr", true));
+        playerCondition("hunger", "player", (player, arg) -> {
             var pred = cachedNumeric(arg, true);
             return pred != null && pred.test(player.getFoodLevel());
-        });
-        playerCondition("riding", (player, arg) -> {
+        }, ParamSpec.string("expr", true));
+        playerCondition("riding", "player", (player, arg) -> {
             Entity vehicle = player.getVehicle();
             if (vehicle == null) return false;
             if (arg.isBlank()) return true;
@@ -202,58 +212,72 @@ public final class TriggerActionLibrary {
             String full = RegistryKeys.entityType(vehicle.getType());
             if (full.equalsIgnoreCase(expected)) return true;
             return expected.indexOf(':') < 0 && vehicle.getType().name().equalsIgnoreCase(expected);
-        });
-        playerCondition("moon_phase", (player, arg) -> {
+        }, ParamSpec.of("entity", ParamType.ENTITY_SPEC, false));
+        playerCondition("moon_phase", "world", (player, arg) -> {
             var pred = cachedMoonPhase(arg);
             return pred != null && pred.test(player.getWorld().getMoonPhase());
-        });
-        playerCondition("vanilla_adv", (player, arg) -> {
+        }, ParamSpec.select("phase", true, List.of(
+                "FULL_MOON", "WANING_GIBBOUS", "LAST_QUARTER", "WANING_CRESCENT",
+                "NEW_MOON", "WAXING_CRESCENT", "FIRST_QUARTER", "WAXING_GIBBOUS"), "FULL_MOON"));
+        playerCondition("vanilla_adv", "progress", (player, arg) -> {
             if (Bukkit.getServer() == null) return false;
             NamespacedKey key = cachedKey(arg);
             if (key == null) return false;
             Advancement adv = Bukkit.getAdvancement(key);
             return adv != null && player.getAdvancementProgress(adv).isDone();
-        });
-        playerCondition("effect", (player, arg) -> {
+        }, ParamSpec.string("id", true));
+        playerCondition("effect", "player", (player, arg) -> {
             PotionEffectType type = cachedEffectType(arg);
             return type != null && player.hasPotionEffect(type);
-        });
-        playerCondition("has_item", (player, arg) -> {
+        }, ParamSpec.of("effect", ParamType.POTION_EFFECT, true));
+        playerCondition("has_item", "inventory", (player, arg) -> {
             var item = ItemAmount.parse(arg);
             return InventoryOps.count(player.getInventory(), cachedMatcher(item.id), item.amount) == item.amount;
-        });
-        playerCondition("level_gte", (player, arg) -> player.getLevel() >= Integer.parseInt(arg.trim()));
-        playerCondition("money_gte", this::hasMoney);
-        safeCondition("flag", (ctx, arg) -> {
+        }, ParamSpec.of("item", ParamType.ITEM_SPEC, true), ParamSpec.integer("amount", false, 1, 1.0, 2304.0));
+        playerCondition("level_gte", "player",
+                (player, arg) -> player.getLevel() >= Integer.parseInt(arg.trim()),
+                ParamSpec.integer("level", true, 10, 0.0, 10000.0));
+        playerCondition("money_gte", "economy", this::hasMoney,
+                ParamSpec.decimal("amount", true, 100.0, 0.0, null),
+                ParamSpec.of("currency", ParamType.CURRENCY, false));
+        safeCondition("flag", "state", (ctx, arg) -> {
             var store = state.get();
             if (store == null) return false;
             var parsed = cachedStateKey(arg);
             if (parsed == null) return false;
             Boolean flag = store.getFlag(parsed.resolve(ctx.player(), scopes));
             return Boolean.TRUE.equals(flag);
-        });
-        safeCondition("var", (ctx, arg) -> {
+        }, ParamSpec.of("key", ParamType.STATE_KEY, true));
+        safeCondition("var", "state", (ctx, arg) -> {
             var store = state.get();
             if (store == null) return false;
             var parsed = cachedStateKey(arg);
             return parsed != null && store.get(parsed.resolve(ctx.player(), scopes)) != null;
-        });
+        }, ParamSpec.of("key", ParamType.STATE_KEY, true));
+        safeCondition("cause", "combat", this::matchesCause, ParamSpec.of("cause", ParamType.DAMAGE_CAUSE, true));
+        safeCondition("damage_type", "combat", this::matchesDamageType, ParamSpec.of("damage_type", ParamType.DAMAGE_TYPE, true));
+        safeCondition("enchants", "inventory", this::matchesEnchants, ParamSpec.of("enchantment", ParamType.ENCHANTMENT, true));
 
-        registry.registerPrefixCompiler("give_item", GiveItem::new);
-        action("take_item", (ctx, arg) -> {
+        registry.registerIdempotent(ActionType.reward(ActionKeys.aether("give_item"), GiveItem::new,
+                ParamSpec.of("item", ParamType.ITEM_SPEC, true),
+                ParamSpec.integer("amount", false, 1, 1.0, 2304.0)));
+        action("take_item", ActionRole.WORLD_ENTITY, (ctx, arg) -> {
             var item = ItemAmount.parse(arg);
             return ctx.player() != null && InventoryOps.take(ctx.player().getInventory(), cachedMatcher(item.id), item.amount)
                     ? ActionResult.CONTINUE : failure("ITEMS_MISSING");
-        });
-        registerParsedDisplayableAction("money", "currency",
+        }, ParamSpec.of("item", ParamType.ITEM_SPEC, true), ParamSpec.integer("amount", false, 1, 1.0, 2304.0));
+        registerParsedDisplayableAction("money", ActionRole.REWARD, "currency",
                 raw -> new MoneyArgs(raw, TriggerEconomyBridge.CurrencyAmount.parse(raw)),
                 (args, ctx) -> money(ctx, args.amount()),
-                args -> new RewardDisplay("currency", args.raw(), args.raw()));
-        registerParsedDisplayableAction("give_level", "level",
+                args -> new RewardDisplay("currency", args.raw(), args.raw()),
+                ParamSpec.decimal("amount", true, 100.0, null, null),
+                ParamSpec.of("currency", ParamType.CURRENCY, false));
+        registerParsedDisplayableAction("give_level", ActionRole.REWARD, "level",
                 TriggerActionLibrary::nonNegative,
                 (delta, ctx) -> changeLevel(ctx, delta),
-                delta -> new RewardDisplay("level", Integer.toString(delta), "+" + delta + " LVL"));
-        registerParsedDisplayableAction("give_exp", "exp",
+                delta -> new RewardDisplay("level", Integer.toString(delta), "+" + delta + " LVL"),
+                ParamSpec.integer("levels", true, 1, 1.0, 1000.0));
+        registerParsedDisplayableAction("give_exp", ActionRole.REWARD, "exp",
                 TriggerActionLibrary::nonNegative,
                 (xp, ctx) -> {
                     Player player = ctx.player();
@@ -261,15 +285,17 @@ public final class TriggerActionLibrary {
                     player.giveExp(xp);
                     return ActionResult.CONTINUE;
                 },
-                xp -> new RewardDisplay("exp", Integer.toString(xp), "+" + xp + " XP"));
-        action("take_level", (ctx, arg) -> changeLevel(ctx, -nonNegative(arg)));
-        action("take_exp", (ctx, arg) -> {
+                xp -> new RewardDisplay("exp", Integer.toString(xp), "+" + xp + " XP"),
+                ParamSpec.integer("exp", true, 50, 1.0, 1000000.0));
+        action("take_level", ActionRole.WORLD_ENTITY, (ctx, arg) -> changeLevel(ctx, -nonNegative(arg)),
+                ParamSpec.integer("levels", true, 1, 1.0, 1000.0));
+        action("take_exp", ActionRole.WORLD_ENTITY, (ctx, arg) -> {
             Player player = ctx.player();
             if (player == null) return failure("PLAYER_REQUIRED");
             player.setExperienceLevelAndProgress(Math.max(0, player.calculateTotalExperiencePoints() - nonNegative(arg)));
             return ActionResult.CONTINUE;
-        });
-        action("heal", (ctx, arg) -> {
+        }, ParamSpec.integer("exp", true, 50, 1.0, 1000000.0));
+        action("heal", ActionRole.WORLD_ENTITY, (ctx, arg) -> {
             var actor = recipient(ctx);
             if (actor == null) return failure("ENTITY_REQUIRED");
             var health = actor.getAttribute(Attribute.MAX_HEALTH);
@@ -278,26 +304,26 @@ public final class TriggerActionLibrary {
             if (!Double.isFinite(amount) || amount < 0) return failure("INVALID_ACTION_ARGUMENT");
             actor.setHealth(Math.min(health.getValue(), actor.getHealth() + amount));
             return ActionResult.CONTINUE;
-        });
-        action("feed", (ctx, arg) -> {
+        }, ParamSpec.decimal("amount", false, null, 0.0, 1024.0));
+        action("feed", ActionRole.WORLD_ENTITY, (ctx, arg) -> {
             if (ctx.player() == null) return failure("PLAYER_REQUIRED");
             int food = arg.isBlank() ? 20 : nonNegative(arg);
             ctx.player().setFoodLevel(Math.clamp((long) ctx.player().getFoodLevel() + food, 0, 20));
             return ActionResult.CONTINUE;
-        });
-        registerParsedAction("damage", TriggerActionLibrary::parsePositiveDouble, (amount, ctx) -> {
+        }, ParamSpec.integer("amount", false, 20, 0.0, 20.0));
+        registerParsedAction("damage", ActionRole.WORLD_ENTITY, TriggerActionLibrary::parsePositiveDouble, (amount, ctx) -> {
             var actor = recipient(ctx);
             if (actor == null) return failure("ENTITY_REQUIRED");
             actor.damage(amount);
             return ActionResult.CONTINUE;
-        });
-        registerParsedAction("velocity", TriggerActionLibrary::parseVector3, (vector, ctx) -> {
+        }, ParamSpec.decimal("amount", true, 2.0, 0.1, 10000.0));
+        registerParsedAction("velocity", ActionRole.WORLD_ENTITY, TriggerActionLibrary::parseVector3, (vector, ctx) -> {
             var actor = recipient(ctx);
             if (actor == null) return failure("ENTITY_REQUIRED");
             actor.setVelocity(new org.bukkit.util.Vector(vector[0], vector[1], vector[2]));
             return ActionResult.CONTINUE;
-        });
-        registerParsedAction("launch", TriggerActionLibrary::parseLaunch, (launch, ctx) -> {
+        }, ParamSpec.string("vector", true));
+        registerParsedAction("launch", ActionRole.WORLD_ENTITY, TriggerActionLibrary::parseLaunch, (launch, ctx) -> {
             var actor = recipient(ctx);
             if (actor == null) return failure("ENTITY_REQUIRED");
             var direction = actor.getLocation().getDirection();
@@ -310,16 +336,16 @@ public final class TriggerActionLibrary {
             direction.setY(launch.up());
             actor.setVelocity(direction);
             return ActionResult.CONTINUE;
-        });
-        registerParsedAction("highlight_block", HighlightBlockArgs::parse, (args, ctx) -> {
+        }, ParamSpec.string("impulse", true));
+        registerParsedAction("highlight_block", ActionRole.FEEDBACK, HighlightBlockArgs::parse, (args, ctx) -> {
             Player player = ctx.player();
             if (player == null) return failure("PLAYER_REQUIRED");
             var bridge = host == null ? null : AetherServices.find(host, com.aether.runtime.sandbox.BlockHighlightBridge.class);
             if (bridge == null) return failure("BLOCK_HIGHLIGHT_UNAVAILABLE");
             bridge.highlightBlock(player, args.x(), args.y(), args.z(), args.ticks());
             return ActionResult.CONTINUE;
-        });
-        registerParsedAction("temp_block", TempBlockArgs::parse, (args, ctx) -> {
+        }, ParamSpec.string("args", true));
+        registerParsedAction("temp_block", ActionRole.FEEDBACK, TempBlockArgs::parse, (args, ctx) -> {
             Player player = ctx.player();
             if (player == null) return failure("PLAYER_REQUIRED");
             var bridge = host == null ? null : AetherServices.find(host, com.aether.runtime.sandbox.TempBlockBridge.class);
@@ -328,18 +354,23 @@ public final class TriggerActionLibrary {
             var loc = new Location(player.getWorld(), args.x(), args.y(), args.z());
             return bridge.place(player, loc, args.material(), args.ticks(), true)
                     ? ActionResult.CONTINUE : failure("TEMP_BLOCK_FAILED");
-        });
-        registry.registerPrefixCompiler("effect", this::compileEffectAction);
-        registry.registerPrefixCompiler("clear_effect", this::compileClearEffectAction);
-        action("teleport", this::teleport);
-        registry.registerPrefixCompiler("firework", this::compileFireworkAction);
-        registry.registerPrefixCompiler("lightning_effect", _ -> ctx -> {
+        }, ParamSpec.string("args", true));
+        registry.registerIdempotent(ActionType.world(ActionKeys.aether("effect"), this::compileEffectAction,
+                ParamSpec.of("effect", ParamType.POTION_EFFECT, true),
+                ParamSpec.duration("duration", true, "30s"),
+                ParamSpec.integer("amplifier", false, 0, 0.0, 255.0)));
+        registry.registerIdempotent(ActionType.world(ActionKeys.aether("clear_effect"), this::compileClearEffectAction,
+                ParamSpec.of("effect", ParamType.POTION_EFFECT, false)));
+        action("teleport", ActionRole.WORLD_ENTITY, this::teleport, ParamSpec.string("location", true));
+        registry.registerIdempotent(ActionType.feedback(ActionKeys.aether("firework"), this::compileFireworkAction,
+                ParamSpec.string("spec", false)));
+        registry.registerIdempotent(ActionType.noArg(ActionKeys.aether("lightning_effect"), ActionRole.FEEDBACK, ctx -> {
             var target = recipient(ctx);
             if (target == null) return failure("ENTITY_REQUIRED");
             target.getWorld().strikeLightningEffect(target.getLocation());
             return ActionResult.CONTINUE;
-        });
-        registry.registerPrefixCompiler("cancel_event", arg -> {
+        }));
+        registry.registerIdempotent(ActionType.flow(ActionKeys.aether("cancel_event"), arg -> {
             boolean cancel = arg.isBlank() || arg.equalsIgnoreCase("true");
             if (!cancel && !arg.equalsIgnoreCase("false")) {
                 throw new IllegalArgumentException("cancel_event expects true or false");
@@ -348,18 +379,111 @@ public final class TriggerActionLibrary {
                 var mutation = ctx.attachment(EventMutation.KEY);
                 return mutation != null && mutation.cancel() ? ActionResult.CONTINUE : failure("EVENT_MUTATION_UNAVAILABLE");
             } : Action.NOOP;
-        });
-        registry.registerPrefixCompiler("clear_flag", raw -> compileClearStateAction(raw, true));
-        registry.registerPrefixCompiler("clear_var", raw -> compileClearStateAction(raw, false));
-        registry.registerPrefixCompiler("set_flag", raw -> compileChangeStateAction(raw, ScopedStateStore.Kind.FLAG, false));
-        registry.registerPrefixCompiler("set_var", raw -> compileChangeStateAction(raw, null, false));
-        registry.registerPrefixCompiler("add_var", raw -> compileChangeStateAction(raw, ScopedStateStore.Kind.NUMBER, true));
-        action("emit_trigger", (ctx, arg) -> {
+        }, ParamSpec.bool("cancel", true)));
+        registry.registerIdempotent(ActionType.state(ActionKeys.aether("clear_flag"), raw -> compileClearStateAction(raw, true),
+                ParamSpec.of("key", ParamType.STATE_KEY, true)));
+        registry.registerIdempotent(ActionType.state(ActionKeys.aether("clear_var"), raw -> compileClearStateAction(raw, false),
+                ParamSpec.of("key", ParamType.STATE_KEY, true)));
+        registry.registerIdempotent(ActionType.state(ActionKeys.aether("set_flag"), raw -> compileChangeStateAction(raw, ScopedStateStore.Kind.FLAG, false),
+                ParamSpec.of("key", ParamType.STATE_KEY, true),
+                ParamSpec.duration("ttl", false, null)));
+        registry.registerIdempotent(ActionType.state(ActionKeys.aether("set_var"), raw -> compileChangeStateAction(raw, null, false),
+                ParamSpec.of("key", ParamType.STATE_KEY, true),
+                ParamSpec.string("value", true),
+                ParamSpec.duration("ttl", false, null)));
+        registry.registerIdempotent(ActionType.state(ActionKeys.aether("add_var"), raw -> compileChangeStateAction(raw, ScopedStateStore.Kind.NUMBER, true),
+                ParamSpec.of("key", ParamType.STATE_KEY, true),
+                ParamSpec.decimal("delta", true, 1.0, null, null),
+                ParamSpec.duration("ttl", false, null)));
+        action("emit_trigger", ActionRole.FLOW, (ctx, arg) -> {
             String[] parts = arg.trim().split("\\s+", 2);
             if (bus == null || ctx.player() == null || parts[0].isBlank()) return failure("SIGNAL_INVALID");
             ExternalSignalChannel.emit(bus, ctx.player(), parts[0], signalVariables(parts.length == 2 ? parts[1] : ""));
             return ActionResult.CONTINUE;
-        });
+        }, ParamSpec.string("signal", true), ParamSpec.string("vars", false));
+    }
+
+    private boolean matchesBiome(EvalContext ctx, String arg) {
+        if (arg == null || arg.isBlank()) return false;
+        String actual = null;
+        Object raw = ctx.rawVariable("biome");
+        if (raw instanceof Biome b) {
+            actual = RegistryKeys.biome(b);
+        } else if (raw instanceof String s && !s.isBlank()) {
+            actual = s.trim().toLowerCase(Locale.ROOT);
+        } else if (ctx.player() != null) {
+            Player p = ctx.player();
+            var biome = p.getWorld().getBiome(
+                    (int) Math.floor(p.getX()),
+                    (int) Math.floor(p.getY()),
+                    (int) Math.floor(p.getZ()));
+            actual = RegistryKeys.biome(biome);
+        }
+        if (actual == null) return false;
+        return matchesNamespacedCsv(actual, arg);
+    }
+
+    private boolean matchesCause(EvalContext ctx, String arg) {
+        if (arg == null || arg.isBlank()) return false;
+        Object raw = ctx.rawVariable("cause");
+        String actual = raw instanceof DamageCause c ? RegistryKeys.damageCause(c)
+                : raw instanceof String s ? s : ctx.variable("cause");
+        if (actual == null || actual.isBlank()) return false;
+        for (String token : arg.split("[,;]")) {
+            String expected = token.trim();
+            if ("*".equals(expected) || "all".equalsIgnoreCase(expected) || actual.equalsIgnoreCase(expected)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean matchesDamageType(EvalContext ctx, String arg) {
+        if (arg == null || arg.isBlank()) return false;
+        Object raw = ctx.rawVariable("damage_type");
+        String actual = raw instanceof DamageType dt ? RegistryKeys.keyed(dt)
+                : raw instanceof String s ? s : ctx.variable("damage_type");
+        if (actual == null || actual.isBlank()) return false;
+        return matchesNamespacedCsv(actual, arg);
+    }
+
+    private boolean matchesEnchants(EvalContext ctx, String arg) {
+        if (arg == null || arg.isBlank()) return false;
+        Object raw = ctx.rawVariable("enchants");
+        if (raw instanceof Map<?, ?> map) {
+            for (Object key : map.keySet()) {
+                String actual = key instanceof Enchantment e ? RegistryKeys.enchantment(e)
+                        : key instanceof org.bukkit.Keyed k ? RegistryKeys.keyed(k)
+                        : key != null ? key.toString() : null;
+                if (actual != null && matchesNamespacedCsv(actual, arg)) return true;
+            }
+            return false;
+        }
+        if (raw instanceof Enchantment e) {
+            return matchesNamespacedCsv(RegistryKeys.enchantment(e), arg);
+        }
+        String csv = ctx.variable("enchants");
+        if (csv == null || csv.isBlank()) return false;
+        for (String item : csv.split(",")) {
+            String trimmed = item.trim();
+            if (!trimmed.isEmpty() && matchesNamespacedCsv(trimmed, arg)) return true;
+        }
+        return false;
+    }
+
+    private static boolean matchesNamespacedCsv(String actual, String expectedCsv) {
+        String normActual = actual.trim().toLowerCase(Locale.ROOT);
+        int actualColon = normActual.indexOf(':');
+        String shortActual = actualColon > 0 ? normActual.substring(actualColon + 1) : normActual;
+        for (String token : expectedCsv.split("[,;]")) {
+            String exp = token.trim().toLowerCase(Locale.ROOT);
+            if (exp.isEmpty()) continue;
+            if ("*".equals(exp) || "all".equals(exp)) return true;
+            if (exp.equals(normActual)) return true;
+            if (exp.indexOf(':') < 0 && exp.equals(shortActual)) return true;
+            if (actualColon < 0 && exp.equals("minecraft:" + normActual)) return true;
+        }
+        return false;
     }
 
     public TriggerBus.ContextBridge contextBridge() {
@@ -896,7 +1020,7 @@ public final class TriggerActionLibrary {
         return ActionResult.CONTINUE;
     }
 
-    public Action.Registry registry() {
+    public ActionRegistry registry() {
         return registry;
     }
 
@@ -919,6 +1043,15 @@ public final class TriggerActionLibrary {
             }
             @Override public @Nullable Component resolveLangKey(String key, TagResolver... resolvers) {
                 return delegate.resolveLangKey(key, resolvers);
+            }
+            @Override public @Nullable Component renderComponent(String raw) {
+                return delegate.renderComponent(raw);
+            }
+            @Override public boolean playSound(String rawSpec) {
+                return delegate.playSound(rawSpec);
+            }
+            @Override public @Nullable ActionResult dispatchCommand(String rawPayload, boolean console) {
+                return delegate.dispatchCommand(rawPayload, console);
             }
 
             @Override
@@ -1106,22 +1239,22 @@ public final class TriggerActionLibrary {
         return Map.copyOf(variables);
     }
 
-    private void safeCondition(String id, BiPredicate<EvalContext, String> check) {
-        registry.registerCondition(id, (ctx, value) -> {
+    private void safeCondition(String id, String category, BiPredicate<EvalContext, String> check, ParamSpec... params) {
+        registry.registerIdempotent(ConditionType.of(ActionKeys.aether(id), category, (ctx, value) -> {
             try {
                 return check.test(ctx, value);
             } catch (IllegalArgumentException | ArithmeticException error) {
                 return false;
             }
-        });
+        }, params));
     }
 
-    private void playerCondition(String id, BiPredicate<Player, String> check) {
-        safeCondition(id, (ctx, value) -> ctx.player() != null && check.test(ctx.player(), value));
+    private void playerCondition(String id, String category, BiPredicate<Player, String> check, ParamSpec... params) {
+        safeCondition(id, category, (ctx, value) -> ctx.player() != null && check.test(ctx.player(), value), params);
     }
 
-    private void action(String id, BiFunction<EvalContext, String, ActionResult> execute) {
-        registry.registerPrefixCompiler(id, raw -> {
+    private void action(String id, ActionRole role, BiFunction<EvalContext, String, ActionResult> execute, ParamSpec... params) {
+        registry.registerIdempotent(ActionType.of(ActionKeys.aether(id), role, raw -> {
             boolean dynamic = hasDynamicToken(raw);
             return ctx -> {
                 try {
@@ -1130,7 +1263,7 @@ public final class TriggerActionLibrary {
                     return failure("INVALID_ACTION_ARGUMENT");
                 }
             };
-        });
+        }, params));
     }
 
     private interface DisplayableAction extends Action, com.aether.action.delivery.DisplayableReward {}
@@ -1162,20 +1295,24 @@ public final class TriggerActionLibrary {
 
     private <A> void registerParsedAction(
             String id,
+            ActionRole role,
             Function<String, A> parser,
-            BiFunction<A, EvalContext, ActionResult> body
+            BiFunction<A, EvalContext, ActionResult> body,
+            ParamSpec... params
     ) {
-        registry.registerPrefixCompiler(id, raw -> compileParsedAction(raw, parser, body));
+        registry.registerIdempotent(ActionType.of(ActionKeys.aether(id), role, raw -> compileParsedAction(raw, parser, body), params));
     }
 
     private <A> void registerParsedDisplayableAction(
             String id,
+            ActionRole role,
             String kind,
             Function<String, A> parser,
             BiFunction<A, EvalContext, ActionResult> execute,
-            Function<A, RewardDisplay> displayFactory
+            Function<A, RewardDisplay> displayFactory,
+            ParamSpec... params
     ) {
-        registry.registerPrefixCompiler(id, raw -> {
+        registry.registerIdempotent(ActionType.of(ActionKeys.aether(id), role, raw -> {
             if (!hasDynamicToken(raw)) {
                 final A fixed;
                 RewardDisplay fixedDisplay;
@@ -1217,7 +1354,7 @@ public final class TriggerActionLibrary {
                     }
                 }
             };
-        });
+        }, params));
     }
 
     private static DisplayableAction invalidDisplayableAction(String kind, String raw) {

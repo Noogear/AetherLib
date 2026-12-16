@@ -19,7 +19,7 @@ public final class AetherPlaceholders implements AutoCloseable, Listener {
     private final Plugin host;
     private final AetherPlaceholderHub hub = AetherPlaceholderHub.createLocal();
     private final AutoCloseable papiHook;
-    private final AutoCloseable inboundHook;
+    private final LockFreePapiEngine inbound = LockFreePapiEngine.instance();
     private final java.util.concurrent.atomic.AtomicBoolean exportSyncQueued = new java.util.concurrent.atomic.AtomicBoolean();
     private Runnable syncExports = () -> {};
     private java.util.function.Predicate<String> exported = ignored -> false;
@@ -29,16 +29,21 @@ public final class AetherPlaceholders implements AutoCloseable, Listener {
         this.host = host;
         if (Bukkit.getServer() == null) {
             papiHook = () -> {};
-            inboundHook = () -> {};
             return;
         }
         AetherText.setExternalPlaceholderBackend(hub);
         host.getServer().getPluginManager().registerEvents(this, host);
-        var inbound = LockFreePapiEngine.instance();
-        inboundHook = inbound.attach(host);
         hub.setFallback(inbound);
         hub.onChange(this::requestExportSync);
-        papiHook = DeferredPluginHook.whenEnabled(host, "PlaceholderAPI", () -> PapiAutoExporter.install(this), this::removeExports);
+        papiHook = DeferredPluginHook.whenEnabled(host, "PlaceholderAPI",
+                () -> {
+                    inbound.bindMirror(host);
+                    PapiAutoExporter.install(this);
+                },
+                () -> {
+                    removeExports();
+                    inbound.unbindMirror();
+                });
     }
 
     public static AetherPlaceholders runtime(Plugin owner) {
@@ -122,7 +127,7 @@ public final class AetherPlaceholders implements AutoCloseable, Listener {
             removeExports();
         } finally {
             try {
-                inboundHook.close();
+                inbound.unbindMirror();
             } finally {
                 hub.close();
             }

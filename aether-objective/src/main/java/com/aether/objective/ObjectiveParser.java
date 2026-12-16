@@ -1,31 +1,39 @@
 package com.aether.objective;
 
-import com.aether.action.Action;
+import com.aether.action.ActionRegistry;
 import com.aether.action.ConditionExpr;
 import com.aether.action.GroupDefinitions;
-import com.aether.trigger.action.TriggerActionLibrary;
+import com.aether.trigger.bus.TriggerBus;
 import com.aether.trigger.filter.AntiAbusePolicy;
 import com.aether.trigger.filter.TriggerFilterCompiler;
+import com.aether.trigger.meta.TriggerType;
 import org.bukkit.GameMode;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.EnumSet;
 import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Shared parser for objective definitions, used by advancements, challenges, and quests
- * without depending on the achievement loader.
- */
 public final class ObjectiveParser {
 
-    private final Action.Registry actions;
+    private final ActionRegistry actions;
+    private final @Nullable TriggerBus bus;
+    private final Set<GameMode> globalIgnoredGameModes;
 
-    public ObjectiveParser(Action.Registry actions) {
+    public ObjectiveParser(ActionRegistry actions) {
+        this(actions, null, AntiAbusePolicy.DEFAULT_IGNORED_GAME_MODES);
+    }
+
+    public ObjectiveParser(ActionRegistry actions, @Nullable TriggerBus bus) {
+        this(actions, bus, AntiAbusePolicy.DEFAULT_IGNORED_GAME_MODES);
+    }
+
+    public ObjectiveParser(ActionRegistry actions, @Nullable TriggerBus bus, @Nullable Set<GameMode> globalIgnoredGameModes) {
         this.actions = actions;
+        this.bus = bus;
+        this.globalIgnoredGameModes = globalIgnoredGameModes == null
+                ? AntiAbusePolicy.DEFAULT_IGNORED_GAME_MODES
+                : Set.copyOf(globalIgnoredGameModes);
     }
 
     public ObjectiveSpec objective(Map<String, Object> fields) {
@@ -40,14 +48,8 @@ public final class ObjectiveParser {
         var mode = enumValue(ObjectiveMode.class, fields.get("mode"),
                 id.equals(PapiObjective.ID) ? ObjectiveMode.STATEFUL_BOOL : ObjectiveMode.INCREMENTAL);
         var antiAbuse = map(fields.get("anti-abuse"));
-        var gameModes = EnumSet.noneOf(GameMode.class);
-        for (String gameMode : strings(antiAbuse.getOrDefault("ignore-game-modes", List.of("CREATIVE")))) {
-            gameModes.add(GameMode.valueOf(gameMode.toUpperCase(Locale.ROOT)));
-        }
-        var policy = new AntiAbusePolicy(gameModes, Set.copyOf(strings(antiAbuse.get("world-blacklist"))),
-                Set.copyOf(strings(antiAbuse.get("world-whitelist"))), bool(antiAbuse, "ignore-placed-blocks", true),
-                bool(antiAbuse, "ignore-spawner", true), bool(antiAbuse, "ignore-silk-touch", false),
-                TriggerActionLibrary.ttlMillis(string(antiAbuse, "pvp-victim-cooldown", "0")));
+        TriggerType triggerType = bus != null ? bus.triggerType(id) : null;
+        var policy = AntiAbusePolicy.forTrigger(triggerType, antiAbuse, globalIgnoredGameModes);
         Object expandedCondition = effectiveGroups.expandCondition(fields.get("condition"));
         Map<String, ?> filterFields = (id.equals(InteractiveTriggerChannel.NEARBY_SCAN) || id.equals(PapiObjective.ID))
                 ? Map.of() : fields;
@@ -103,40 +105,27 @@ public final class ObjectiveParser {
         return result;
     }
 
-    private static List<?> list(Object value) {
-        if (value == null) return List.of();
-        return value instanceof List<?> list ? list : List.of(value);
-    }
-
-    private static List<String> strings(Object value) {
-        return list(value).stream().map(item -> {
-            if (!(item instanceof String text)) throw new IllegalArgumentException("Expected text, got " + item);
-            return text;
-        }).toList();
-    }
-
     private static String string(Map<String, Object> values, String key, String fallback) {
         Object raw = values.get(key);
         return raw == null ? fallback : raw.toString();
     }
 
-    private static double decimal(Map<String, Object> values, String key, double fallback) {
-        Object value = values.get(key);
-        if (value == null) return fallback;
-        if (!(value instanceof Number number) || !Double.isFinite(number.doubleValue())) {
-            throw new IllegalArgumentException("Expected finite number for " + key);
-        }
-        return number.doubleValue();
-    }
-
     private static boolean bool(Map<String, Object> values, String key, boolean fallback) {
-        Object value = values.get(key);
-        if (value == null) return fallback;
-        if (!(value instanceof Boolean bool)) throw new IllegalArgumentException("Expected boolean for " + key);
-        return bool;
+        Object raw = values.get(key);
+        if (raw == null) return fallback;
+        if (raw instanceof Boolean bool) return bool;
+        throw new IllegalArgumentException("Expected boolean for " + key);
     }
 
-    private static <E extends Enum<E>> E enumValue(Class<E> type, Object value, E fallback) {
-        return value == null ? fallback : Enum.valueOf(type, value.toString().replace('-', '_').toUpperCase(Locale.ROOT));
+    private static double decimal(Map<String, Object> values, String key, double fallback) {
+        Object raw = values.get(key);
+        if (raw == null) return fallback;
+        if (raw instanceof Number number) return number.doubleValue();
+        return Double.parseDouble(raw.toString().trim());
+    }
+
+    private static <E extends Enum<E>> E enumValue(Class<E> type, Object raw, E fallback) {
+        if (raw == null) return fallback;
+        return Enum.valueOf(type, raw.toString().trim().replace('-', '_').toUpperCase(java.util.Locale.ROOT));
     }
 }

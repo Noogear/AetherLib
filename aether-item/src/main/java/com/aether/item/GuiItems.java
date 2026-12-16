@@ -1,11 +1,12 @@
 package com.aether.item;
 
+import com.aether.hook.skin.SkinService;
+import com.aether.hook.skin.SkinSource;
 import com.aether.runtime.PaperMaterials;
 import com.aether.text.AetherText;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.aether.text.placeholder.ExternalPlaceholderBackend;
 import com.destroystokyo.paper.profile.PlayerProfile;
-import com.destroystokyo.paper.profile.ProfileProperty;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import net.kyori.adventure.key.Key;
@@ -44,7 +45,6 @@ import org.bukkit.inventory.meta.trim.ArmorTrim;
 import org.bukkit.potion.PotionType;
 import org.jetbrains.annotations.Nullable;
 
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -61,7 +61,6 @@ public final class GuiItems {
 
     private static final PlainTextComponentSerializer PLAIN = PlainTextComponentSerializer.plainText();
     private static final Cache<String, Sound> SOUND_CACHE = Caffeine.newBuilder().maximumSize(512).build();
-    private static final Cache<String, PlayerProfile> BASE64_PROFILE_CACHE = Caffeine.newBuilder().maximumSize(512).build();
     private static volatile @Nullable java.util.EnumSet<Material> dyeableMaterials;
 
     private GuiItems() {
@@ -725,48 +724,25 @@ public final class GuiItems {
                 }
             }
             if (!trimmed.isEmpty()) {
-                if (trimmed.startsWith("head:")) {
-                    trimmed = trimmed.substring("head:".length()).trim();
-                }
-                if (trimmed.startsWith("base64:")) {
-                    applyBase64Texture(stack, trimmed.substring("base64:".length()).trim());
-                    return;
-                }
-                if (trimmed.startsWith("player:")) {
-                    String playerName = trimmed.substring("player:".length()).trim();
-                    if (!playerName.isEmpty() && Bukkit.getServer() != null) {
-                        ItemComponents.setProfile(stack, Bukkit.createProfile(playerName));
+                SkinSource source = SkinSource.parse(trimmed);
+                if (source instanceof SkinSource.Texture tex) {
+                    PlayerProfile profile = SkinService.textureProfile(tex.value(), tex.signature());
+                    if (profile != null) {
+                        ItemComponents.setProfile(stack, profile);
                         return;
                     }
-                }
-                if (trimmed.length() > 32 && !trimmed.contains(" ")) {
-                    applyBase64Texture(stack, trimmed);
-                    return;
-                }
-                if (!trimmed.equalsIgnoreCase("mirror") && !trimmed.equalsIgnoreCase("owner")
-                        && !trimmed.equalsIgnoreCase("viewer") && trimmed.length() <= 16
-                        && Bukkit.getServer() != null) {
-                    ItemComponents.setProfile(stack, Bukkit.createProfile(trimmed));
-                    return;
+                } else if (source instanceof SkinSource.Named named) {
+                    String name = named.identifier();
+                    if (!name.isEmpty() && name.length() <= 16 && Bukkit.getServer() != null) {
+                        ItemComponents.setProfile(stack, Bukkit.createProfile(name));
+                        return;
+                    }
                 }
             }
         }
         if (fallbackOwner != null) {
             ItemComponents.setProfile(stack, fallbackOwner.getPlayerProfile());
         }
-    }
-
-    private static void applyBase64Texture(ItemStack stack, String base64) {
-        if (base64.isEmpty() || Bukkit.getServer() == null) {
-            return;
-        }
-        PlayerProfile profile = BASE64_PROFILE_CACHE.get(base64, key -> {
-            UUID id = UUID.nameUUIDFromBytes(key.getBytes(StandardCharsets.UTF_8));
-            PlayerProfile created = Bukkit.createProfile(id, "aether_head");
-            created.setProperty(new ProfileProperty("textures", key));
-            return created;
-        });
-        ItemComponents.setProfile(stack, profile);
     }
 
     public static @Nullable Color parseHexColor(String hex) {

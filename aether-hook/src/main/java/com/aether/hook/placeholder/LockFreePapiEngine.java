@@ -1,7 +1,6 @@
 package com.aether.hook.placeholder;
 
 import com.aether.text.placeholder.ExternalPlaceholderBackend;
-import com.aether.hook.DeferredPluginHook;
 import me.clip.placeholderapi.PlaceholderAPIPlugin;
 import me.clip.placeholderapi.events.ExpansionRegisterEvent;
 import me.clip.placeholderapi.events.ExpansionUnregisterEvent;
@@ -37,7 +36,7 @@ import java.util.concurrent.atomic.AtomicLong;
  * <p>All {@code me.clip.placeholderapi.*} class references are strictly isolated inside
  * {@link PapiLiveMirror} so this class loads safely when PlaceholderAPI is absent.
  */
-public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
+final class LockFreePapiEngine implements ExternalPlaceholderBackend {
 
     private static final LockFreePapiEngine INSTANCE = new LockFreePapiEngine();
 
@@ -50,20 +49,8 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
     private LockFreePapiEngine() {
     }
 
-    public static LockFreePapiEngine instance() {
+    static LockFreePapiEngine instance() {
         return INSTANCE;
-    }
-
-    AutoCloseable attach(Plugin host) {
-        AutoCloseable hook = DeferredPluginHook.whenEnabled(host, "PlaceholderAPI",
-                () -> bindMirror(host), this::unbindMirror);
-        return () -> {
-            try {
-                hook.close();
-            } finally {
-                unbindMirror();
-            }
-        };
     }
 
     @Override
@@ -122,7 +109,7 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
         return PapiLiveMirror.invokeRelational(handle, viewer, target, params);
     }
 
-    private synchronized void bindMirror(Plugin owner) {
+    synchronized void bindMirror(Plugin owner) {
         if (!owner.isEnabled() || Bukkit.getServer() == null || !Bukkit.getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             return;
         }
@@ -141,7 +128,7 @@ public final class LockFreePapiEngine implements ExternalPlaceholderBackend {
         }
     }
 
-    private synchronized void unbindMirror() {
+    synchronized void unbindMirror() {
         Object prev = this.liveMirror;
         this.liveMirror = null;
         this.papiActive = false;

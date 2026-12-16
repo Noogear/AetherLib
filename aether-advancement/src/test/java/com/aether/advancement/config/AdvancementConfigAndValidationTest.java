@@ -132,17 +132,17 @@ class AdvancementConfigAndValidationTest {
         );
 
         Object expandedCond = groups.expandCondition(List.of("group:vip", Map.of("group", "base")));
-        var compiled = Action.Registry.core().compileCondition(expandedCond);
+        var compiled = com.aether.action.ActionRegistry.createDefault().compileCondition(expandedCond);
         assertTrue(compiled.test(EvalContext.of(null, null, Map.of("level", "15", "vip", "true"))));
         assertFalse(compiled.test(EvalContext.of(null, null, Map.of("level", "15", "vip", "false"))));
         assertFalse(compiled.test(EvalContext.of(null, null, Map.of("level", "5", "vip", "true"))));
 
         var pings = new AtomicInteger();
-        var registry = Action.Registry.core().child();
-        registry.registerPrefixCompiler("ping", _ -> _ -> {
+        var registry = com.aether.action.ActionRegistry.createDefault();
+        registry.register(com.aether.action.ActionType.custom(com.aether.action.ActionKeys.of("test", "ping"), _ -> _ -> {
             pings.incrementAndGet();
             return ActionResult.CONTINUE;
-        });
+        }));
         var expandedRewards = groups.expandActions(List.of("reward_group: bundle", "ping: d"));
         var plan = registry.compilePlan(com.aether.action.ReactionSpec.parseObject(expandedRewards));
         plan.execute(EvalContext.of(null, null));
@@ -156,7 +156,7 @@ class AdvancementConfigAndValidationTest {
 
     @Test
     void loaderParsesSubmitCurrencyFlatAmountNewFieldsGroupsAndMultiFileErrors(@TempDir Path dir) throws Exception {
-        var registry = Action.Registry.core().child();
+        var registry = com.aether.action.ActionRegistry.createDefault();
         var groups = new GroupDefinitions(
                 Map.of("ready", "{ready} == true"),
                 Map.of("bonus", List.of("tell: ok"))
@@ -255,7 +255,7 @@ class AdvancementConfigAndValidationTest {
 
     @Test
     void dispatchIndexUsesInvertedMaterialAndEntityArraysAndPreservesWildcards() {
-        var reg = Action.Registry.core();
+        var reg = com.aether.action.ActionRegistry.createDefault();
         var tab = new AdvancementTabDef("t:tab", "t", "Tab", "book", "stone", 0, false,
                 ScopeType.PLAYER, Visibility.ALWAYS, new Position(1, 1), "", true, "",
                 ConditionExpr.ALWAYS_TRUE, ReactionPlan.EMPTY);

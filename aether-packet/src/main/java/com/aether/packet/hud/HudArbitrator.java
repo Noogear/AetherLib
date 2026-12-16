@@ -132,6 +132,22 @@ public final class HudArbitrator implements Listener, AutoCloseable {
         }
     }
 
+    /** Clears {@code channelId} and immediately re-delivers the next winning slot or an empty bar. */
+    public void clearAndRefresh(Player player, String channelId) {
+        Objects.requireNonNull(player, "player");
+        UUID playerId = player.getUniqueId();
+        clear(playerId, channelId);
+        long now = System.nanoTime();
+        var slots = playerSlots.get(playerId);
+        Slot remaining = slots == null ? null : selectWinner(slots, now);
+        if (remaining != null) {
+            deliver(player, playerId, remaining.content());
+            delivered.put(playerId, new DeliveryState(remaining.channelId(), remaining.content(), now));
+        } else {
+            deliver(player, playerId, Component.empty());
+        }
+    }
+
     public @Nullable Slot activeSlot(UUID playerId) {
         var slots = playerSlots.get(playerId);
         return slots == null ? null : selectWinner(slots, System.nanoTime());

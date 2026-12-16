@@ -1,21 +1,15 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ActionRegistry;
 import com.aether.action.ConditionExpr;
 import com.aether.action.EvalContext;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.ClickType;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.LinkedHashMap;
 import java.util.Locale;
-import java.util.Map;
-import java.util.function.BiPredicate;
 import java.util.regex.Pattern;
 
-/**
- * Declarative menu condition adapter delegating compilation and evaluation to the unified
- * {@code aether-action} {@link ConditionExpr} engine.
- */
 public final class MenuCondition {
 
     static final Pattern STATE = Pattern.compile("\\{\\s*state(?:[._]seconds)?\\s*}", Pattern.CASE_INSENSITIVE);
@@ -47,31 +41,21 @@ public final class MenuCondition {
                 usesSlotState && state != null ? state.at(slot) : null, click));
     }
 
-    public static MenuCondition compileObject(
-            @Nullable Object expression,
-            Map<String, BiPredicate<Player, String>> customEvaluators
-    ) {
-        return compile(expression, customEvaluators);
+    public static MenuCondition compileObject(@Nullable Object expression) {
+        return compile(expression, null);
     }
 
-    public static MenuCondition compile(
-            @Nullable Object expression,
-            Map<String, BiPredicate<Player, String>> customEvaluators
-    ) {
+    public static MenuCondition compile(@Nullable Object expression) {
+        return compile(expression, null);
+    }
+
+    public static MenuCondition compile(@Nullable Object expression, @Nullable ActionRegistry registry) {
         if (expression == null || expression instanceof String text && text.isBlank()) {
             return ALWAYS_TRUE;
         }
-        Map<String, BiPredicate<EvalContext, String>> adapted = null;
-        if (customEvaluators != null && !customEvaluators.isEmpty()) {
-            adapted = new LinkedHashMap<>(customEvaluators.size());
-            for (Map.Entry<String, BiPredicate<Player, String>> e : customEvaluators.entrySet()) {
-                BiPredicate<Player, String> fn = e.getValue();
-                if (e.getKey() != null && fn != null) {
-                    adapted.put(e.getKey().trim().toLowerCase(Locale.ROOT), (ctx, arg) -> fn.test(ctx.player(), arg));
-                }
-            }
-        }
-        ConditionExpr compiled = ConditionExpr.compileObject(expression, adapted);
+        ConditionExpr compiled = registry != null
+                ? registry.compileCondition(expression)
+                : ConditionExpr.compileObject(expression);
         return new MenuCondition(compiled, STATE.matcher(expression.toString()).find());
     }
 

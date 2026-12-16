@@ -2,7 +2,6 @@ package com.aether.item;
 
 import org.bukkit.Bukkit;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.invoke.MethodHandle;
@@ -10,14 +9,8 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * High-performance central registry of {@link CustomItemProvider}s with cached {@link MethodHandle}s,
@@ -25,92 +18,47 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class CustomItemRegistry {
 
-    private static final ConcurrentHashMap<String, CustomItemProvider> BY_PREFIX = new ConcurrentHashMap<>();
-    private static final CopyOnWriteArrayList<CustomItemProvider> PROVIDERS = new CopyOnWriteArrayList<>();
-    private record ActiveProviders(long epoch, long expiresAt, CustomItemProvider[] providers) {}
-    private static volatile @Nullable ActiveProviders active;
-    private static final AtomicLong EPOCH = new AtomicLong();
+    private static final NamespacedProviderRegistry<CustomItemProvider> REGISTRY = new NamespacedProviderRegistry<>(
+            CustomItemProvider::namespace,
+            CustomItemProvider::aliases,
+            CustomItemProvider::isAvailable,
+            CustomItemProvider[]::new
+    );
 
     private CustomItemRegistry() {
     }
 
-    private static final BuilderItemProvider NEXO = new BuilderItemProvider(
-            "nexo", "Nexo", "com.nexomc.nexo.api.NexoItems", "itemFromId", "idFromItem");
-    private static final BuilderItemProvider ORAXEN = new BuilderItemProvider(
-            "oraxen", "Oraxen", "io.th0rgal.oraxen.api.OraxenItems", "getItemById", "getIdByItem");
-
     static {
         register(new CraftEngineProvider());
-        register(new ItemsAdderProvider());
-        register(NEXO);
-        register(ORAXEN);
     }
 
     public static long epoch() {
-        return EPOCH.get();
+        return REGISTRY.epoch();
     }
 
     public static @Nullable String normalizeId(@Nullable String rawId) {
-        if (rawId == null) {
-            return null;
-        }
-        String id = rawId.trim().toLowerCase(Locale.ROOT);
-        int separator = id.indexOf(':');
-        if (separator <= 0 || separator == id.length() - 1) {
-            return id;
-        }
-        var provider = BY_PREFIX.get(id.substring(0, separator).trim());
-        return provider == null ? id : provider.namespace().toLowerCase(Locale.ROOT) + ":" + id.substring(separator + 1).trim();
+        return REGISTRY.normalizeId(rawId);
     }
 
     public static void invalidateCache() {
         CraftEngineProvider.invalidate();
-        ItemsAdderProvider.invalidate();
-        NEXO.invalidate();
-        ORAXEN.invalidate();
-        EPOCH.incrementAndGet();
+        REGISTRY.bumpEpoch();
     }
 
-    public static synchronized void register(CustomItemProvider provider) {
-        Objects.requireNonNull(provider, "provider");
-        if (!PROVIDERS.contains(provider)) {
-            PROVIDERS.add(provider);
-        }
-        BY_PREFIX.put(provider.namespace().trim().toLowerCase(Locale.ROOT), provider);
-        for (String alias : provider.aliases()) {
-            if (alias != null && !alias.isBlank()) {
-                BY_PREFIX.put(alias.trim().toLowerCase(Locale.ROOT), provider);
-            }
-        }
-        EPOCH.incrementAndGet();
+    public static void register(CustomItemProvider provider) {
+        REGISTRY.register(provider);
     }
 
-    public static synchronized void unregister(String namespace) {
-        if (namespace == null || namespace.isBlank()) {
-            return;
-        }
-        CustomItemProvider removed = BY_PREFIX.remove(namespace.trim().toLowerCase(Locale.ROOT));
-        if (removed != null) {
-            PROVIDERS.remove(removed);
-            BY_PREFIX.entrySet().removeIf(e -> e.getValue() == removed);
-            EPOCH.incrementAndGet();
-        }
+    public static void unregister(String namespace) {
+        REGISTRY.unregister(namespace);
     }
 
     public static Collection<CustomItemProvider> providers() {
-        return Collections.unmodifiableSet(new LinkedHashSet<>(PROVIDERS));
+        return REGISTRY.providers();
     }
 
     public static boolean hasPrefix(@Nullable String spec) {
-        if (spec == null || spec.isBlank()) {
-            return false;
-        }
-        int idx = spec.indexOf(':');
-        if (idx <= 0) {
-            return false;
-        }
-        String prefix = spec.substring(0, idx).trim().toLowerCase(Locale.ROOT);
-        return BY_PREFIX.containsKey(prefix);
+        return REGISTRY.hasPrefix(spec);
     }
 
     public static @Nullable ItemStack build(@Nullable String spec) {
@@ -124,7 +72,7 @@ public final class CustomItemRegistry {
         }
         String prefix = trimmed.substring(0, idx).trim().toLowerCase(Locale.ROOT);
         String id = trimmed.substring(idx + 1).trim();
-        CustomItemProvider provider = BY_PREFIX.get(prefix);
+        CustomItemProvider provider = REGISTRY.byPrefix(prefix);
         if (provider == null || !provider.isAvailable()) {
             return null;
         }
@@ -132,24 +80,6 @@ public final class CustomItemRegistry {
             return provider.buildItem(id);
         } catch (Throwable ignored) {
             return null;
-        }
-    }
-
-    private static CustomItemProvider[] activeProviders() {
-        long now = System.currentTimeMillis();
-        ActiveProviders snapshot = active;
-        if (snapshot != null && snapshot.epoch() == epoch() && snapshot.expiresAt() > now) {
-            return snapshot.providers();
-        }
-        synchronized (CustomItemRegistry.class) {
-            snapshot = active;
-            long revision = epoch();
-            if (snapshot == null || snapshot.epoch() != revision || snapshot.expiresAt() <= now) {
-                var providers = PROVIDERS.stream().filter(CustomItemProvider::isAvailable).toArray(CustomItemProvider[]::new);
-                snapshot = new ActiveProviders(revision, now + 5000L, providers);
-                active = snapshot;
-            }
-            return snapshot.providers();
         }
     }
 
@@ -162,7 +92,7 @@ public final class CustomItemRegistry {
     }
 
     public static @Nullable String identify(@Nullable ItemStack stack, @Nullable java.util.Set<String> namespaces) {
-        var available = activeProviders();
+        var available = REGISTRY.activeProviders();
         if (available.length == 0 || stack == null || ItemComponents.isAir(stack.getType())) {
             return null;
         }
@@ -198,7 +128,7 @@ public final class CustomItemRegistry {
     static boolean matchesWithoutIdentification(String normalizedId) {
         int separator = normalizedId.indexOf(':');
         if (separator <= 0) return false;
-        var provider = BY_PREFIX.get(normalizedId.substring(0, separator));
+        var provider = REGISTRY.byPrefix(normalizedId.substring(0, separator));
         return provider != null && provider.matchesPlainItems();
     }
 
@@ -213,7 +143,7 @@ public final class CustomItemRegistry {
         }
         String prefix = trimmed.substring(0, idx).trim().toLowerCase(Locale.ROOT);
         String expectedId = trimmed.substring(idx + 1).trim();
-        CustomItemProvider provider = BY_PREFIX.get(prefix);
+        CustomItemProvider provider = REGISTRY.byPrefix(prefix);
         if (provider == null || !provider.isAvailable() || !provider.matchesPlainItems()
                 && Bukkit.getServer() != null && !ItemComponents.hasComponentOverrides(stack)) {
             return false;
@@ -223,14 +153,6 @@ public final class CustomItemRegistry {
         } catch (Throwable ignored) {
             return false;
         }
-    }
-
-    private static boolean isPluginEnabled(String name) {
-        if (Bukkit.getServer() == null) {
-            return false;
-        }
-        Plugin plugin = Bukkit.getPluginManager().getPlugin(name);
-        return plugin != null && plugin.isEnabled();
     }
 
     private static final class CraftEngineProvider implements CustomItemProvider {
@@ -285,7 +207,7 @@ public final class CustomItemRegistry {
 
         @Override public String namespace() { return "craftengine"; }
         @Override public Collection<String> aliases() { return List.of("ce"); }
-        @Override public boolean isAvailable() { return isPluginEnabled("CraftEngine"); }
+        @Override public boolean isAvailable() { return NamespacedProviderRegistry.isPluginEnabled("CraftEngine"); }
 
         @Override
         public @Nullable ItemStack buildItem(String itemId) {
@@ -321,155 +243,6 @@ public final class CustomItemRegistry {
             } catch (Throwable ignored) {
                 return null;
             }
-        }
-    }
-
-    private static final class ItemsAdderProvider implements CustomItemProvider {
-        private record Handles(
-                MethodHandle getInstance,
-                MethodHandle getItemStack,
-                MethodHandle byItemStack,
-                MethodHandle getNamespacedId
-        ) {
-        }
-
-        private static volatile @Nullable Handles handles;
-        private static volatile boolean failed;
-
-        static void invalidate() {
-            handles = null;
-            failed = false;
-        }
-
-        private static @Nullable Handles resolve() {
-            Handles h = handles;
-            if (h != null) return h;
-            if (failed) return null;
-            try {
-                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                Class<?> csCls = Class.forName("dev.lone.itemsadder.api.CustomStack");
-                Handles created = new Handles(
-                        lookup.findStatic(csCls, "getInstance", MethodType.methodType(csCls, String.class)),
-                        lookup.findVirtual(csCls, "getItemStack", MethodType.methodType(ItemStack.class)),
-                        lookup.findStatic(csCls, "byItemStack", MethodType.methodType(csCls, ItemStack.class)),
-                        lookup.findVirtual(csCls, "getNamespacedID", MethodType.methodType(String.class))
-                );
-                handles = created;
-                return created;
-            } catch (Throwable ignored) {
-                failed = true;
-                return null;
-            }
-        }
-
-        @Override public String namespace() { return "itemsadder"; }
-        @Override public Collection<String> aliases() { return List.of("ia"); }
-        @Override public boolean isAvailable() { return isPluginEnabled("ItemsAdder"); }
-
-        @Override
-        public @Nullable ItemStack buildItem(String itemId) {
-            Handles h = resolve();
-            if (h == null) return null;
-            try {
-                Object cs = h.getInstance.invoke(itemId);
-                if (cs == null) return null;
-                return (ItemStack) h.getItemStack.invoke(cs);
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-
-        @Override
-        public @Nullable String identifyItem(ItemStack stack) {
-            Handles h = resolve();
-            if (h == null) return null;
-            try {
-                Object cs = h.byItemStack.invoke(stack);
-                if (cs == null) return null;
-                return (String) h.getNamespacedId.invoke(cs);
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-    }
-
-    private static @Nullable org.bukkit.NamespacedKey identityKey(Class<?> type) {
-        try {
-            var field = type.getDeclaredField("ITEM_ID");
-            if (field.trySetAccessible() && field.get(null) instanceof org.bukkit.NamespacedKey key) {
-                return key;
-            }
-        } catch (ReflectiveOperationException | RuntimeException ignored) {
-        }
-        return null;
-    }
-
-    private static final class BuilderItemProvider implements CustomItemProvider {
-        private record Handles(MethodHandle fromId, MethodHandle build, MethodHandle idFromItem, @Nullable org.bukkit.NamespacedKey identityKey) {}
-
-        private final String namespace;
-        private final String pluginName;
-        private final String apiClass;
-        private final String fromIdMethod;
-        private final String idFromItemMethod;
-        private volatile @Nullable Handles handles;
-        private volatile boolean failed;
-
-        BuilderItemProvider(String namespace, String pluginName, String apiClass, String fromIdMethod, String idFromItemMethod) {
-            this.namespace = namespace;
-            this.pluginName = pluginName;
-            this.apiClass = apiClass;
-            this.fromIdMethod = fromIdMethod;
-            this.idFromItemMethod = idFromItemMethod;
-        }
-
-        void invalidate() { handles = null; failed = false; }
-
-        private @Nullable Handles resolve() {
-            Handles h = handles;
-            if (h != null || failed) return h;
-            try {
-                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                Class<?> itemsCls = Class.forName(apiClass);
-                Method fromIdM = itemsCls.getMethod(fromIdMethod, String.class);
-                Method buildM = fromIdM.getReturnType().getMethod("build");
-                Method idM = itemsCls.getMethod(idFromItemMethod, ItemStack.class);
-                Handles created = new Handles(lookup.unreflect(fromIdM), lookup.unreflect(buildM),
-                        lookup.unreflect(idM), identityKey(itemsCls));
-                handles = created;
-                return created;
-            } catch (Throwable ignored) {
-                failed = true;
-                return null;
-            }
-        }
-
-        @Override public String namespace() { return namespace; }
-        @Override public boolean isAvailable() { return isPluginEnabled(pluginName); }
-
-        @Override
-        public @Nullable ItemStack buildItem(String itemId) {
-            Handles h = resolve();
-            if (h == null) return null;
-            try {
-                Object builder = h.fromId.invoke(itemId);
-                if (builder == null) return null;
-                return h.build.invoke(builder) instanceof ItemStack is ? is : null;
-            } catch (Throwable ignored) { return null; }
-        }
-
-        @Override
-        public @Nullable String identifyItem(ItemStack stack) {
-            Handles h = resolve();
-            if (h == null || (h.identityKey() == null
-                    ? !ItemComponents.hasPdcNamespace(stack, namespace)
-                    : !ItemComponents.hasPdcKey(stack, h.identityKey()))) {
-                return null;
-            }
-            try {
-                Object id = h.idFromItem.invoke(stack);
-                return id != null ? id.toString() : null;
-            } catch (Throwable ignored) { return null; }
         }
     }
 }

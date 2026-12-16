@@ -24,8 +24,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Zero-compile-dependency {@link MethodHandle}-cached protection bridge for third-party custom block
- * and furniture plugins (CraftEngine, ItemsAdder, Nexo, Oraxen).
+ * Zero-compile-dependency {@link MethodHandle}-cached protection bridge for CraftEngine custom block
+ * and furniture events.
  * <p>
  * Supports deferred plugin enable registration so {@code load: STARTUP} hosts automatically hook
  * custom-block plugins that enable in {@code POSTWORLD}, and caches event accessors per event class
@@ -52,30 +52,13 @@ public final class CustomBlockProtectionBridge {
     }
 
     public static final List<EventSpec> DEFAULT_EVENTS = List.of(
-            // CraftEngine (first-class)
+            // CraftEngine
             new EventSpec("CraftEngine", "net.momirealms.craftengine.bukkit.api.event.CustomBlockBreakEvent", ProtectionAction.BREAK, TargetKind.BLOCK),
             new EventSpec("CraftEngine", "net.momirealms.craftengine.bukkit.api.event.CustomBlockPlaceEvent", ProtectionAction.PLACE, TargetKind.BLOCK),
             new EventSpec("CraftEngine", "net.momirealms.craftengine.bukkit.api.event.CustomBlockInteractEvent", ProtectionAction.INTERACT, TargetKind.BLOCK),
             new EventSpec("CraftEngine", "net.momirealms.craftengine.bukkit.api.event.FurnitureBreakEvent", ProtectionAction.BREAK, TargetKind.FURNITURE),
             new EventSpec("CraftEngine", "net.momirealms.craftengine.bukkit.api.event.FurniturePlaceEvent", ProtectionAction.PLACE, TargetKind.FURNITURE),
-            new EventSpec("CraftEngine", "net.momirealms.craftengine.bukkit.api.event.FurnitureInteractEvent", ProtectionAction.INTERACT, TargetKind.FURNITURE),
-            // ItemsAdder
-            new EventSpec("ItemsAdder", "dev.lone.itemsadder.api.Events.CustomBlockBreakEvent", ProtectionAction.BREAK, TargetKind.BLOCK),
-            new EventSpec("ItemsAdder", "dev.lone.itemsadder.api.Events.CustomBlockPlaceEvent", ProtectionAction.PLACE, TargetKind.BLOCK),
-            new EventSpec("ItemsAdder", "dev.lone.itemsadder.api.Events.CustomBlockInteractEvent", ProtectionAction.INTERACT, TargetKind.BLOCK),
-            new EventSpec("ItemsAdder", "dev.lone.itemsadder.api.Events.FurnitureBreakEvent", ProtectionAction.BREAK, TargetKind.FURNITURE),
-            new EventSpec("ItemsAdder", "dev.lone.itemsadder.api.Events.FurniturePlaceSuccessEvent", ProtectionAction.PLACE, TargetKind.FURNITURE),
-            new EventSpec("ItemsAdder", "dev.lone.itemsadder.api.Events.FurnitureInteractEvent", ProtectionAction.INTERACT, TargetKind.FURNITURE),
-            // Nexo
-            new EventSpec("Nexo", "com.nexomc.nexo.api.events.custom_block.NexoBlockBreakEvent", ProtectionAction.BREAK, TargetKind.BLOCK),
-            new EventSpec("Nexo", "com.nexomc.nexo.api.events.custom_block.NexoBlockPlaceEvent", ProtectionAction.PLACE, TargetKind.BLOCK),
-            new EventSpec("Nexo", "com.nexomc.nexo.api.events.furniture.NexoFurnitureBreakEvent", ProtectionAction.BREAK, TargetKind.FURNITURE),
-            new EventSpec("Nexo", "com.nexomc.nexo.api.events.furniture.NexoFurniturePlaceEvent", ProtectionAction.PLACE, TargetKind.FURNITURE),
-            // Oraxen
-            new EventSpec("Oraxen", "io.th0rgal.oraxen.api.events.noteblock.OraxenNoteBlockBreakEvent", ProtectionAction.BREAK, TargetKind.BLOCK),
-            new EventSpec("Oraxen", "io.th0rgal.oraxen.api.events.noteblock.OraxenNoteBlockPlaceEvent", ProtectionAction.PLACE, TargetKind.BLOCK),
-            new EventSpec("Oraxen", "io.th0rgal.oraxen.api.events.furniture.OraxenFurnitureBreakEvent", ProtectionAction.BREAK, TargetKind.FURNITURE),
-            new EventSpec("Oraxen", "io.th0rgal.oraxen.api.events.furniture.OraxenFurniturePlaceEvent", ProtectionAction.PLACE, TargetKind.FURNITURE)
+            new EventSpec("CraftEngine", "net.momirealms.craftengine.bukkit.api.event.FurnitureInteractEvent", ProtectionAction.INTERACT, TargetKind.FURNITURE)
     );
 
     private enum LocationKind {

@@ -1,5 +1,6 @@
 package com.aether.dialog;
 
+import com.aether.action.ActionRegistry;
 import com.aether.action.ActionResult;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.diagnostic.DiagnosticCategory;
@@ -18,8 +19,9 @@ import java.util.function.Predicate;
 import net.kyori.adventure.text.Component;
 
 public final class DialogRegistry {
-    private final DialogActionEngine actionEngine = new DialogActionEngine();
-    private final DialogDirectoryLoader loader = new DialogDirectoryLoader(new DialogParser(actionEngine.actions()));
+    private static final ConcurrentMap<String, DialogBodyContributor<?>> GLOBAL_CONTRIBUTORS = new ConcurrentHashMap<>();
+    private final DialogActionEngine actionEngine;
+    private final DialogDirectoryLoader loader;
     private final ConcurrentMap<String, Function<DialogActionContext, ActionResult>> actions = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Function<DialogActionContext, List<Map<String, Object>>>> sources = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Function<DialogActionContext, List<Option>>> options = new ConcurrentHashMap<>();
@@ -47,7 +49,13 @@ public final class DialogRegistry {
     record Snapshot(Map<String, CompiledDialog> dialogs, Map<String, List<Body>> templates) {}
 
     public DialogRegistry(MessageBundle messages) {
+        this(messages, ActionRegistry.createDefault());
+    }
+
+    public DialogRegistry(MessageBundle messages, ActionRegistry actionRegistry) {
         this.messages = messages;
+        this.actionEngine = new DialogActionEngine(actionRegistry);
+        this.loader = new DialogDirectoryLoader(new DialogParser(actionEngine.actions()));
     }
 
     public synchronized ConfigDiagnostics reload(Path directory) {
@@ -117,7 +125,10 @@ public final class DialogRegistry {
     Snapshot snapshot() { return current; }
     MessageBundle messages() { return messages; }
     DialogActionEngine actionEngine() { return actionEngine; }
-    DialogBodyContributor<?> contributor(String id) { return contributors.get(id); }
+    DialogBodyContributor<?> contributor(String id) {
+        DialogBodyContributor<?> local = contributors.get(id);
+        return local != null ? local : GLOBAL_CONTRIBUTORS.get(id);
+    }
     DialogTextDecorator decorator(String id) { return decorators.get(id); }
     Function<DialogActionContext, ActionResult> action(String id) { return actions.get(id); }
     Function<DialogActionContext, String> validator(String id) { return validators.get(id); }
@@ -183,6 +194,18 @@ public final class DialogRegistry {
 
     public <T> AutoCloseable registerBodyContributor(String type, DialogBodyContributor<T> contributor) {
         return register(contributors, type, contributor);
+    }
+
+    /**
+     * Registers a global {@link DialogBodyContributor} inherited by every {@link DialogRegistry}
+     * unless overridden locally (used by {@code aether-dialog-canvas} so all plugins support
+     * {@code type: canvas} out of the box).
+     */
+    public static <T> AutoCloseable registerGlobalBodyContributor(String type, DialogBodyContributor<T> contributor) {
+        Objects.requireNonNull(contributor, "contributor");
+        if (type == null || type.isBlank()) throw new IllegalArgumentException("Registration ID cannot be blank");
+        GLOBAL_CONTRIBUTORS.put(type, contributor);
+        return () -> GLOBAL_CONTRIBUTORS.remove(type, contributor);
     }
 
     public AutoCloseable registerValidationStubs(Iterable<String> ids) {

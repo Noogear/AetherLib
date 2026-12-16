@@ -2,14 +2,18 @@ package com.aether.trigger.builtin;
 
 import static com.aether.trigger.builtin.VanillaTriggerExtractors.*;
 
+import com.aether.action.meta.ParamSpec;
+import com.aether.action.meta.ParamType;
 import com.aether.item.InventoryOps;
 import com.aether.item.ItemMatcher;
 import com.aether.item.RegistryKeys;
 import com.aether.trigger.bus.FactExtractor;
 import com.aether.trigger.bus.MutableSignal;
 import com.aether.trigger.bus.TriggerChannelRegistrar;
+import com.aether.trigger.filter.AntiAbuseGuard;
 import com.aether.trigger.filter.PlacedBlockTracker;
 import com.aether.trigger.filter.SpawnerEntityTracker;
+import com.aether.trigger.meta.TriggerType;
 import com.aether.trigger.scope.ScopeType;
 import com.aether.trigger.state.ScopedStateStore;
 import io.papermc.paper.event.entity.EntityCompostItemEvent;
@@ -826,46 +830,56 @@ public final class VanillaTriggerChannels {
             }
         };
 
-        // 15 core legacy channels
-        registrar.register(BLOCK_BREAK, BlockBreakEvent.class, (event, sink) -> {
+        ParamSpec blocks = ParamSpec.list("blocks", false, ParamType.BLOCK_SPEC);
+        ParamSpec items = ParamSpec.list("items", false, ParamType.ITEM_SPEC);
+        ParamSpec entities = ParamSpec.list("entities", false, ParamType.ENTITY_SPEC);
+        ParamSpec ids = ParamSpec.list("id", false, ParamType.STRING);
+
+        registrar.register(vt(BLOCK_BREAK, "mining", List.of(blocks),
+                AntiAbuseGuard.PLACED_BLOCK.defaultOn(), AntiAbuseGuard.SILK_TOUCH.defaultOff()),
+                BlockBreakEvent.class, (event, sink) -> {
             if (!PlacedBlockTracker.isInternalBreak()) {
                 sink.emit(event.getPlayer(), null, 1.0);
             }
         }, breakExtractor);
-        registrar.register(BLOCK_PLACE, BlockPlaceEvent.class,
+        registrar.register(vt(BLOCK_PLACE, "mining", List.of(blocks)), BlockPlaceEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), placeExtractor);
-        registrar.register(ENTITY_KILL, EntityDeathEvent.class, (event, sink) -> {
+        registrar.register(vt(ENTITY_KILL, "combat", List.of(entities),
+                AntiAbuseGuard.SPAWNER_MOB.defaultOn(), AntiAbuseGuard.PVP_COOLDOWN.defaultOff()),
+                EntityDeathEvent.class, (event, sink) -> {
             LivingEntity entity = event.getEntity();
             Player killer = entity.getKiller();
             if (killer != null) sink.emit(killer, entity, 1.0);
         }, ENTITY_KILL_EXTRACTOR);
-        registrar.register(ENTITY_DAMAGE, EntityDamageByEntityEvent.class, (event, sink) -> {
+        registrar.register(vt(ENTITY_DAMAGE, "combat", List.of(entities),
+                AntiAbuseGuard.SPAWNER_MOB.defaultOn()),
+                EntityDamageByEntityEvent.class, (event, sink) -> {
             if (event.getFinalDamage() > 0.0 && event.getDamageSource().getCausingEntity() instanceof Player player) {
                 Entity victim = event.getEntity();
                 sink.emit(player, victim instanceof LivingEntity living ? living : null, event.getFinalDamage());
             }
         }, ENTITY_DAMAGE_EXTRACTOR);
-        registrar.register(PLAYER_DEATH, PlayerDeathEvent.class,
+        registrar.register(vt(PLAYER_DEATH, "combat", List.of()), PlayerDeathEvent.class,
                 (event, sink) -> sink.emit(event.getEntity(), null, 1.0), PLAYER_DEATH_EXTRACTOR);
-        registrar.register(ENTITY_TAME, EntityTameEvent.class, (event, sink) -> {
+        registrar.register(vt(ENTITY_TAME, "mobs", List.of(entities)), EntityTameEvent.class, (event, sink) -> {
             if (event.getOwner() instanceof Player player) sink.emit(player, event.getEntity(), 1.0);
         }, ENTITY_TAME_EXTRACTOR);
-        registrar.register(ENTITY_BREED, EntityBreedEvent.class, (event, sink) -> {
+        registrar.register(vt(ENTITY_BREED, "mobs", List.of(entities)), EntityBreedEvent.class, (event, sink) -> {
             if (event.getBreeder() instanceof Player player) sink.emit(player, event.getEntity(), 1.0);
         }, ENTITY_BREED_EXTRACTOR);
-        registrar.register(CRAFT_ITEM, CraftItemEvent.class, (event, sink) -> {
+        registrar.register(vt(CRAFT_ITEM, "crafting", List.of(items)), CraftItemEvent.class, (event, sink) -> {
             if (!(event.getWhoClicked() instanceof Player player)) return;
             ItemStack result = event.getCurrentItem();
             if (result == null || result.isEmpty() || event.getAction() == InventoryAction.NOTHING) return;
             int amount = computeMatrixResultAmount(player, result, event.getInventory().getMatrix(), event.isShiftClick());
             if (amount > 0) sink.emit(player, null, amount);
         }, CLICK_RESULT_EXTRACTOR);
-        registrar.register(SMELT_ITEM, FurnaceExtractEvent.class, (event, sink) -> {
+        registrar.register(vt(SMELT_ITEM, "crafting", List.of(items)), FurnaceExtractEvent.class, (event, sink) -> {
             if (event.getItemAmount() > 0) sink.emit(event.getPlayer(), null, event.getItemAmount());
         }, SMELT_EXTRACTOR);
-        registrar.register(ENCHANT_ITEM, EnchantItemEvent.class,
+        registrar.register(vt(ENCHANT_ITEM, "crafting", List.of(items)), EnchantItemEvent.class,
                 (event, sink) -> sink.emit(event.getEnchanter(), null, 1.0), ENCHANT_EXTRACTOR);
-        registrar.register(FISH_CATCH, PlayerFishEvent.class, (event, sink) -> {
+        registrar.register(vt(FISH_CATCH, "mobs", List.of(items)), PlayerFishEvent.class, (event, sink) -> {
             var state = event.getState();
             if (state != PlayerFishEvent.State.CAUGHT_FISH && state != PlayerFishEvent.State.CAUGHT_ENTITY) return;
             Entity caught = event.getCaught();
@@ -873,25 +887,26 @@ public final class VanillaTriggerChannels {
                 sink.emit(event.getPlayer(), caught instanceof LivingEntity living ? living : null, 1.0);
             }
         }, FISH_EXTRACTOR);
-        registrar.register(ITEM_CONSUME, PlayerItemConsumeEvent.class,
+        registrar.register(vt(ITEM_CONSUME, "items", List.of(items)), PlayerItemConsumeEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), CONSUME_EXTRACTOR);
-        registrar.register(VILLAGER_TRADE, PlayerTradeEvent.class, (event, sink) -> {
+        registrar.register(vt(VILLAGER_TRADE, "social", List.of(items, entities)), PlayerTradeEvent.class, (event, sink) -> {
             int amount = event.getTrade().getResult().getAmount();
             if (amount > 0) {
                 var merchant = event.getMerchant();
                 sink.emit(event.getPlayer(), merchant instanceof LivingEntity living ? living : null, amount);
             }
         }, TRADE_EXTRACTOR);
-        registrar.register(EXP_GAIN, PlayerExpChangeEvent.class, (event, sink) -> {
+        registrar.register(vt(EXP_GAIN, "system", List.of()), PlayerExpChangeEvent.class, (event, sink) -> {
             if (event.getAmount() > 0) sink.emit(event.getPlayer(), null, event.getAmount());
         }, ACTOR_LOCATION);
-        registrar.register(LEVEL_UP, PlayerLevelChangeEvent.class, (event, sink) -> {
+        registrar.register(vt(LEVEL_UP, "system", List.of()), PlayerLevelChangeEvent.class, (event, sink) -> {
             int delta = event.getNewLevel() - event.getOldLevel();
             if (delta > 0) sink.emit(event.getPlayer(), null, delta);
         }, LEVEL_EXTRACTOR);
 
-        // 31 additional vanilla channels (+ vanilla:statistic = 47 total)
-        registrar.register(CROP_HARVEST, BlockBreakEvent.class, (event, sink) -> {
+        registrar.register(vt(CROP_HARVEST, "mining", List.of(blocks, items),
+                AntiAbuseGuard.PLACED_BLOCK.defaultOn(), AntiAbuseGuard.SILK_TOUCH.defaultOff()),
+                BlockBreakEvent.class, (event, sink) -> {
             if (PlacedBlockTracker.isInternalBreak()) return;
             if (event.getBlock().getBlockData() instanceof Ageable crop && crop.getAge() == crop.getMaximumAge()) {
                 sink.emit(event.getPlayer(), null, 1.0);
@@ -899,7 +914,7 @@ public final class VanillaTriggerChannels {
         }, breakExtractor);
         registrar.attach(CROP_HARVEST, PlayerHarvestBlockEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), harvestExtractor);
-        registrar.register(BREW, BrewEvent.class, (event, sink) -> {
+        registrar.register(vt(BREW, "crafting", List.of(items)), BrewEvent.class, (event, sink) -> {
             if (brewing == null || Bukkit.getServer() == null) return;
             UUID ownerId = brewing.ownerOf(event.getBlock());
             if (ownerId == null) return;
@@ -913,7 +928,7 @@ public final class VanillaTriggerChannels {
                 }
             }
         }, BREW_EXTRACTOR);
-        registrar.register(SMITH_ITEM, SmithItemEvent.class, (event, sink) -> {
+        registrar.register(vt(SMITH_ITEM, "crafting", List.of(items)), SmithItemEvent.class, (event, sink) -> {
             if (!(event.getWhoClicked() instanceof Player player)) return;
             ItemStack result = event.getCurrentItem();
             if (result == null || result.isEmpty() || !isResultTakeAction(event.getAction())) return;
@@ -924,7 +939,7 @@ public final class VanillaTriggerChannels {
             }, event.isShiftClick());
             if (amount > 0) sink.emit(player, null, amount);
         }, CLICK_RESULT_EXTRACTOR);
-        registrar.register(ANVIL_USE, InventoryClickEvent.class, (event, sink) -> {
+        registrar.register(vt(ANVIL_USE, "crafting", List.of(items)), InventoryClickEvent.class, (event, sink) -> {
             if (event.getInventory().getType() != InventoryType.ANVIL
                     || event.getSlotType() != InventoryType.SlotType.RESULT
                     || !(event.getWhoClicked() instanceof Player player)
@@ -932,7 +947,7 @@ public final class VanillaTriggerChannels {
             ItemStack result = event.getCurrentItem();
             if (result != null && !result.isEmpty()) sink.emit(player, null, result.getAmount());
         }, CLICK_RESULT_EXTRACTOR);
-        registrar.register(STONECUT, InventoryClickEvent.class, (event, sink) -> {
+        registrar.register(vt(STONECUT, "crafting", List.of(items)), InventoryClickEvent.class, (event, sink) -> {
             if (event.getInventory().getType() != InventoryType.STONECUTTER
                     || event.getSlotType() != InventoryType.SlotType.RESULT
                     || !(event.getWhoClicked() instanceof Player player)
@@ -949,37 +964,37 @@ public final class VanillaTriggerChannels {
             }
             if (amount > 0) sink.emit(player, null, amount);
         }, CLICK_RESULT_EXTRACTOR);
-        registrar.register(SHEAR, PlayerShearEntityEvent.class, (event, sink) -> {
+        registrar.register(vt(SHEAR, "mobs", List.of(entities)), PlayerShearEntityEvent.class, (event, sink) -> {
             Entity entity = event.getEntity();
             sink.emit(event.getPlayer(), entity instanceof LivingEntity living ? living : null, 1.0);
         }, SHEAR_EXTRACTOR);
-        registrar.register(MILK, PlayerBucketFillEvent.class, (event, sink) -> {
+        registrar.register(vt(MILK, "mobs", List.of(entities)), PlayerBucketFillEvent.class, (event, sink) -> {
             ItemStack filled = event.getItemStack();
             if (filled != null && filled.getType() == Material.MILK_BUCKET) {
                 sink.emit(event.getPlayer(), null, 1.0);
             }
         }, BUCKET_FILL_EXTRACTOR);
-        registrar.register(BUCKET_FILL, PlayerBucketFillEvent.class,
+        registrar.register(vt(BUCKET_FILL, "mobs", List.of(items, blocks)), PlayerBucketFillEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), BUCKET_FILL_EXTRACTOR);
-        registrar.register(BUCKET_EMPTY, PlayerBucketEmptyEvent.class,
+        registrar.register(vt(BUCKET_EMPTY, "mobs", List.of(items, blocks)), PlayerBucketEmptyEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), BUCKET_EMPTY_EXTRACTOR);
-        registrar.register(BUCKET_ENTITY, PlayerBucketEntityEvent.class, (event, sink) -> {
+        registrar.register(vt(BUCKET_ENTITY, "mobs", List.of(entities, items)), PlayerBucketEntityEvent.class, (event, sink) -> {
             Entity entity = event.getEntity();
             sink.emit(event.getPlayer(), entity instanceof LivingEntity living ? living : null, 1.0);
         }, BUCKET_ENTITY_EXTRACTOR);
-        registrar.register(FERTILIZE, BlockFertilizeEvent.class, (event, sink) -> {
+        registrar.register(vt(FERTILIZE, "mining", List.of(blocks)), BlockFertilizeEvent.class, (event, sink) -> {
             Player player = event.getPlayer();
             if (player != null) sink.emit(player, null, 1.0);
         }, FERTILIZE_EXTRACTOR);
-        registrar.register(COMPOST, EntityCompostItemEvent.class, (event, sink) -> {
+        registrar.register(vt(COMPOST, "mining", List.of(items)), EntityCompostItemEvent.class, (event, sink) -> {
             if (event.getEntity() instanceof Player player) sink.emit(player, null, 1.0);
         }, COMPOST_EXTRACTOR);
-        registrar.register(TILL_SOIL, EntityChangeBlockEvent.class, (event, sink) -> {
+        registrar.register(vt(TILL_SOIL, "mining", List.of(blocks)), EntityChangeBlockEvent.class, (event, sink) -> {
             if (event.getTo() == Material.FARMLAND && event.getEntity() instanceof Player player) {
                 sink.emit(player, null, 1.0);
             }
         }, TILL_EXTRACTOR);
-        registrar.register(BARTER, PiglinBarterEvent.class, (event, sink) -> {
+        registrar.register(vt(BARTER, "social", List.of(items)), PiglinBarterEvent.class, (event, sink) -> {
             Piglin piglin = event.getEntity();
             Player nearest = findNearestPlayer(piglin);
             if (nearest == null) return;
@@ -991,7 +1006,7 @@ public final class VanillaTriggerChannels {
                 }
             }
         }, BARTER_EXTRACTOR);
-        registrar.register(CURE_VILLAGER, EntityTransformEvent.class, (event, sink) -> {
+        registrar.register(vt(CURE_VILLAGER, "social", List.of()), EntityTransformEvent.class, (event, sink) -> {
             if (event.getTransformReason() != EntityTransformEvent.TransformReason.CURED
                     || !(event.getEntity() instanceof ZombieVillager zombie)) return;
             OfflinePlayer converter = zombie.getConversionPlayer();
@@ -1000,62 +1015,71 @@ public final class VanillaTriggerChannels {
             Entity transformed = event.getTransformedEntity();
             sink.emit(player, transformed instanceof LivingEntity living ? living : null, 1.0);
         }, CURE_EXTRACTOR);
-        registrar.register(RESURRECT, EntityResurrectEvent.class, (event, sink) -> {
+        registrar.register(vt(RESURRECT, "combat", List.of()), EntityResurrectEvent.class, (event, sink) -> {
             if (event.getEntity() instanceof Player player) sink.emit(player, null, 1.0);
         }, ACTOR_LOCATION);
-        registrar.register(RAID_WIN, RaidFinishEvent.class, (event, sink) -> {
+        registrar.register(vt(RAID_WIN, "combat", List.of()), RaidFinishEvent.class, (event, sink) -> {
             List<Player> winners = event.getWinners();
             for (int i = 0, n = winners.size(); i < n; i++) {
                 Player winner = winners.get(i);
                 if (winner != null) sink.emit(winner, null, 1.0);
             }
         }, RAID_EXTRACTOR);
-        registrar.register(PICKUP_ITEM, EntityPickupItemEvent.class, (event, sink) -> {
+        registrar.register(vt(PICKUP_ITEM, "items", List.of(items)), EntityPickupItemEvent.class, (event, sink) -> {
             if (event.getEntity() instanceof Player player) {
                 int amount = event.getItem().getItemStack().getAmount();
                 if (amount > 0) sink.emit(player, null, amount);
             }
         }, PICKUP_EXTRACTOR);
-        registrar.register(DROP_ITEM, PlayerDropItemEvent.class, (event, sink) -> {
+        registrar.register(vt(DROP_ITEM, "items", List.of(items)), PlayerDropItemEvent.class, (event, sink) -> {
             int amount = event.getItemDrop().getItemStack().getAmount();
             if (amount > 0) sink.emit(event.getPlayer(), null, amount);
         }, DROP_EXTRACTOR);
-        registrar.register(ITEM_BREAK, PlayerItemBreakEvent.class,
+        registrar.register(vt(ITEM_BREAK, "items", List.of(items)), PlayerItemBreakEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), ITEM_BREAK_EXTRACTOR);
-        registrar.register(ITEM_MEND, PlayerItemMendEvent.class, (event, sink) -> {
+        registrar.register(vt(ITEM_MEND, "items", List.of(items)), PlayerItemMendEvent.class, (event, sink) -> {
             if (event.getRepairAmount() > 0) sink.emit(event.getPlayer(), null, event.getRepairAmount());
         }, ITEM_MEND_EXTRACTOR);
-        registrar.register(INTERACT_BLOCK, PlayerInteractEvent.class, (event, sink) -> {
+        registrar.register(vt(INTERACT_BLOCK, "items", List.of(blocks, items)), PlayerInteractEvent.class, (event, sink) -> {
             if (event.getClickedBlock() != null) sink.emit(event.getPlayer(), null, 1.0);
         }, interactBlockExtractor);
-        registrar.register(INTERACT_ENTITY, PlayerInteractEntityEvent.class, (event, sink) -> {
+        registrar.register(vt(INTERACT_ENTITY, "items", List.of(entities, items)), PlayerInteractEntityEvent.class, (event, sink) -> {
             Entity clicked = event.getRightClicked();
             sink.emit(event.getPlayer(), clicked instanceof LivingEntity living ? living : null, 1.0);
         }, INTERACT_ENTITY_EXTRACTOR);
-        registrar.register(PROJECTILE_LAUNCH, ProjectileLaunchEvent.class, (event, sink) -> {
+        registrar.register(vt(PROJECTILE_LAUNCH, "combat", List.of(entities)), ProjectileLaunchEvent.class, (event, sink) -> {
             if (event.getEntity().getShooter() instanceof Player player) sink.emit(player, null, 1.0);
         }, PROJECTILE_EXTRACTOR);
-        registrar.register(RIDE, EntityMountEvent.class, (event, sink) -> {
+        registrar.register(vt(RIDE, "mobs", List.of(entities)), EntityMountEvent.class, (event, sink) -> {
             if (event.getEntity() instanceof Player player) {
                 Entity mount = event.getMount();
                 sink.emit(player, mount instanceof LivingEntity living ? living : null, 1.0);
             }
         }, RIDE_EXTRACTOR);
-        registrar.register(BED_ENTER, PlayerBedEnterEvent.class,
+        registrar.register(vt(BED_ENTER, "combat", List.of()), PlayerBedEnterEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), BED_EXTRACTOR);
-        registrar.register(COMMAND, PlayerCommandPreprocessEvent.class,
+        registrar.register(vt(COMMAND, "social", List.of(ids)), PlayerCommandPreprocessEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), COMMAND_EXTRACTOR);
-        registrar.register(CHAT, AsyncChatEvent.class,
+        registrar.register(vt(CHAT, "social", List.of()), AsyncChatEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), CHAT_EXTRACTOR);
-        registrar.register(PLAYER_JOIN, PlayerJoinEvent.class, (event, sink) -> {
+        registrar.register(vt(PLAYER_JOIN, "system", List.of()), PlayerJoinEvent.class, (event, sink) -> {
             int packed = updateLoginStreak(event.getPlayer().getUniqueId(), stateSupplier == null ? null : stateSupplier.get());
             sink.emit(event.getPlayer(), null, 1.0, packed);
         }, JOIN_EXTRACTOR);
-        registrar.register(PLAYER_QUIT, PlayerQuitEvent.class,
+        registrar.register(vt(PLAYER_QUIT, "system", List.of()), PlayerQuitEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), ACTOR_LOCATION);
-        registrar.register(ADVANCEMENT_DONE, PlayerAdvancementDoneEvent.class,
+        registrar.register(vt(ADVANCEMENT_DONE, "system", List.of(ids)), PlayerAdvancementDoneEvent.class,
                 (event, sink) -> sink.emit(event.getPlayer(), null, 1.0), ADV_EXTRACTOR);
         StatisticChannel.register(registrar);
+    }
+
+    private static TriggerType vt(String id, String category, List<ParamSpec> subjects, AntiAbuseGuard.Rule... guards) {
+        return TriggerType.builder(id, category)
+                .owner("aether")
+                .modes(TriggerType.MODE_INCREMENTAL)
+                .subject(subjects.toArray(ParamSpec[]::new))
+                .antiAbuse(guards)
+                .build();
     }
 
     private static int updateLoginStreak(UUID playerId, @Nullable ScopedStateStore store) {

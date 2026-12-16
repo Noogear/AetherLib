@@ -1,6 +1,7 @@
 package com.aether.trigger.filter;
 
 import com.aether.action.Action;
+import com.aether.action.ActionRegistry;
 import com.aether.action.ActionResult;
 import com.aether.action.EvalContext;
 import com.aether.database.AetherDatabase;
@@ -51,11 +52,11 @@ class TriggerFilterAndActionTest {
 
     @Test
     void filterCompilerUsesTypedEnumSetsRejectsInvalidKeysAndExposesPrimarySets() {
-        var registry = Action.Registry.core().child();
-        var compiled = TriggerFilterCompiler.compile(registry, null, Map.of(
+        var library = new TriggerActionLibrary(null, null, new ScopeRegistry(), () -> null, new VariableRegistry());
+        var registry = library.registry();
+        var compiled = TriggerFilterCompiler.compile(registry, "cause: ENTITY_ATTACK", Map.of(
                 "blocks", List.of("minecraft:diamond_ore", "deepslate_diamond_ore"),
-                "entities", List.of("minecraft:zombie"),
-                "cause", List.of("ENTITY_ATTACK")
+                "entities", List.of("minecraft:zombie")
         ));
         assertEquals(Set.of(Material.DIAMOND_ORE, Material.DEEPSLATE_DIAMOND_ORE), compiled.primaryMaterials());
         assertEquals(Set.of(EntityType.ZOMBIE), compiled.primaryEntities());
@@ -80,26 +81,36 @@ class TriggerFilterAndActionTest {
         assertNull(wildcard.primaryMaterials());
         assertNull(wildcard.primaryEntities());
 
-        // Enchantment map check without string formatting
         var sharpness = stubEnchantment("sharpness");
-        var enchFilter = TriggerFilterCompiler.compile(registry, null, Map.of("enchants", List.of("sharpness")));
-        assertTrue(enchFilter.test(new EvalContext() {
+        var enchCond = registry.compileCondition("enchants: sharpness");
+        assertTrue(enchCond.test(new EvalContext() {
             @Override public Player player() { return null; }
             @Override public String variable(String key) { throw new AssertionError("must not stringify enchants"); }
             @Override public Object rawVariable(String key) { return "enchants".equals(key) ? Map.of(sharpness, 5) : null; }
         }));
 
-        // Reject invalid multi-colon keys cleanly
         assertThrows(IllegalArgumentException.class, () -> TriggerFilterCompiler.compile(registry, null, Map.of("blocks", "minecraft:foo:bar")));
         assertThrows(IllegalArgumentException.class, () -> TriggerFilterCompiler.compile(registry, null, Map.of("entities", "#minecraft:bad:tag")));
         assertThrows(IllegalArgumentException.class, () -> TriggerFilterCompiler.compile(registry, null, Map.of("items", "unknown:bad:key")));
         assertDoesNotThrow(() -> TriggerFilterCompiler.compile(registry, null, Map.of("items", "ce:custom:ruby")));
 
-        // AntiAbusePolicy EnumSet & world checks without calling variables()
-        var policy = new AntiAbusePolicy(Set.of(GameMode.CREATIVE), Set.of("blocked"), Set.of(), true, true, true, 0);
-        assertFalse(policy.allows(TriggerSignal.of("vanilla:block_break", null, Map.of("world", "blocked"), 1)));
-        assertFalse(policy.allows(TriggerSignal.of("vanilla:block_break", null, Map.of("world", "ok", "silk_touch", "true"), 1)));
+        var policy = new AntiAbusePolicy(Set.of(GameMode.CREATIVE), true, true, true, 0);
+        assertFalse(policy.allows(TriggerSignal.of("vanilla:block_break", null, Map.of("silk_touch", "true"), 1)));
+        assertFalse(policy.allows(TriggerSignal.of("vanilla:block_break", null, Map.of("player_placed", "true"), 1)));
         assertTrue(policy.allows(TriggerSignal.of("vanilla:block_break", null, Map.of("world", "ok"), 1)));
+
+        var fishTrigger = com.aether.trigger.meta.TriggerType.builder("vanilla:fish_catch", "mobs").build();
+        var fishPolicy = AntiAbusePolicy.forTrigger(fishTrigger, Map.of("ignore-placed-blocks", true), Set.of(GameMode.CREATIVE));
+        assertFalse(fishPolicy.ignorePlacedBlocks());
+        assertFalse(fishPolicy.ignoreSpawner());
+        assertTrue(fishPolicy.allows(TriggerSignal.of("vanilla:fish_catch", null, Map.of("player_placed", "true"), 1)));
+
+        var breakTrigger = com.aether.trigger.meta.TriggerType.builder("vanilla:block_break", "mining")
+                .antiAbuse(AntiAbuseGuard.PLACED_BLOCK.defaultOn(), AntiAbuseGuard.SILK_TOUCH.defaultOff())
+                .build();
+        var breakPolicy = AntiAbusePolicy.forTrigger(breakTrigger, Map.of(), Set.of(GameMode.CREATIVE));
+        assertTrue(breakPolicy.ignorePlacedBlocks());
+        assertFalse(breakPolicy.ignoreSilkTouch());
     }
 
     @Test

@@ -50,22 +50,17 @@ public record RewardDisplay(String kind, String key, String summary) {
         String trimmed = rawLine.trim();
         int colon = trimmed.indexOf(':');
         if (colon <= 0) {
-            String lower = trimmed.toLowerCase(Locale.ROOT);
-            if ("return".equals(lower) || "break".equals(lower) || "close".equals(lower) || "close-inv".equals(lower)) {
-                return null;
-            }
-            String expanded = context.expand(trimmed);
-            return new RewardDisplay("command", expanded, expanded);
+            return null;
         }
         String prefix = trimmed.substring(0, colon).trim().toLowerCase(Locale.ROOT);
         String payload = context.expand(trimmed.substring(colon + 1).trim());
         return switch (prefix) {
             case "give_item" -> new RewardDisplay("item", payload, payload);
             case "money" -> new RewardDisplay("currency", payload, payload);
-            case "give_exp", "give-exp", "exp" -> new RewardDisplay("exp", payload, "+" + payload + " XP");
+            case "give_exp" -> new RewardDisplay("exp", payload, "+" + payload + " XP");
             case "give_level" -> new RewardDisplay("level", payload, "+" + payload + " LVL");
-            case "console", "command", "player", "cmd" -> new RewardDisplay("command", prefix, payload);
-            case "tell", "msg", "message", "sound", "particle", "actionbar", "title", "bossbar", "toast", "delay", "wait" -> null;
+            case "console", "command" -> new RewardDisplay("command", prefix, payload);
+            case "tell", "broadcast", "sound", "particle", "actionbar", "title", "bossbar", "delay" -> null;
             default -> new RewardDisplay(prefix, prefix, payload);
         };
     }

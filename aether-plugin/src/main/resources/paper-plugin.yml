@@ -14,9 +14,6 @@ dependencies:
     Vault: {load: BEFORE, required: false, join-classpath: true}
     VaultUnlocked: {load: BEFORE, required: false, join-classpath: true}
     CraftEngine: {load: BEFORE, required: false, join-classpath: true}
-    ItemsAdder: {load: BEFORE, required: false, join-classpath: true}
-    Nexo: {load: BEFORE, required: false, join-classpath: true}
-    Oraxen: {load: BEFORE, required: false, join-classpath: true}
     WorldGuard: {load: BEFORE, required: false, join-classpath: true}
     Residence: {load: BEFORE, required: false, join-classpath: true}
     GriefPrevention: {load: BEFORE, required: false, join-classpath: true}

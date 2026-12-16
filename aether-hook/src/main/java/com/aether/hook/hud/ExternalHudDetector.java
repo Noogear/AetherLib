@@ -3,7 +3,6 @@ package com.aether.hook.hud;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.PluginManager;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /**
@@ -28,19 +27,5 @@ public final class ExternalHudDetector {
             }
         }
         return false;
-    }
-
-    public static List<String> detectedProviders() {
-        if (Bukkit.getServer() == null) {
-            return List.of();
-        }
-        PluginManager pm = Bukkit.getPluginManager();
-        List<String> found = new ArrayList<>(2);
-        for (String name : KNOWN_PROVIDERS) {
-            if (pm.getPlugin(name) != null) {
-                found.add(name);
-            }
-        }
-        return List.copyOf(found);
     }
 }

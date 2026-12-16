@@ -26,7 +26,7 @@ import java.util.Set;
  *   <li>{@code *} — matches any non-air item</li>
  *   <li>{@code DIAMOND_SWORD} / {@code minecraft:diamond_sword} — vanilla {@link Material}</li>
  *   <li>{@code #logs} / {@code #minecraft:planks} — Bukkit item/block {@link Tag}</li>
- *   <li>{@code craftengine:<id>} / {@code ce:<id>} / {@code itemsadder:<id>} / {@code nexo:<id>} / {@code oraxen:<id>} — via {@link CustomItemRegistry}</li>
+ *   <li>{@code craftengine:<id>} / {@code ce:<id>} — via {@link CustomItemRegistry}</li>
  *   <li>{@code material@cmd} (e.g. {@code PAPER@1001}) — material with specific float CustomModelData</li>
  * </ul>
  */

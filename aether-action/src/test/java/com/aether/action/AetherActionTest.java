@@ -1,5 +1,7 @@
 package com.aether.action;
 
+import com.aether.action.meta.ActionRole;
+import com.aether.action.meta.ParamSpec;
 import com.aether.runtime.TypedKey;
 import net.kyori.adventure.text.Component;
 import org.junit.jupiter.api.Test;
@@ -20,8 +22,8 @@ class AetherActionTest {
             @Override public org.bukkit.entity.Player player() { return null; }
             @Override public void scheduleReactionContinuation(long ticks, Runnable resume) { queued.add(resume); }
         };
-        var registry = Action.Registry.core().child();
-        registry.registerPrefix("audit", (_, text) -> log.add(text));
+        var registry = ActionRegistry.createDefault();
+        registry.register(ActionType.simple(ActionKeys.of("test", "audit"), ActionRole.CUSTOM, (_, text) -> log.add(text)));
         var specs = ReactionSpec.parseObject(List.of(Map.of("weighted-random", Map.of("picks", 2, "entries", List.of(
                 Map.of("weight", 1, "actions", List.of("delay: 1", "audit: first")),
                 Map.of("weight", 7, "actions", "audit: second")))), "audit: end"));
@@ -35,8 +37,8 @@ class AetherActionTest {
     @Test
     void targetedFilterUsesTheResolvedAudienceContext() {
         var log = new ArrayList<String>();
-        var registry = Action.Registry.core().child();
-        registry.registerPrefix("audit", (_, text) -> log.add(text));
+        var registry = ActionRegistry.createDefault();
+        registry.register(ActionType.simple(ActionKeys.of("test", "audit"), ActionRole.CUSTOM, (_, text) -> log.add(text)));
         registry.targetResolver((selector, source, receive) -> {
             assertEquals("team", selector);
             receive.accept(EvalContext.of(null, null, Map.of("role", "guest")));
@@ -52,16 +54,16 @@ class AetherActionTest {
         var ctx = EvalContext.of(null, null).withAttachment(ReactionCancellation.KEY, token);
         assertEquals("-4", ctx.expand("{random:-4..-4}"));
         assertTrue(ConditionExpr.compile("{random:2..2} == 2").test(ctx));
-        var registry = Action.Registry.core().child();
-        registry.registerPrefix("audit", (_, _) -> { throw new AssertionError("cancelled plan ran"); });
+        var registry = ActionRegistry.createDefault();
+        registry.register(ActionType.simple(ActionKeys.of("test", "audit"), ActionRole.CUSTOM, (_, _) -> { throw new AssertionError("cancelled plan ran"); }));
         var plan = registry.compilePlan(ReactionSpec.parseObject("audit: cancelled"));
         token.close();
         assertEquals(ActionResult.STOP, plan.execute(ctx));
     }
     @Test
     void compilesStructuredConditionsAndShortCircuitsUnselectedClauses() {
-        var registry = Action.Registry.core().child();
-        registry.registerCondition("unreachable", (_, _) -> { throw new AssertionError("unreachable"); });
+        var registry = ActionRegistry.createDefault();
+        registry.register(ConditionType.of(ActionKeys.of("test", "unreachable"), "test", (_, _) -> { throw new AssertionError("unreachable"); }));
         var context = EvalContext.of(null, null, Map.of("size", "100"));
         var raw = List.of("{size} >= 100", Map.of("any", List.of(
                 Map.of("all", List.of(true, Map.of("not", false))), "unreachable: test")));
@@ -73,8 +75,8 @@ class AetherActionTest {
 
     @Test
     void conditionEvaluatesLogicBareVarsArithmeticChanceAndCustomPredicates() throws Exception {
-        Action.Registry registry = Action.Registry.core().child();
-        AutoCloseable handle = registry.registerCondition("tier", (ctx, arg) -> arg.equals(ctx.variable("tier")));
+        ActionRegistry registry = ActionRegistry.createDefault();
+        AutoCloseable handle = registry.register(ConditionType.of(ActionKeys.of("test", "tier"), "test", (ctx, arg) -> arg.equals(ctx.variable("tier"))));
 
         ConditionExpr expr = registry.compileCondition(
                 "({level} >= 10 && context:vip) || (tier:legend && {role} in [owner,admin])"
@@ -114,19 +116,18 @@ class AetherActionTest {
     }
 
     @Test
-    void reactionPlanSupportsNestedConditionDenyReturnShortCircuitAndScopedRegistries() throws Exception {
-        // Core registry is immutable (prevents global pollution!)
-        assertThrows(UnsupportedOperationException.class,
-                () -> Action.Registry.core().registerPrefix("leak", (ctx, p) -> {}));
-
-        Action.Registry shopReg = Action.Registry.core().child();
-        Action.Registry otherReg = Action.Registry.core().child();
+    void reactionPlanSupportsNestedConditionDenyReturnShortCircuitAndDuplicateGuards() throws Exception {
+        ActionRegistry shopReg = ActionRegistry.createDefault();
+        ActionRegistry otherReg = ActionRegistry.createDefault();
         List<String> log = new ArrayList<>();
-        try (AutoCloseable h = shopReg.registerPrefix("audit", (ctx, payload) -> log.add(payload))) {
-            // Isolated: otherReg cannot see shopReg's 'audit:' prefix!
+        try (AutoCloseable h = shopReg.register(ActionType.simple(ActionKeys.of("shop", "audit"), ActionRole.CUSTOM, (ctx, payload) -> log.add(payload)))) {
+            assertThrows(IllegalStateException.class, () -> shopReg.register(
+                    ActionType.simple(ActionKeys.of("other", "audit"), ActionRole.CUSTOM, (_, _) -> {})));
+            assertThrows(IllegalStateException.class, () -> shopReg.register(
+                    ActionType.simple(ActionKeys.of("other", "tell"), ActionRole.FEEDBACK, (_, _) -> {})));
+            assertEquals("shop", shopReg.action("audit").ownerPlugin());
             assertEquals(Action.NOOP, otherReg.compile("audit: invisible"));
 
-            // Nested condition/actions/deny + return short-circuit (zero string modifiers!)
             List<ReactionSpec> specs = ReactionSpec.parseObject(List.of(
                     Map.of(
                             "condition", "{amount} >= 64",
@@ -152,13 +153,37 @@ class AetherActionTest {
             plan.execute(EvalContext.of(null, null, Map.of("amount", "3", "name", "Eve")));
             assertEquals(List.of("tier_base_Eve", "after_return_Eve"), log);
 
-            // Confirm inline modifiers like [IF ...] / [CHANCE ...] / [REPEAT ...] are completely removed
             log.clear();
             shopReg.compile("[IF true] audit: should_not_trigger").execute(EvalContext.of(null, null));
             shopReg.compile("[CHANCE 1.0] audit: should_not_trigger").execute(EvalContext.of(null, null));
             shopReg.compile("[REPEAT 3] audit: should_not_trigger").execute(EvalContext.of(null, null));
             assertTrue(log.isEmpty());
         }
+
+        var uiLog = new ArrayList<String>();
+        var uiCtx = EvalContext.of(null, null).withAttachment(UiActionHost.KEY, new UiActionHost() {
+            @Override public ActionResult open(String target) { uiLog.add("open:" + target); return ActionResult.CONTINUE; }
+            @Override public ActionResult back() { uiLog.add("back"); return ActionResult.CONTINUE; }
+            @Override public ActionResult close() { uiLog.add("close"); return ActionResult.CONTINUE; }
+            @Override public ActionResult page(String arg) { uiLog.add("page:" + arg); return ActionResult.CONTINUE; }
+            @Override public ActionResult refresh() { uiLog.add("refresh"); return ActionResult.CONTINUE; }
+            @Override public ActionResult call(String payload) { uiLog.add("call:" + payload); return ActionResult.CONTINUE; }
+        });
+        shopReg.compilePlan(ReactionSpec.parseObject(List.of("open: homes", "page: next", "refresh", "call: go 1", "back", "close"))).execute(uiCtx);
+        assertEquals(List.of("open:homes", "page:next", "refresh", "call:go 1", "back", "close"), uiLog);
+
+        shopReg.register(ActionType.reward(ActionKeys.of("sky", "sky_bank"), _ -> Action.NOOP,
+                ParamSpec.decimal("amount", true, 100.0, 0.01, null)));
+        shopReg.register(ConditionType.flag(ActionKeys.of("sky", "sky_flag"), "sky", _ -> true));
+        assertThrows(IllegalStateException.class, () -> shopReg.register(
+                ConditionType.flag(ActionKeys.of("other", "sky_flag"), "other", _ -> false)));
+        assertEquals("sky_bank: {amount}", shopReg.action("sky_bank").template());
+        shopReg.unregisterNamespace("sky");
+        assertNull(shopReg.action("sky_bank"));
+        assertNull(shopReg.condition("sky_flag"));
+
+        assertTrue(shopReg.compileCondition("world: world, world_nether").test(EvalContext.of(null, null, Map.of("world", "world_nether"))));
+        assertFalse(shopReg.compileCondition("world: world").test(EvalContext.of(null, null, Map.of("world", "world_the_end"))));
     }
 
     @Test
@@ -175,13 +200,13 @@ class AetherActionTest {
 
     @Test
     void bareCustomConditionsTypedFastPathsNumericTrackAndZeroAllocHelpers() {
-        var registry = Action.Registry.core().child();
+        var registry = ActionRegistry.createDefault();
         var seenArgs = new ArrayList<String>();
-        registry.registerCondition("sky_own_island", (_, arg) -> {
+        registry.register(ConditionType.of(ActionKeys.of("sky", "sky_own_island"), "sky", (_, arg) -> {
             seenArgs.add(arg);
             return true;
-        });
-        registry.registerCondition("riding", (_, arg) -> arg.isEmpty());
+        }));
+        registry.register(ConditionType.of(ActionKeys.of("test", "riding"), "test", (_, arg) -> arg.isEmpty()));
         assertTrue(registry.compileCondition("sky_own_island && riding").test(EvalContext.of(null, null)));
         assertFalse(registry.compileCondition("!sky_own_island").test(EvalContext.of(null, null)));
         assertEquals(List.of(""), seenArgs.subList(0, 1));
@@ -312,9 +337,9 @@ class AetherActionTest {
             }
             @Override public void onDeferredReactionComplete(ActionResult result) { finalOutcome.add(result); }
         };
-        var registry = Action.Registry.core().child();
-        registry.registerPrefixCompiler("wait_async", _ -> _ -> new ActionResult.Pending(pending));
-        registry.registerPrefix("after", (_, _) -> { throw new AssertionError("must not resume after cancel"); });
+        var registry = ActionRegistry.createDefault();
+        registry.register(ActionType.custom(ActionKeys.of("test", "wait_async"), _ -> _ -> new ActionResult.Pending(pending)));
+        registry.register(ActionType.simple(ActionKeys.of("test", "after"), ActionRole.CUSTOM, (_, _) -> { throw new AssertionError("must not resume after cancel"); }));
         var plan = registry.compilePlan(ReactionSpec.parseObject(List.of("wait_async: x", "after: y")));
         assertInstanceOf(ActionResult.Pending.class, plan.execute(planCtx));
         planToken.cancel();

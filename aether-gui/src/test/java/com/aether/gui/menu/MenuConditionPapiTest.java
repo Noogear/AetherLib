@@ -41,16 +41,16 @@ class MenuConditionPapiTest {
 
         try {
             com.aether.text.AetherText.setExternalPlaceholderBackend(backend);
-            MenuCondition rich = MenuCondition.compile("%vault_eco_balance% >= 1000 && %player_world% == 'skyblock'", Map.of());
+            MenuCondition rich = MenuCondition.compile("%vault_eco_balance% >= 1000 && %player_world% == 'skyblock'");
             assertTrue(rich.test(player, MenuSession.EMPTY));
 
-            MenuCondition tooPoor = MenuCondition.compile("%vault_eco_balance% >= 5000", Map.of());
+            MenuCondition tooPoor = MenuCondition.compile("%vault_eco_balance% >= 5000");
             assertFalse(tooPoor.test(player, MenuSession.EMPTY));
 
-            MenuCondition groupCheck = MenuCondition.compile("%luckperms_groups% contains vip && !%essentials_godmode%", Map.of());
+            MenuCondition groupCheck = MenuCondition.compile("%luckperms_groups% contains vip && !%essentials_godmode%");
             assertTrue(groupCheck.test(player, MenuSession.EMPTY));
 
-            MenuCondition inCheck = MenuCondition.compile("%player_world% in hub,skyblock,survival", Map.of());
+            MenuCondition inCheck = MenuCondition.compile("%player_world% in hub,skyblock,survival");
             assertTrue(inCheck.test(player, MenuSession.EMPTY));
         } finally {
             com.aether.text.AetherText.setExternalPlaceholderBackend(null);

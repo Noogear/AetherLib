@@ -1,5 +1,6 @@
 package com.aether.hook.permission;
 
+import com.aether.runtime.hub.AetherServiceHub;
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -48,6 +49,21 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
 
     private volatile boolean luckPermsHooked;
     private volatile @Nullable AutoCloseable luckPermsSubscription;
+
+    public static UnifiedPermissionService shared(Plugin owner) {
+        return AetherServiceHub.forPlugin(owner).engine(UnifiedPermissionService.class, UnifiedPermissionService::new);
+    }
+
+    public static boolean allowsFeature(
+            @Nullable Player player,
+            boolean enforce,
+            @Nullable String bypassPermission,
+            @Nullable String node
+    ) {
+        return player != null && (!enforce
+                || (bypassPermission != null && !bypassPermission.isBlank() && player.hasPermission(bypassPermission))
+                || node == null || node.isBlank() || player.hasPermission(node));
+    }
 
     public UnifiedPermissionService(Plugin plugin) {
         this(plugin, PermissionLimitResolver.DEFAULT_TTL_MS, true);
@@ -118,6 +134,11 @@ public final class UnifiedPermissionService implements Listener, AutoCloseable {
             int defaultLimit
     ) {
         return limits.resolveMaxLimit(player, cacheNamespace, bypassPermission, numericPrefix, groupLimits, defaultLimit);
+    }
+
+    public AutoCloseable onPermissionRecalculate(Plugin owner, Consumer<UUID> listener) {
+        AutoCloseable handle = onPermissionRecalculate(listener);
+        return AetherServiceHub.forPlugin(owner).track(owner, handle);
     }
 
     public AutoCloseable onPermissionRecalculate(Consumer<UUID> listener) {

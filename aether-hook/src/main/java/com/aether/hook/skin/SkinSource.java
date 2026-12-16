@@ -26,26 +26,51 @@ public sealed interface SkinSource permits SkinSource.Mirror, SkinSource.Named, 
         }
         String trimmed = raw.trim();
         String lower = trimmed.toLowerCase(Locale.ROOT);
-        if ("mirror".equals(lower) || "owner".equals(lower) || "player".equals(lower)) {
+        if (lower.startsWith("head:")) {
+            trimmed = trimmed.substring("head:".length()).trim();
+            if (trimmed.isEmpty()) return null;
+            lower = trimmed.toLowerCase(Locale.ROOT);
+        }
+        if ("mirror".equals(lower) || "owner".equals(lower) || "player".equals(lower) || "viewer".equals(lower)) {
             return MIRROR;
         }
         if (lower.startsWith("base64:") || lower.startsWith("texture:")) {
             int colon = trimmed.indexOf(':');
             String body = trimmed.substring(colon + 1).trim();
+            if (body.isEmpty()) return null;
             int split = body.indexOf('|');
             if (split >= 0) {
                 return new Texture(body.substring(0, split).trim(), body.substring(split + 1).trim());
             }
             return new Texture(body, null);
         }
-        if (trimmed.length() > 64) {
-            return new Texture(trimmed, null);
-        }
         if (lower.startsWith("name:")) {
             String stripped = trimmed.substring(5).trim();
             return stripped.isEmpty() ? null : new Named(stripped);
         }
+        if (lower.startsWith("player:")) {
+            String stripped = trimmed.substring("player:".length()).trim();
+            return stripped.isEmpty() ? null : new Named(stripped);
+        }
+        if (looksLikeRawBase64(trimmed)) {
+            return new Texture(trimmed, null);
+        }
         return new Named(trimmed);
+    }
+
+    private static boolean looksLikeRawBase64(String s) {
+        if (s.length() <= 32) {
+            return false;
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                    || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=';
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static String encode(SkinSource source) {

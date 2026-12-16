@@ -3,6 +3,7 @@ package com.aether.trigger.bus;
 import com.aether.action.EvalContext;
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.trigger.debug.TriggerDebugger;
+import com.aether.trigger.meta.TriggerType;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -110,6 +111,8 @@ public final class TriggerBus implements AutoCloseable {
     private static final class Channel {
         final int slot;
         boolean declared;
+        @Nullable String ownerPlugin;
+        @Nullable TriggerType triggerType;
         volatile Source[] sources = EMPTY_SOURCES;
         volatile Subscriber[] targets = EMPTY_SUBSCRIBERS;
         volatile boolean allIndexed;
@@ -302,10 +305,31 @@ public final class TriggerBus implements AutoCloseable {
     }
 
     public TriggerChannelRegistrar registrar(@Nullable Plugin owner) {
+        String ownerName = owner == null ? null : owner.getName().toLowerCase(java.util.Locale.ROOT);
         return new TriggerChannelRegistrar() {
             @Override
             public Subscription declare(String id) {
-                return scoped(owner, registerSource(id, null, false));
+                return scoped(owner, registerSource(id, ownerName, null, null, false));
+            }
+
+            @Override
+            public Subscription register(TriggerType type) {
+                Objects.requireNonNull(type, "type");
+                TriggerType owned = type.withOwner(ownerName);
+                return scoped(owner, registerSource(owned.idString(), owned.ownerPlugin(), owned, null, false));
+            }
+
+            @Override
+            @SuppressWarnings("unchecked")
+            public <E extends Event> Subscription register(TriggerType type, Class<E> eventType,
+                                                           EventAdapter<E> adapter, FactExtractor<? super E> extractor) {
+                Objects.requireNonNull(type, "type");
+                Objects.requireNonNull(eventType, "eventType");
+                Objects.requireNonNull(adapter, "adapter");
+                Objects.requireNonNull(extractor, "extractor");
+                TriggerType owned = type.withOwner(ownerName);
+                Source source = new Source(eventType, (EventAdapter<Object>) (EventAdapter<?>) adapter, (FactExtractor<Object>) extractor, null);
+                return scoped(owner, registerSource(owned.idString(), owned.ownerPlugin(), owned, source, false));
             }
 
             @Override
@@ -316,7 +340,7 @@ public final class TriggerBus implements AutoCloseable {
                 Objects.requireNonNull(adapter, "adapter");
                 Objects.requireNonNull(extractor, "extractor");
                 Source source = new Source(eventType, (EventAdapter<Object>) (EventAdapter<?>) adapter, (FactExtractor<Object>) extractor, null);
-                return scoped(owner, registerSource(id, source, false));
+                return scoped(owner, registerSource(id, ownerName, null, source, false));
             }
 
             @Override
@@ -327,7 +351,7 @@ public final class TriggerBus implements AutoCloseable {
                 Objects.requireNonNull(adapter, "adapter");
                 Objects.requireNonNull(extractor, "extractor");
                 Source source = new Source(eventType, (EventAdapter<Object>) (EventAdapter<?>) adapter, (FactExtractor<Object>) extractor, null);
-                return scoped(owner, registerSource(id, source, true));
+                return scoped(owner, registerSource(id, ownerName, null, source, true));
             }
 
             @Override
@@ -336,7 +360,7 @@ public final class TriggerBus implements AutoCloseable {
                 Objects.requireNonNull(type, "type");
                 Objects.requireNonNull(capture, "capture");
                 Source source = new Source(type, null, null, event -> capture.apply(type.cast(event)));
-                return scoped(owner, registerSource(id, source, false));
+                return scoped(owner, registerSource(id, ownerName, null, source, false));
             }
         };
     }
@@ -347,16 +371,22 @@ public final class TriggerBus implements AutoCloseable {
         Source source = new Source(Objects.requireNonNull(eventType),
                 (EventAdapter<Object>) (EventAdapter<?>) Objects.requireNonNull(adapter),
                 (FactExtractor<Object>) Objects.requireNonNull(extractor), null);
-        return registerSource(id, source, false);
+        return registerSource(id, null, null, source, false);
     }
 
     synchronized Subscription registerChannel(String id, @Nullable Class<? extends Event> type,
                                               @Nullable Function<Event, TriggerSignal> capture) {
         Source source = type == null ? null : new Source(type, null, null, Objects.requireNonNull(capture));
-        return registerSource(id, source, false);
+        return registerSource(id, null, null, source, false);
     }
 
-    private synchronized Subscription registerSource(String id, @Nullable Source source, boolean additional) {
+    private synchronized Subscription registerSource(
+            String id,
+            @Nullable String ownerPlugin,
+            @Nullable TriggerType triggerType,
+            @Nullable Source source,
+            boolean additional
+    ) {
         validateId(id);
         ensureOpen();
         Channel channel = getOrCreateChannel(id);
@@ -368,6 +398,12 @@ public final class TriggerBus implements AutoCloseable {
             throw new IllegalArgumentException("Trigger already registered: " + id);
         }
         channel.declared = true;
+        if (!additional && ownerPlugin != null) {
+            channel.ownerPlugin = ownerPlugin;
+        }
+        if (triggerType != null) {
+            channel.triggerType = triggerType;
+        }
         if (source != null) {
             Source[] before = channel.sources;
             Source[] after = Arrays.copyOf(before, before.length + 1);
@@ -410,6 +446,7 @@ public final class TriggerBus implements AutoCloseable {
             }
             channel.sources = EMPTY_SOURCES;
             channel.declared = false;
+            channel.triggerType = null;
         }
     }
 
@@ -424,6 +461,33 @@ public final class TriggerBus implements AutoCloseable {
             if (channel.declared) result.put(id, channel.targets.length);
         });
         return Collections.unmodifiableMap(result);
+    }
+
+    public synchronized @Nullable TriggerType triggerType(String id) {
+        var channel = channels.get(id);
+        if (channel == null || !channel.declared) return null;
+        return resolveTriggerType(id, channel);
+    }
+
+    public synchronized Map<String, TriggerType> triggerTypes() {
+        var result = new TreeMap<String, TriggerType>();
+        channels.forEach((id, channel) -> {
+            if (!channel.declared) return;
+            result.put(id, resolveTriggerType(id, channel));
+        });
+        return Collections.unmodifiableMap(result);
+    }
+
+    private TriggerType resolveTriggerType(String id, Channel channel) {
+        var factKeys = new java.util.LinkedHashSet<String>();
+        for (Source source : channel.sources) {
+            if (source.extractor() != null) {
+                factKeys.addAll(source.extractor().keys());
+            }
+        }
+        return channel.triggerType != null
+                ? channel.triggerType.withMergedFacts(factKeys)
+                : TriggerType.derive(id, channel.ownerPlugin, factKeys);
     }
 
     public Subscription subscribe(@Nullable Plugin owner, String id, Consumer<TriggerSignal> callback) {

@@ -1,7 +1,11 @@
 package com.aether.advancement;
 
+import com.aether.action.ActionKeys;
 import com.aether.action.ActionResult;
+import com.aether.action.ActionType;
+import com.aether.action.ConditionType;
 import com.aether.action.EvalContext;
+import com.aether.action.meta.ParamSpec;
 import com.aether.advancement.config.AdvancementPack;
 import com.aether.advancement.config.AdvancementValidator;
 import com.aether.advancement.config.AdvancementValidator.Catalog;
@@ -212,21 +216,23 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
 
     private void registerActionWords() {
         var registry = actionLibrary.registry();
-        engineHandles.add(registry.registerCondition("adv_done", (ctx, raw) ->
-                ctx.player() != null && done(ctx.player().getUniqueId(), raw.trim())));
-        engineHandles.add(registry.registerPrefixCompiler("grant_adv", raw -> ctx -> {
+        String ns = "aether_advancement";
+        engineHandles.add(registry.register(ConditionType.of(ActionKeys.of(ns, "adv_done"), "progress",
+                (ctx, raw) -> ctx.player() != null && done(ctx.player().getUniqueId(), raw.trim()),
+                ParamSpec.ref("node", true, "advancement"))));
+        engineHandles.add(registry.register(ActionType.progress(ActionKeys.of(ns, "grant_adv"), raw -> ctx -> {
             if (ctx.player() == null) return ActionResult.fail("PLAYER_REQUIRED", null);
             String nodeId = ctx.expand(raw).trim();
             return grant(ctx.player().getUniqueId(), nodeId)
                     ? ActionResult.CONTINUE : ActionResult.fail("ADVANCEMENT_NOT_FOUND", null);
-        }));
-        engineHandles.add(registry.registerPrefixCompiler("revoke_adv", raw -> ctx -> {
+        }, ParamSpec.ref("node", true, "advancement"))));
+        engineHandles.add(registry.register(ActionType.progress(ActionKeys.of(ns, "revoke_adv"), raw -> ctx -> {
             if (ctx.player() == null) return ActionResult.fail("PLAYER_REQUIRED", null);
             String nodeId = ctx.expand(raw).trim();
             return revoke(ctx.player().getUniqueId(), nodeId)
                     ? ActionResult.CONTINUE : ActionResult.fail("ADVANCEMENT_NOT_FOUND", null);
-        }));
-        engineHandles.add(registry.registerPrefixCompiler("reset_adv", raw -> ctx -> {
+        }, ParamSpec.ref("node", true, "advancement"))));
+        engineHandles.add(registry.register(ActionType.progress(ActionKeys.of(ns, "reset_adv"), raw -> ctx -> {
             if (ctx.player() == null) return ActionResult.fail("PLAYER_REQUIRED", null);
             String arg = ctx.expand(raw).trim();
             UUID playerId = ctx.player().getUniqueId();
@@ -246,11 +252,11 @@ public final class AdvancementEngine implements AdvancementService, Listener, Au
             if (owner == null) return ActionResult.fail("ADVANCEMENT_NOT_FOUND", null);
             resetScope(owner.type(), owner.scopeKey(), ResetOptions.node(node.id(), includeClaims));
             return ActionResult.CONTINUE;
-        }));
-        engineHandles.add(registry.registerPrefixCompiler("toast", raw -> ctx -> {
+        }, ParamSpec.ref("node", false, "advancement"))));
+        engineHandles.add(registry.register(ActionType.feedback(ActionKeys.of(ns, "toast"), raw -> ctx -> {
             if (bridge == null) return ActionResult.fail("TOAST_UNAVAILABLE", null);
             return bridge.toast(ctx.player(), ctx.expand(raw));
-        }));
+        }, ParamSpec.miniMessage("message", true))));
     }
 
     @Override public TriggerService triggers() { return triggers; }

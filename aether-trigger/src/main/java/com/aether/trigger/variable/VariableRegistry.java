@@ -5,12 +5,17 @@ import com.aether.runtime.hub.AetherServiceHub;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Collections;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 
 public final class VariableRegistry {
     private final ConcurrentHashMap<String, VariableResolver> resolvers = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, Map<String, String>> descriptions = new ConcurrentHashMap<>();
 
     public AutoCloseable register(@Nullable Plugin owner, VariableResolver resolver) {
         Objects.requireNonNull(resolver, "resolver");
@@ -44,6 +49,42 @@ public final class VariableRegistry {
             resolvers.remove(key, resolver);
             throw error;
         }
+    }
+
+    public Set<String> namespaces() {
+        return Collections.unmodifiableSet(new java.util.TreeSet<>(resolvers.keySet()));
+    }
+
+    public AutoCloseable describeNamespace(@Nullable Plugin owner, String namespace, Map<String, String> variableDescriptions) {
+        Objects.requireNonNull(namespace, "namespace");
+        String key = namespace.toLowerCase(Locale.ROOT);
+        Map<String, String> snapshot = variableDescriptions == null ? Map.of() : Map.copyOf(variableDescriptions);
+        descriptions.put(key, snapshot);
+        AutoCloseable handle = () -> descriptions.remove(key, snapshot);
+        if (owner == null) return handle;
+        var hub = AetherServiceHub.forPlugin(owner);
+        AutoCloseable tracked = new AutoCloseable() {
+            @Override
+            public void close() throws Exception {
+                handle.close();
+                hub.forget(owner, this);
+            }
+        };
+        try {
+            return hub.track(owner, tracked);
+        } catch (RuntimeException error) {
+            descriptions.remove(key, snapshot);
+            throw error;
+        }
+    }
+
+    public Map<String, Map<String, String>> describedVariables() {
+        var out = new TreeMap<String, Map<String, String>>();
+        for (String ns : resolvers.keySet()) {
+            out.put(ns, descriptions.getOrDefault(ns, Map.of()));
+        }
+        descriptions.forEach(out::putIfAbsent);
+        return Collections.unmodifiableMap(out);
     }
 
     public @Nullable String resolve(EvalContext context, String token) {

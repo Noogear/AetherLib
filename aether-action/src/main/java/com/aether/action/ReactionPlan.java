@@ -52,7 +52,7 @@ public final class ReactionPlan {
         }
     }
 
-    public static ReactionPlan compile(@Nullable List<ReactionSpec> specs, Action.Registry registry) {
+    public static ReactionPlan compile(@Nullable List<ReactionSpec> specs, ActionRegistry registry) {
         if (specs == null || specs.isEmpty()) {
             return EMPTY;
         }

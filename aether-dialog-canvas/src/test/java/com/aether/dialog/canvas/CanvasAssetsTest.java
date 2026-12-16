@@ -106,8 +106,6 @@ class CanvasAssetsTest {
         assertEquals("\uE001", ce.value());
         assertEquals(net.kyori.adventure.key.Key.key("ce:icons"), ce.font());
         assertEquals(12, ce.advance());
-        assertEquals("AB", CanvasGlyphBridge.flattenUnicodes(new char[]{'A', 'B'}));
-        assertEquals("CD", CanvasGlyphBridge.flattenUnicodes(java.util.List.of("C", "D")));
 
         var files = new java.util.LinkedHashMap<String, byte[]>();
         ShiftFonts.registerTextShiftFonts(files, "cjk_ui", net.kyori.adventure.key.Key.key("cjk_ui:font.ttf"), 11.0f, 2.0f);

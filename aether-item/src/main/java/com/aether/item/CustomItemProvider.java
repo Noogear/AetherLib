@@ -7,17 +7,17 @@ import java.util.Collection;
 import java.util.List;
 
 /**
- * Service Provider Interface for external custom item plugins (CraftEngine, ItemsAdder, Nexo, Oraxen, etc.).
+ * Service Provider Interface for external custom item plugins (CraftEngine, etc.).
  */
 public interface CustomItemProvider {
 
     /**
-     * Primary namespace prefix (e.g. {@code "craftengine"}, {@code "itemsadder"}, {@code "nexo"}, {@code "oraxen"}).
+     * Primary namespace prefix (e.g. {@code "craftengine"}).
      */
     String namespace();
 
     /**
-     * Optional short aliases (e.g. {@code "ce"}, {@code "ia"}).
+     * Optional short aliases (e.g. {@code "ce"}).
      */
     default Collection<String> aliases() {
         return List.of();

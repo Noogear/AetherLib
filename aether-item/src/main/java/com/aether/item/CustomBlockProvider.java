@@ -9,9 +9,8 @@ import java.util.Collection;
 import java.util.List;
 
 /**
- * Service Provider Interface for external custom block plugins (CraftEngine first-class,
- * plus lightweight ItemsAdder, Nexo, and Oraxen adapters) supporting fast block matching,
- * placement/material replacement, removal, and custom drop resolution.
+ * Service Provider Interface for external custom block plugins (CraftEngine, etc.)
+ * supporting fast block matching, placement/material replacement, removal, and custom drop resolution.
  */
 public interface CustomBlockProvider {
 

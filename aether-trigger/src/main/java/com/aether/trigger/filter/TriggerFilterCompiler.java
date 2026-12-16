@@ -1,6 +1,6 @@
 package com.aether.trigger.filter;
 
-import com.aether.action.Action;
+import com.aether.action.ActionRegistry;
 import com.aether.action.ConditionExpr;
 import com.aether.action.EvalContext;
 import com.aether.item.CompiledItemMatcher;
@@ -16,13 +16,8 @@ import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
 import org.bukkit.Statistic;
-import org.bukkit.World;
-import org.bukkit.block.Biome;
 import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.damage.DamageType;
-import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.EntityType;
-import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
 import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.Nullable;
 
@@ -37,10 +32,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
-/**
- * Compiles declarative trigger filter maps into strongly-typed {@link EnumSet} / registry-singleton
- * predicates with zero per-event string building, exposing optional primary material/entity index sets.
- */
 public final class TriggerFilterCompiler {
 
     public record CompiledFilter(
@@ -66,24 +57,12 @@ public final class TriggerFilterCompiler {
         }
     }
 
-    private static final class CauseLookup {
-        static final Map<String, DamageCause> BY_NAME = build();
-
-        private static Map<String, DamageCause> build() {
-            var map = new HashMap<String, DamageCause>();
-            for (DamageCause cause : DamageCause.values()) {
-                map.put(RegistryKeys.damageCause(cause), cause);
-            }
-            return Map.copyOf(map);
-        }
-    }
-
     private record MaterialFilter(ConditionExpr predicate, @Nullable Set<Material> primary) {}
     private record EntityFilter(ConditionExpr predicate, @Nullable Set<EntityType> primary) {}
 
     private TriggerFilterCompiler() {}
 
-    public static CompiledFilter compile(Action.Registry registry, @Nullable Object expression, @Nullable Map<String, ?> fields) {
+    public static CompiledFilter compile(ActionRegistry registry, @Nullable Object expression, @Nullable Map<String, ?> fields) {
         ConditionExpr requirements = registry.compileCondition(expression);
         if (fields == null || fields.isEmpty()) {
             return new CompiledFilter(requirements, null, null);
@@ -91,12 +70,6 @@ public final class TriggerFilterCompiler {
         MaterialFilter blocks = compileBlocks(fields.get("blocks"));
         MaterialFilter items = compileItems(fields.get("items"));
         EntityFilter entities = compileEntities(fields.get("entities"));
-        ConditionExpr causes = compileCauses(fields.get("cause"));
-        ConditionExpr worlds = compileWorlds(fields.get("world"));
-        ConditionExpr biomes = compileRegistrySet(fields.get("biome"), "biome", RegistryKey.BIOME, Biome.class);
-        ConditionExpr damageTypes = compileRegistrySet(fields.get("damage_type"), "damage_type", RegistryKey.DAMAGE_TYPE, DamageType.class);
-        Object rawEnchants = fields.containsKey("enchants") ? fields.get("enchants") : fields.get("enchantment");
-        ConditionExpr enchants = compileEnchants(rawEnchants);
         ConditionExpr ids = compileStrings(fields.get("id"), "id");
         ConditionExpr statistics = compileStatistics(fields.get("statistic"));
 
@@ -105,11 +78,6 @@ public final class TriggerFilterCompiler {
         addIfActive(chain, blocks.predicate());
         addIfActive(chain, items.predicate());
         addIfActive(chain, entities.predicate());
-        addIfActive(chain, causes);
-        addIfActive(chain, worlds);
-        addIfActive(chain, biomes);
-        addIfActive(chain, damageTypes);
-        addIfActive(chain, enchants);
         addIfActive(chain, ids);
         addIfActive(chain, statistics);
         addIfActive(chain, requirements);
@@ -344,150 +312,6 @@ public final class TriggerFilterCompiler {
             return matchesText(ctx, "entity", textSet);
         };
         return new EntityFilter(pred, primary);
-    }
-
-    private static ConditionExpr compileCauses(@Nullable Object raw) {
-        if (raw == null) return ConditionExpr.ALWAYS_TRUE;
-        List<String> values = stringValues(raw, "cause", false, false);
-        if (values.isEmpty()) return ConditionExpr.ALWAYS_FALSE;
-        EnumSet<DamageCause> known = EnumSet.noneOf(DamageCause.class);
-        for (String v : values) {
-            if ("*".equals(v) || "all".equals(v)) return ConditionExpr.ALWAYS_TRUE;
-            DamageCause cause = CauseLookup.BY_NAME.get(v);
-            if (cause != null) known.add(cause);
-        }
-        Set<String> accepted = Set.copyOf(values);
-        return ctx -> {
-            Object rawVal = ctx.rawVariable("cause");
-            if (rawVal instanceof DamageCause cause) {
-                return known.contains(cause);
-            }
-            return matchesText(ctx, "cause", accepted);
-        };
-    }
-
-    private static ConditionExpr compileWorlds(@Nullable Object raw) {
-        if (raw == null) return ConditionExpr.ALWAYS_TRUE;
-        Collection<?> entries = raw instanceof Collection<?> c ? c : List.of(raw);
-        if (entries.isEmpty()) return ConditionExpr.ALWAYS_FALSE;
-        Set<String> accepted = new HashSet<>(entries.size());
-        for (Object entry : entries) {
-            String name = String.valueOf(entry).strip();
-            if (name.isEmpty()) throw new IllegalArgumentException("Invalid world filter: " + entry);
-            if ("*".equals(name)) return ConditionExpr.ALWAYS_TRUE;
-            accepted.add(name.toLowerCase(Locale.ROOT));
-        }
-        Set<String> set = Set.copyOf(accepted);
-        return ctx -> {
-            Object rawVal = ctx.rawVariable("world");
-            String name = rawVal instanceof World world ? world.getName()
-                    : rawVal instanceof String s ? s : ctx.variable("world");
-            return name != null && (set.contains(name) || set.contains(name.toLowerCase(Locale.ROOT)));
-        };
-    }
-
-    private static <T extends org.bukkit.Keyed> ConditionExpr compileRegistrySet(
-            @Nullable Object raw,
-            String fact,
-            RegistryKey<T> registryKey,
-            Class<T> typeClass
-    ) {
-        if (raw == null) return ConditionExpr.ALWAYS_TRUE;
-        List<String> values = stringValues(raw, fact, true, false);
-        if (values.isEmpty()) return ConditionExpr.ALWAYS_FALSE;
-        Set<T> resolved = new HashSet<>();
-        Set<String> accepted = new HashSet<>();
-        for (String id : values) {
-            if ("*".equals(id) || "all".equals(id)) return ConditionExpr.ALWAYS_TRUE;
-            if (id.startsWith("#")) {
-                NamespacedKey key = requireNamespacedKey(id.substring(1), fact + " tag", id);
-                if (Bukkit.getServer() != null) {
-                    var reg = RegistryAccess.registryAccess().getRegistry(registryKey);
-                    var tagKey = TagKey.create(registryKey, key);
-                    if (!reg.hasTag(tagKey)) throw new IllegalArgumentException("Unknown " + fact + " tag: " + id);
-                    for (var entry : reg.getTag(tagKey)) {
-                        T value = reg.get(entry);
-                        if (value != null) {
-                            resolved.add(value);
-                            accepted.add(RegistryKeys.keyed(value));
-                        }
-                    }
-                }
-            } else {
-                NamespacedKey key = requireNamespacedKey(id, fact, id);
-                accepted.add(key.toString());
-                if (Bukkit.getServer() != null) {
-                    T value = RegistryAccess.registryAccess().getRegistry(registryKey).get(key);
-                    if (value != null) resolved.add(value);
-                }
-            }
-        }
-        Set<T> singletonSet = resolved.isEmpty() ? Set.of() : Set.copyOf(resolved);
-        Set<String> textSet = Set.copyOf(accepted);
-        return ctx -> {
-            Object rawVal = ctx.rawVariable(fact);
-            if (typeClass.isInstance(rawVal)) {
-                T typed = typeClass.cast(rawVal);
-                return !singletonSet.isEmpty() ? singletonSet.contains(typed) : textSet.contains(RegistryKeys.keyed(typed));
-            }
-            return matchesText(ctx, fact, textSet);
-        };
-    }
-
-    private static ConditionExpr compileEnchants(@Nullable Object raw) {
-        if (raw == null) return ConditionExpr.ALWAYS_TRUE;
-        List<String> values = stringValues(raw, "enchantment", true, false);
-        if (values.isEmpty()) return ConditionExpr.ALWAYS_FALSE;
-        Set<Enchantment> resolved = new HashSet<>();
-        Set<String> accepted = new HashSet<>();
-        for (String id : values) {
-            if ("*".equals(id) || "all".equals(id)) return ConditionExpr.ALWAYS_TRUE;
-            NamespacedKey key = requireNamespacedKey(id, "enchantment", id);
-            accepted.add(key.toString());
-            if (Bukkit.getServer() != null) {
-                Enchantment ench = RegistryAccess.registryAccess().getRegistry(RegistryKey.ENCHANTMENT).get(key);
-                if (ench != null) resolved.add(ench);
-            }
-        }
-        Set<Enchantment> enchSet = resolved.isEmpty() ? Set.of() : Set.copyOf(resolved);
-        Set<String> textSet = Set.copyOf(accepted);
-        return ctx -> {
-            Object rawVal = ctx.rawVariable("enchants");
-            if (rawVal instanceof Map<?, ?> map) {
-                for (Object key : map.keySet()) {
-                    if (key instanceof Enchantment ench) {
-                        if (!enchSet.isEmpty() ? enchSet.contains(ench) : textSet.contains(RegistryKeys.enchantment(ench))) {
-                            return true;
-                        }
-                    } else if (key instanceof org.bukkit.Keyed keyed && textSet.contains(RegistryKeys.keyed(keyed))) {
-                        return true;
-                    } else if (key instanceof String s && (textSet.contains(s) || textSet.contains(s.toLowerCase(Locale.ROOT)))) {
-                        return true;
-                    }
-                }
-                return false;
-            }
-            if (rawVal instanceof Enchantment ench) {
-                return !enchSet.isEmpty() ? enchSet.contains(ench) : textSet.contains(RegistryKeys.enchantment(ench));
-            }
-            String csv = ctx.variable("enchants");
-            if (csv == null || csv.isEmpty()) return false;
-            int start = 0;
-            int len = csv.length();
-            while (start <= len) {
-                int comma = csv.indexOf(',', start);
-                int end = comma < 0 ? len : comma;
-                while (start < end && csv.charAt(start) <= ' ') start++;
-                while (end > start && csv.charAt(end - 1) <= ' ') end--;
-                if (end > start) {
-                    String part = csv.substring(start, end);
-                    if (textSet.contains(part) || textSet.contains(part.toLowerCase(Locale.ROOT))) return true;
-                }
-                if (comma < 0) break;
-                start = comma + 1;
-            }
-            return false;
-        };
     }
 
     private static ConditionExpr compileStatistics(@Nullable Object raw) {

@@ -6,3 +6,9 @@ skin-cache:
   max-entries: 1024
   ttl-ms: 1800000
   negative-ttl-ms: 60000
+dialog-canvas:
+  pack:
+    # auto (CraftEngine 启用时自动同步至 CraftEngine，否则 grid-snap-only) | craft-engine | provided-zip | grid-snap-only
+    mode: auto
+    namespace: aether_dialog
+    hit-offsets: 1024

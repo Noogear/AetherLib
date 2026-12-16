@@ -119,37 +119,6 @@ public final class RoseStackerBridge {
         return 1;
     }
 
-    public static boolean isEntityStacked(@Nullable LivingEntity entity) {
-        return getEntityStackSize(entity) > 1;
-    }
-
-    public static int decreaseEntityStack(@Nullable LivingEntity entity, int count) {
-        if (entity == null || count <= 0) return 0;
-        Handles h = resolveHandles();
-        if (h == null || h.getStackedEntity == null || h.entityGetStackSize == null) return 0;
-        try {
-            Object stacked = (Object) h.getStackedEntity.invokeExact(h.api, entity);
-            if (stacked == null) return 0;
-            int current = (int) h.entityGetStackSize.invokeExact(stacked);
-            if (current <= 1) return 0;
-            int removed = Math.min(count, current);
-            int remaining = current - removed;
-            if (remaining <= 0 && h.removeEntityStack != null) {
-                h.removeEntityStack.invokeExact(h.api, stacked);
-                return removed;
-            }
-            if (h.entityIncreaseStackSize != null) {
-                h.entityIncreaseStackSize.invokeExact(stacked, -removed, true);
-                return removed;
-            }
-            if (remaining > 0 && h.entitySetStackSize != null) {
-                h.entitySetStackSize.invokeExact(stacked, remaining);
-                return removed;
-            }
-        } catch (Throwable ignored) {}
-        return 0;
-    }
-
     private static @Nullable Handles resolveHandles() {
         Handles current = cachedHandles;
         if (current != null) {
@@ -192,40 +161,21 @@ public final class RoseStackerBridge {
                 }
             } catch (Throwable ignored) {}
 
-            MethodHandle getStackedEntity = null, entityGetStackSize = null, entityIncreaseStackSize = null, entitySetStackSize = null, removeEntityStack = null;
+            MethodHandle getStackedEntity = null, entityGetStackSize = null;
             try {
                 Class<?> entCls = Class.forName("dev.rosewood.rosestacker.stack.StackedEntity");
                 getStackedEntity = lookup.findVirtual(apiClass, "getStackedEntity", MethodType.methodType(entCls, LivingEntity.class))
                         .asType(MethodType.methodType(Object.class, Object.class, LivingEntity.class));
                 entityGetStackSize = lookup.findVirtual(entCls, "getStackSize", MethodType.methodType(int.class))
                         .asType(MethodType.methodType(int.class, Object.class));
-                entityIncreaseStackSize = findOptional(lookup, entCls, "increaseStackSize",
-                        MethodType.methodType(void.class, int.class, boolean.class),
-                        MethodType.methodType(void.class, Object.class, int.class, boolean.class));
-                entitySetStackSize = findOptional(lookup, entCls, "setStackSize",
-                        MethodType.methodType(void.class, int.class),
-                        MethodType.methodType(void.class, Object.class, int.class));
-                removeEntityStack = findOptional(lookup, apiClass, "removeEntityStack",
-                        MethodType.methodType(void.class, entCls),
-                        MethodType.methodType(void.class, Object.class, Object.class));
             } catch (Throwable ignored) {}
 
             Handles resolved = new Handles(plugin, api, getStackedItem, itemGetStackSize, itemSetStackSize,
-                    removeItemStack, dropItemStack, dropArity, getStackedEntity, entityGetStackSize,
-                    entityIncreaseStackSize, entitySetStackSize, removeEntityStack);
+                    removeItemStack, dropItemStack, dropArity, getStackedEntity, entityGetStackSize);
             cachedHandles = resolved;
             return resolved;
         } catch (Throwable ignored) {
             failedPlugin = plugin;
-            return null;
-        }
-    }
-
-    private static @Nullable MethodHandle findOptional(MethodHandles.Lookup lookup, Class<?> owner,
-                                                       String name, MethodType target, MethodType erased) {
-        try {
-            return lookup.findVirtual(owner, name, target).asType(erased);
-        } catch (Throwable ignored) {
             return null;
         }
     }
@@ -240,9 +190,6 @@ public final class RoseStackerBridge {
             @Nullable MethodHandle dropItemStack,
             int dropItemStackArity,
             @Nullable MethodHandle getStackedEntity,
-            @Nullable MethodHandle entityGetStackSize,
-            @Nullable MethodHandle entityIncreaseStackSize,
-            @Nullable MethodHandle entitySetStackSize,
-            @Nullable MethodHandle removeEntityStack
+            @Nullable MethodHandle entityGetStackSize
     ) {}
 }

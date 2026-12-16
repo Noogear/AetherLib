@@ -43,40 +43,42 @@ public interface ConditionExpr {
     }
 
     static ConditionExpr compile(@Nullable String expression) {
-        return compile(expression, null);
+        return compile(expression, CoreActionTypes.defaultConditions());
     }
 
     static ConditionExpr compile(
             @Nullable String expression,
-            @Nullable Map<String, BiPredicate<EvalContext, String>> customEvaluators
+            @Nullable Map<String, ConditionType> conditions
     ) {
         if (expression == null || expression.isBlank()) {
             return ALWAYS_TRUE;
         }
-        return parseOr(expression.trim(), customEvaluators);
+        Map<String, ConditionType> effective = conditions != null ? conditions : CoreActionTypes.defaultConditions();
+        return parseOr(expression.trim(), effective);
     }
 
     static ConditionExpr compileObject(@Nullable Object raw) {
-        return compileObject(raw, null);
+        return compileObject(raw, CoreActionTypes.defaultConditions());
     }
 
     static ConditionExpr compileObject(@Nullable Object raw,
-            @Nullable Map<String, BiPredicate<EvalContext, String>> custom) {
+            @Nullable Map<String, ConditionType> conditions) {
+        Map<String, ConditionType> effective = conditions != null ? conditions : CoreActionTypes.defaultConditions();
         return switch (raw) {
             case null -> ALWAYS_TRUE;
             case Boolean value -> value ? ALWAYS_TRUE : ALWAYS_FALSE;
-            case String text -> compile(text, custom);
-            case List<?> list -> compileGroup(list, custom, true);
-            case ConfigurationSection section -> compileObject(section.getValues(false), custom);
+            case String text -> compile(text, effective);
+            case List<?> list -> compileGroup(list, effective, true);
+            case ConfigurationSection section -> compileObject(section.getValues(false), effective);
             case Map<?, ?> map -> {
                 if (map.size() != 1) throw new IllegalArgumentException("Condition requires one of all, any, not");
                 var entry = map.entrySet().iterator().next();
                 yield switch (String.valueOf(entry.getKey())) {
-                    case "all" -> compileGroup(requireConditions(entry.getValue(), "all"), custom, true);
-                    case "any" -> compileGroup(requireConditions(entry.getValue(), "any"), custom, false);
+                    case "all" -> compileGroup(requireConditions(entry.getValue(), "all"), effective, true);
+                    case "any" -> compileGroup(requireConditions(entry.getValue(), "any"), effective, false);
                     case "not" -> {
                         if (entry.getValue() == null) throw new IllegalArgumentException("not requires a condition");
-                        ConditionExpr inner = compileObject(entry.getValue(), custom);
+                        ConditionExpr inner = compileObject(entry.getValue(), effective);
                         yield ctx -> !inner.test(ctx);
                     }
                     default -> throw new IllegalArgumentException("Unknown condition operator: " + entry.getKey());
@@ -92,13 +94,13 @@ public interface ConditionExpr {
     }
 
     private static ConditionExpr compileGroup(List<?> list,
-            @Nullable Map<String, BiPredicate<EvalContext, String>> custom, boolean all) {
+            Map<String, ConditionType> conditions, boolean all) {
         if (list.isEmpty()) return all ? ALWAYS_TRUE : ALWAYS_FALSE;
         var clauses = new ConditionExpr[list.size()];
         int index = 0;
         for (Object element : list) {
             if (element == null) throw new IllegalArgumentException("Empty condition in list");
-            clauses[index++] = compileObject(element, custom);
+            clauses[index++] = compileObject(element, conditions);
         }
         if (clauses.length == 1) return clauses[0];
         return ctx -> {
@@ -111,13 +113,13 @@ public interface ConditionExpr {
 
     private static ConditionExpr parseOr(
             String expr,
-            @Nullable Map<String, BiPredicate<EvalContext, String>> custom
+            Map<String, ConditionType> conditions
     ) {
         List<String> parts = splitTopLevel(expr, "||");
         if (parts.size() > 1) {
             ConditionExpr[] clauses = new ConditionExpr[parts.size()];
             for (int i = 0; i < parts.size(); i++) {
-                clauses[i] = parseAnd(parts.get(i), custom);
+                clauses[i] = parseAnd(parts.get(i), conditions);
             }
             return ctx -> {
                 for (ConditionExpr clause : clauses) {
@@ -126,18 +128,18 @@ public interface ConditionExpr {
                 return false;
             };
         }
-        return parseAnd(expr, custom);
+        return parseAnd(expr, conditions);
     }
 
     private static ConditionExpr parseAnd(
             String expr,
-            @Nullable Map<String, BiPredicate<EvalContext, String>> custom
+            Map<String, ConditionType> conditions
     ) {
         List<String> parts = splitTopLevel(expr, "&&");
         if (parts.size() > 1) {
             ConditionExpr[] clauses = new ConditionExpr[parts.size()];
             for (int i = 0; i < parts.size(); i++) {
-                clauses[i] = parseUnary(parts.get(i), custom);
+                clauses[i] = parseUnary(parts.get(i), conditions);
             }
             return ctx -> {
                 for (ConditionExpr clause : clauses) {
@@ -146,27 +148,27 @@ public interface ConditionExpr {
                 return true;
             };
         }
-        return parseUnary(expr, custom);
+        return parseUnary(expr, conditions);
     }
 
     private static ConditionExpr parseUnary(
             String expr,
-            @Nullable Map<String, BiPredicate<EvalContext, String>> custom
+            Map<String, ConditionType> conditions
     ) {
         String s = expr.trim();
         if (s.startsWith("!") && !s.startsWith("!=")) {
-            ConditionExpr inner = parseUnary(s.substring(1), custom);
+            ConditionExpr inner = parseUnary(s.substring(1), conditions);
             return ctx -> !inner.test(ctx);
         }
         if (s.startsWith("(") && s.endsWith(")") && isMatchingOuterParens(s)) {
-            return parseOr(s.substring(1, s.length() - 1), custom);
+            return parseOr(s.substring(1, s.length() - 1), conditions);
         }
-        return parseAtom(s, custom);
+        return parseAtom(s, conditions);
     }
 
     private static ConditionExpr parseAtom(
             String atom,
-            @Nullable Map<String, BiPredicate<EvalContext, String>> custom
+            Map<String, ConditionType> conditions
     ) {
         if (atom.isEmpty() || "true".equalsIgnoreCase(atom)) {
             return ALWAYS_TRUE;
@@ -176,8 +178,8 @@ public interface ConditionExpr {
         }
 
         int colon = atom.indexOf(':');
-        if (colon > 0 && isKnownConditionPrefix(atom, colon, custom)) {
-            return compilePrefixedCondition(atom, colon, custom);
+        if (colon > 0 && isKnownConditionPrefix(atom, colon, conditions)) {
+            return compilePrefixedCondition(atom, colon, conditions);
         }
 
         int inIdx = findTopLevelOp(atom, " in ");
@@ -199,18 +201,18 @@ public interface ConditionExpr {
             }
         }
 
-        if (colon < 0 && custom != null) {
+        if (colon < 0) {
             String key = isNormalizedLowerAscii(atom) ? atom : atom.toLowerCase(Locale.ROOT);
-            BiPredicate<EvalContext, String> pred = custom.get(key);
-            if (pred != null) {
-                return ctx -> pred.test(ctx, "");
+            ConditionType type = conditions.get(key);
+            if (type != null) {
+                ConditionExpr compiled = type.compiler().apply("");
+                return compiled != null ? compiled : ALWAYS_FALSE;
             }
         }
         if (colon > 0 && !(atom.startsWith("{") && atom.endsWith("}")) && !(atom.startsWith("%") && atom.endsWith("%"))) {
-            return compilePrefixedCondition(atom, colon, custom);
+            return compilePrefixedCondition(atom, colon, conditions);
         }
 
-        // Variable or placeholder truthiness: {var} / %papi%
         String braceKey = extractBraceKey(atom);
         if (braceKey != null) {
             var tokenEval = compileBraceString(braceKey, atom);
@@ -227,7 +229,7 @@ public interface ConditionExpr {
     private static boolean isKnownConditionPrefix(
             String atom,
             int colon,
-            @Nullable Map<String, BiPredicate<EvalContext, String>> custom
+            Map<String, ConditionType> conditions
     ) {
         char first = atom.charAt(0);
         if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_')) {
@@ -242,46 +244,20 @@ public interface ConditionExpr {
             }
         }
         String prefix = atom.substring(0, end).toLowerCase(Locale.ROOT);
-        return switch (prefix) {
-            case "perm", "permission", "world", "context", "ctx", "tag", "chance" -> true;
-            default -> custom != null && custom.containsKey(prefix);
-        };
+        return conditions.containsKey(prefix);
     }
 
     private static ConditionExpr compilePrefixedCondition(
             String atom,
             int colon,
-            @Nullable Map<String, BiPredicate<EvalContext, String>> custom
+            Map<String, ConditionType> conditions
     ) {
         String prefix = atom.substring(0, colon).trim().toLowerCase(Locale.ROOT);
         String arg = stripQuotes(atom.substring(colon + 1).trim());
-        boolean dynamicArg = arg.indexOf('{') >= 0 || arg.indexOf('%') >= 0;
-        if ("perm".equals(prefix) || "permission".equals(prefix)) {
-            return dynamicArg
-                    ? ctx -> ctx.player() != null && ctx.player().hasPermission(ctx.expand(arg))
-                    : ctx -> ctx.player() != null && ctx.player().hasPermission(arg);
-        }
-        if ("world".equals(prefix)) {
-            return dynamicArg
-                    ? ctx -> ctx.player() != null && ctx.player().getWorld().getName().equalsIgnoreCase(ctx.expand(arg))
-                    : ctx -> ctx.player() != null && ctx.player().getWorld().getName().equalsIgnoreCase(arg);
-        }
-        if ("context".equals(prefix) || "ctx".equals(prefix) || "tag".equals(prefix)) {
-            String normTag = arg.toLowerCase(Locale.ROOT);
-            return ctx -> ctx.hasContextTag(normTag);
-        }
-        if ("chance".equals(prefix)) {
-            return compileChance(arg);
-        }
-        if (custom != null) {
-            BiPredicate<EvalContext, String> pred = custom.get(prefix);
-            if (pred != null) {
-                return dynamicArg
-                        ? ctx -> pred.test(ctx, ctx.expand(arg))
-                        : ctx -> pred.test(ctx, arg);
-            }
-        }
-        return ALWAYS_FALSE;
+        ConditionType type = conditions.get(prefix);
+        if (type == null) return ALWAYS_FALSE;
+        ConditionExpr compiled = type.compiler().apply(arg);
+        return compiled != null ? compiled : ALWAYS_FALSE;
     }
 
     private static ConditionExpr compileIn(String leftRaw, String rightRaw) {
@@ -577,7 +553,7 @@ public interface ConditionExpr {
         return true;
     }
 
-    private static ConditionExpr compileChance(String rawArg) {
+    static ConditionExpr compileChance(String rawArg) {
         String arg = rawArg.trim();
         if (arg.isEmpty()) return ALWAYS_FALSE;
         boolean dynamic = arg.indexOf('{') >= 0 || arg.indexOf('%') >= 0 || isBareIdentifier(arg);

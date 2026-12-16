@@ -1,7 +1,10 @@
 package com.aether.gui.menu;
 
 import com.aether.action.Action;
+import com.aether.action.ActionRegistry;
 import com.aether.action.ActionResult;
+import com.aether.action.ActionType;
+import com.aether.action.ConditionType;
 import com.aether.action.ReactionSpec;
 import com.aether.config.paper.MessageBundle;
 import com.aether.config.view.ConfigSection;
@@ -51,10 +54,9 @@ public final class MenuRegistry {
     private final ConcurrentHashMap<Character, Pane> sharedSubPanes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Pane> scopedSubPanes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ActionEntry> actionHandlers = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, BiFunction<String, MenuRegistry, Action>> actionPrefixes = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, MenuDataSource<?>> dataSources = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, BiPredicate<Player, String>> conditionEvaluators = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Object, MenuCondition> compiledConditions = new ConcurrentHashMap<>();
+    private volatile ActionRegistry actionRegistry;
     private final ConcurrentHashMap<Locale, UnaryOperator<String>> langPre = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, Signal<?>[]> symbolSignals = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, KeyedSignal<UUID, ?>[]> viewerSignals = new ConcurrentHashMap<>();
@@ -69,15 +71,31 @@ public final class MenuRegistry {
     private volatile @Nullable DialogPresenter dialogAdapter;
 
     public MenuRegistry() {
+        this((Plugin) null);
     }
 
     public MenuRegistry(@Nullable Plugin plugin) {
+        this(plugin, ActionRegistry.sharedOrLocal(plugin));
+    }
+
+    public MenuRegistry(@Nullable Plugin plugin, ActionRegistry actionRegistry) {
         this.plugin = plugin;
+        this.actionRegistry = Objects.requireNonNull(actionRegistry, "actionRegistry");
+        GuiActionTypes.registerAll(this.actionRegistry);
     }
 
     public MenuRegistry bindPlugin(@Nullable Plugin plugin) {
         this.plugin = plugin;
+        if (plugin != null) {
+            this.actionRegistry = ActionRegistry.sharedOrLocal(plugin);
+            GuiActionTypes.registerAll(this.actionRegistry);
+            compiledConditions.clear();
+        }
         return this;
+    }
+
+    public ActionRegistry actionRegistry() {
+        return actionRegistry;
     }
 
     public @Nullable Plugin plugin() {
@@ -167,25 +185,21 @@ public final class MenuRegistry {
         return handler.test(player, presetKey.trim());
     }
 
-    public MenuRegistry registerActionPrefix(
-            String prefix,
-            BiFunction<String, MenuRegistry, Action> compiler
-    ) {
-        Objects.requireNonNull(prefix, "prefix");
-        Objects.requireNonNull(compiler, "compiler");
-        actionPrefixes.put(prefix.trim().toLowerCase(Locale.ROOT), compiler);
-        return this;
+    public AutoCloseable registerActionType(ActionType type) {
+        return actionRegistry.register(type);
     }
 
-    public @Nullable BiFunction<String, MenuRegistry, Action> findActionPrefix(@Nullable String prefix) {
-        if (prefix == null || prefix.isBlank()) {
-            return null;
-        }
-        return actionPrefixes.get(prefix.trim().toLowerCase(Locale.ROOT));
+    public AutoCloseable registerCondition(ConditionType type) {
+        AutoCloseable handle = actionRegistry.register(type);
+        compiledConditions.clear();
+        return () -> {
+            handle.close();
+            compiledConditions.clear();
+        };
     }
 
-    public boolean hasActionPrefix(@Nullable String prefix) {
-        return findActionPrefix(prefix) != null;
+    public void invalidateConditionCache() {
+        compiledConditions.clear();
     }
 
     public GuiSharedCache sharedCache() {
@@ -300,31 +314,6 @@ public final class MenuRegistry {
         return "extensions".equals(norm) || norm.startsWith("ext:") || dataSource(norm) != null;
     }
 
-    public MenuRegistry registerCondition(String name, BiPredicate<Player, String> evaluator) {
-        conditionEvaluators.put(name.trim().toLowerCase(Locale.ROOT), Objects.requireNonNull(evaluator, "evaluator"));
-        compiledConditions.clear();
-        return this;
-    }
-
-    public AutoCloseable registerConditionHandle(String name, BiPredicate<Player, String> evaluator) {
-        String norm = name.trim().toLowerCase(Locale.ROOT);
-        registerCondition(norm, evaluator);
-        return () -> {
-            if (conditionEvaluators.remove(norm, evaluator)) {
-                compiledConditions.clear();
-            }
-        };
-    }
-
-    public boolean unregisterCondition(@Nullable String name) {
-        if (name == null || name.isBlank()) return false;
-        boolean removed = conditionEvaluators.remove(name.trim().toLowerCase(Locale.ROOT)) != null;
-        if (removed) {
-            compiledConditions.clear();
-        }
-        return removed;
-    }
-
     /**
      * Registers a dynamic menu extension button into {@code targetMenuId} (e.g. {@code "main"}).
      * Returns an {@link AutoCloseable} handle for clean addon teardown.
@@ -416,7 +405,7 @@ public final class MenuRegistry {
         }
         MenuCondition compiled = compiledConditions.computeIfAbsent(
                 expression,
-                expr -> MenuCondition.compile(expr, conditionEvaluators())
+                expr -> MenuCondition.compile(expr, actionRegistry)
         );
         return withPlaceholders(() -> compiled.test(player, session != null ? session : MenuSession.EMPTY));
     }
@@ -707,10 +696,8 @@ public final class MenuRegistry {
                 case "state" -> {
                     if (GuiReactionCompiler.compileAction(raw, this) == Action.NOOP) warnings.add(origin + " has invalid state action");
                 }
-                case "close", "back", "refresh", "return", "break", "clear-state", "sound", "tell", "actionbar",
-                     "title", "page", "tab", "layout", "shape", "delay", "command", "console" -> {}
                 default -> {
-                    if (!hasActionPrefix(prefix)) validateActionTarget(origin, raw, warnings);
+                    if (!actionRegistry.hasAction(prefix)) validateActionTarget(origin, raw, warnings);
                 }
             }
         }
@@ -777,10 +764,6 @@ public final class MenuRegistry {
 
     Map<Character, Pane> sharedSubPanes() {
         return Collections.unmodifiableMap(sharedSubPanes);
-    }
-
-    Map<String, BiPredicate<Player, String>> conditionEvaluators() {
-        return Collections.unmodifiableMap(conditionEvaluators);
     }
 
     Signal<?>[] signalsForSymbol(String menuId, char symbol) {

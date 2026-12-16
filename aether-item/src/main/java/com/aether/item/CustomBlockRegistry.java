@@ -1,27 +1,17 @@
 package com.aether.item;
 
-import org.bukkit.Bukkit;
 import org.bukkit.Location;
-import org.bukkit.Material;
 import org.bukkit.block.Block;
 import org.bukkit.inventory.ItemStack;
-import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.lang.reflect.Method;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.Collections;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * High-performance central registry of {@link CustomBlockProvider}s with cached {@link MethodHandle}s
@@ -29,110 +19,47 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class CustomBlockRegistry {
 
-    private static final ConcurrentHashMap<String, CustomBlockProvider> BY_PREFIX = new ConcurrentHashMap<>();
-    private static final CopyOnWriteArrayList<CustomBlockProvider> PROVIDERS = new CopyOnWriteArrayList<>();
-    private record ActiveProviders(long epoch, long expiresAt, CustomBlockProvider[] providers) {}
-    private static volatile @Nullable ActiveProviders active;
-    private static final AtomicLong EPOCH = new AtomicLong();
+    private static final NamespacedProviderRegistry<CustomBlockProvider> REGISTRY = new NamespacedProviderRegistry<>(
+            CustomBlockProvider::namespace,
+            CustomBlockProvider::aliases,
+            CustomBlockProvider::isAvailable,
+            CustomBlockProvider[]::new
+    );
 
     private CustomBlockRegistry() {
     }
 
-    private static final MechanicBlockProvider NEXO = new MechanicBlockProvider(
-            "nexo", "Nexo", "com.nexomc.nexo.api.NexoBlocks", "customBlockMechanic", false);
-    private static final MechanicBlockProvider ORAXEN = new MechanicBlockProvider(
-            "oraxen", "Oraxen", "io.th0rgal.oraxen.api.OraxenBlocks", "getOraxenBlock", true);
-
     static {
         register(new CraftEngineBlockProvider());
-        register(new ItemsAdderBlockProvider());
-        register(NEXO);
-        register(ORAXEN);
     }
 
     public static long epoch() {
-        return EPOCH.get();
+        return REGISTRY.epoch();
     }
 
     public static @Nullable String normalizeId(@Nullable String rawId) {
-        if (rawId == null) {
-            return null;
-        }
-        String id = rawId.trim().toLowerCase(Locale.ROOT);
-        int separator = id.indexOf(':');
-        if (separator <= 0 || separator == id.length() - 1) {
-            return id;
-        }
-        var provider = BY_PREFIX.get(id.substring(0, separator).trim());
-        return provider == null ? id : provider.namespace().toLowerCase(Locale.ROOT) + ":" + id.substring(separator + 1).trim();
+        return REGISTRY.normalizeId(rawId);
     }
 
     public static void invalidateCache() {
         CraftEngineBlockProvider.invalidate();
-        ItemsAdderBlockProvider.invalidate();
-        NEXO.invalidate();
-        ORAXEN.invalidate();
-        EPOCH.incrementAndGet();
+        REGISTRY.bumpEpoch();
     }
 
-    public static synchronized void register(CustomBlockProvider provider) {
-        Objects.requireNonNull(provider, "provider");
-        if (!PROVIDERS.contains(provider)) {
-            PROVIDERS.add(provider);
-        }
-        BY_PREFIX.put(provider.namespace().trim().toLowerCase(Locale.ROOT), provider);
-        for (String alias : provider.aliases()) {
-            if (alias != null && !alias.isBlank()) {
-                BY_PREFIX.put(alias.trim().toLowerCase(Locale.ROOT), provider);
-            }
-        }
-        EPOCH.incrementAndGet();
+    public static void register(CustomBlockProvider provider) {
+        REGISTRY.register(provider);
     }
 
-    public static synchronized void unregister(String namespace) {
-        if (namespace == null || namespace.isBlank()) {
-            return;
-        }
-        CustomBlockProvider removed = BY_PREFIX.remove(namespace.trim().toLowerCase(Locale.ROOT));
-        if (removed != null) {
-            PROVIDERS.remove(removed);
-            BY_PREFIX.entrySet().removeIf(e -> e.getValue() == removed);
-            EPOCH.incrementAndGet();
-        }
+    public static void unregister(String namespace) {
+        REGISTRY.unregister(namespace);
     }
 
     public static Collection<CustomBlockProvider> providers() {
-        return Collections.unmodifiableSet(new LinkedHashSet<>(PROVIDERS));
+        return REGISTRY.providers();
     }
 
     public static boolean hasPrefix(@Nullable String spec) {
-        if (spec == null || spec.isBlank()) {
-            return false;
-        }
-        int idx = spec.indexOf(':');
-        if (idx <= 0) {
-            return false;
-        }
-        String prefix = spec.substring(0, idx).trim().toLowerCase(Locale.ROOT);
-        return BY_PREFIX.containsKey(prefix);
-    }
-
-    private static CustomBlockProvider[] activeProviders() {
-        long now = System.currentTimeMillis();
-        ActiveProviders snapshot = active;
-        if (snapshot != null && snapshot.epoch() == epoch() && snapshot.expiresAt() > now) {
-            return snapshot.providers();
-        }
-        synchronized (CustomBlockRegistry.class) {
-            snapshot = active;
-            long revision = epoch();
-            if (snapshot == null || snapshot.epoch() != revision || snapshot.expiresAt() <= now) {
-                var providers = PROVIDERS.stream().filter(CustomBlockProvider::isAvailable).toArray(CustomBlockProvider[]::new);
-                snapshot = new ActiveProviders(revision, now + 5000L, providers);
-                active = snapshot;
-            }
-            return snapshot.providers();
-        }
+        return REGISTRY.hasPrefix(spec);
     }
 
     /**
@@ -143,7 +70,7 @@ public final class CustomBlockRegistry {
         if (block == null || block.getType().isAir()) {
             return null;
         }
-        for (CustomBlockProvider provider : activeProviders()) {
+        for (CustomBlockProvider provider : REGISTRY.activeProviders()) {
             try {
                 String id = provider.identifyBlock(block);
                 if (id != null && !id.isBlank()) {
@@ -170,7 +97,7 @@ public final class CustomBlockRegistry {
         }
         String prefix = trimmed.substring(0, idx).trim().toLowerCase(Locale.ROOT);
         String expectedId = trimmed.substring(idx + 1).trim();
-        CustomBlockProvider provider = BY_PREFIX.get(prefix);
+        CustomBlockProvider provider = REGISTRY.byPrefix(prefix);
         if (provider == null || !provider.isAvailable()) {
             return false;
         }
@@ -184,7 +111,7 @@ public final class CustomBlockRegistry {
 
     /**
      * Places or replaces a block at {@code location} using a namespaced spec
-     * (e.g. {@code ce:my:ore}, {@code itemsadder:ns:ore}, {@code nexo:ruby_ore}, {@code oraxen:ruby_ore}).
+     * (e.g. {@code ce:my:ore} / {@code craftengine:my:ore}).
      */
     public static boolean place(@Nullable Location location, @Nullable String spec) {
         if (location == null || location.getWorld() == null || spec == null || spec.isBlank()) {
@@ -197,7 +124,7 @@ public final class CustomBlockRegistry {
         }
         String prefix = trimmed.substring(0, idx).trim().toLowerCase(Locale.ROOT);
         String id = trimmed.substring(idx + 1).trim();
-        CustomBlockProvider provider = BY_PREFIX.get(prefix);
+        CustomBlockProvider provider = REGISTRY.byPrefix(prefix);
         if (provider == null || !provider.isAvailable()) {
             return false;
         }
@@ -217,10 +144,7 @@ public final class CustomBlockRegistry {
         if (block == null || block.getType().isAir()) {
             return false;
         }
-        for (CustomBlockProvider provider : PROVIDERS) {
-            if (!provider.isAvailable()) {
-                continue;
-            }
+        for (CustomBlockProvider provider : REGISTRY.activeProviders()) {
             try {
                 if (provider.identifyBlock(block) != null) {
                     return provider.removeBlock(block);
@@ -238,7 +162,7 @@ public final class CustomBlockRegistry {
         if (block == null || block.getType().isAir()) {
             return null;
         }
-        for (CustomBlockProvider provider : activeProviders()) {
+        for (CustomBlockProvider provider : REGISTRY.activeProviders()) {
             try {
                 String id = provider.identifyBlock(block);
                 if (id != null && !id.isBlank()) {
@@ -248,14 +172,6 @@ public final class CustomBlockRegistry {
             }
         }
         return null;
-    }
-
-    private static boolean isPluginEnabled(String name) {
-        if (Bukkit.getServer() == null) {
-            return false;
-        }
-        Plugin plugin = Bukkit.getPluginManager().getPlugin(name);
-        return plugin != null && plugin.isEnabled();
     }
 
     private static final class CraftEngineBlockProvider implements CustomBlockProvider {
@@ -325,7 +241,7 @@ public final class CustomBlockRegistry {
 
         @Override public String namespace() { return "craftengine"; }
         @Override public Collection<String> aliases() { return List.of("ce"); }
-        @Override public boolean isAvailable() { return isPluginEnabled("CraftEngine"); }
+        @Override public boolean isAvailable() { return NamespacedProviderRegistry.isPluginEnabled("CraftEngine"); }
 
         @Override
         public @Nullable String identifyBlock(Block block) {
@@ -373,202 +289,6 @@ public final class CustomBlockRegistry {
             } catch (Throwable ignored) {
                 return false;
             }
-        }
-    }
-
-    private static final class ItemsAdderBlockProvider implements CustomBlockProvider {
-        private record Handles(
-                MethodHandle byAlreadyPlaced,
-                MethodHandle getNamespacedId,
-                MethodHandle getInstance,
-                MethodHandle place,
-                MethodHandle remove,
-                @Nullable MethodHandle getLoot
-        ) {
-        }
-
-        private static volatile @Nullable Handles handles;
-        private static volatile boolean failed;
-
-        static void invalidate() {
-            handles = null;
-            failed = false;
-        }
-
-        private static @Nullable Handles resolve() {
-            Handles h = handles;
-            if (h != null) return h;
-            if (failed) return null;
-            try {
-                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                Class<?> cbCls = Class.forName("dev.lone.itemsadder.api.CustomBlock");
-                MethodHandle byPlaced = lookup.findStatic(cbCls, "byAlreadyPlaced", MethodType.methodType(cbCls, Block.class));
-                MethodHandle getId = lookup.findVirtual(cbCls, "getNamespacedID", MethodType.methodType(String.class));
-                MethodHandle getInst = lookup.findStatic(cbCls, "getInstance", MethodType.methodType(cbCls, String.class));
-                MethodHandle place = lookup.unreflect(cbCls.getMethod("place", Location.class));
-                MethodHandle remove = lookup.findStatic(cbCls, "remove", MethodType.methodType(boolean.class, Location.class));
-                MethodHandle getLoot = null;
-                try {
-                    getLoot = lookup.unreflect(cbCls.getMethod("getLoot", ItemStack.class, boolean.class));
-                } catch (Throwable ignored) {
-                }
-                Handles created = new Handles(byPlaced, getId, getInst, place, remove, getLoot);
-                handles = created;
-                return created;
-            } catch (Throwable ignored) {
-                failed = true;
-                return null;
-            }
-        }
-
-        @Override public String namespace() { return "itemsadder"; }
-        @Override public Collection<String> aliases() { return List.of("ia"); }
-        @Override public boolean isAvailable() { return isPluginEnabled("ItemsAdder"); }
-
-        @Override
-        public @Nullable String identifyBlock(Block block) {
-            Handles h = resolve();
-            if (h == null) return null;
-            try {
-                Object cb = h.byAlreadyPlaced.invoke(block);
-                return cb != null ? (String) h.getNamespacedId.invoke(cb) : null;
-            } catch (Throwable ignored) {
-                return null;
-            }
-        }
-
-        @Override
-        public boolean placeBlock(Location location, String blockId) {
-            Handles h = resolve();
-            if (h == null) return false;
-            try {
-                Object cb = h.getInstance.invoke(blockId);
-                if (cb == null) return false;
-                h.place.invoke(cb, location);
-                return true;
-            } catch (Throwable ignored) {
-                return false;
-            }
-        }
-
-        @Override
-        public boolean removeBlock(Block block) {
-            Handles h = resolve();
-            if (h == null) return false;
-            try {
-                return (boolean) h.remove.invoke(block.getLocation());
-            } catch (Throwable ignored) {
-                return false;
-            }
-        }
-
-        @Override
-        public List<ItemStack> resolveDrops(Block block, String blockId, @Nullable ItemStack tool) {
-            Handles h = resolve();
-            if (h != null && h.getLoot != null) {
-                try {
-                    Object cb = h.byAlreadyPlaced.invoke(block);
-                    if (cb != null) {
-                        Object raw = h.getLoot.invoke(cb, tool != null ? tool : ItemStack.empty(), false);
-                        if (raw instanceof Collection<?> col && !col.isEmpty()) {
-                            List<ItemStack> out = new ArrayList<>(col.size());
-                            for (Object o : col) {
-                                if (o instanceof ItemStack s && !s.getType().isAir()) {
-                                    out.add(s);
-                                }
-                            }
-                            if (!out.isEmpty()) {
-                                return out;
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                }
-            }
-            return CustomBlockProvider.super.resolveDrops(block, blockId, tool);
-        }
-    }
-
-    private static final class MechanicBlockProvider implements CustomBlockProvider {
-        private record Handles(MethodHandle getMechanic, MethodHandle getItemId, MethodHandle place, @Nullable MethodHandle remove) {}
-
-        private final String namespace;
-        private final String pluginName;
-        private final String apiClass;
-        private final String mechanicMethod;
-        private final boolean removeTakesPlayer;
-        private volatile @Nullable Handles handles;
-        private volatile boolean failed;
-
-        MechanicBlockProvider(String namespace, String pluginName, String apiClass, String mechanicMethod, boolean removeTakesPlayer) {
-            this.namespace = namespace;
-            this.pluginName = pluginName;
-            this.apiClass = apiClass;
-            this.mechanicMethod = mechanicMethod;
-            this.removeTakesPlayer = removeTakesPlayer;
-        }
-
-        void invalidate() { handles = null; failed = false; }
-
-        private @Nullable Handles resolve() {
-            Handles h = handles;
-            if (h != null || failed) return h;
-            try {
-                MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-                Class<?> blocksCls = Class.forName(apiClass);
-                Method mechM = blocksCls.getMethod(mechanicMethod, Block.class);
-                MethodHandle getItemId = lookup.unreflect(mechM.getReturnType().getMethod("getItemID"));
-                MethodHandle place = lookup.unreflect(blocksCls.getMethod("place", String.class, Location.class));
-                MethodHandle remove = null;
-                try {
-                    remove = lookup.unreflect(removeTakesPlayer
-                            ? blocksCls.getMethod("remove", Location.class, org.bukkit.entity.Player.class)
-                            : blocksCls.getMethod("remove", Location.class));
-                } catch (Throwable ignored) {}
-                Handles created = new Handles(lookup.unreflect(mechM), getItemId, place, remove);
-                handles = created;
-                return created;
-            } catch (Throwable ignored) {
-                failed = true;
-                return null;
-            }
-        }
-
-        @Override public String namespace() { return namespace; }
-        @Override public boolean isAvailable() { return isPluginEnabled(pluginName); }
-
-        @Override
-        public @Nullable String identifyBlock(Block block) {
-            Handles h = resolve();
-            if (h == null) return null;
-            try {
-                Object mech = h.getMechanic.invoke(block);
-                if (mech == null) return null;
-                Object id = h.getItemId.invoke(mech);
-                return id != null ? id.toString() : null;
-            } catch (Throwable ignored) { return null; }
-        }
-
-        @Override
-        public boolean placeBlock(Location location, String blockId) {
-            Handles h = resolve();
-            if (h == null) return false;
-            try { h.place.invoke(blockId, location); return true; }
-            catch (Throwable ignored) { return false; }
-        }
-
-        @Override
-        public boolean removeBlock(Block block) {
-            Handles h = resolve();
-            if (h != null && h.remove != null) {
-                try {
-                    if (removeTakesPlayer) h.remove.invoke(block.getLocation(), null);
-                    else h.remove.invoke(block.getLocation());
-                    return true;
-                } catch (Throwable ignored) {}
-            }
-            block.setType(Material.AIR);
-            return true;
         }
     }
 }

@@ -177,12 +177,12 @@ class AetherItemTest {
     }
 
     @Test
-    void customBlockRegistryRecognizesCraftEngineAndOtherPrefixesAndExternalPlaceholderHook() {
+    void customBlockRegistryRecognizesCraftEnginePrefixAndExternalPlaceholderHook() {
         assertTrue(CustomBlockRegistry.hasPrefix("ce:my:ore"));
         assertTrue(CustomBlockRegistry.hasPrefix("craftengine:my:ore"));
-        assertTrue(CustomBlockRegistry.hasPrefix("ia:ns:block"));
-        assertTrue(CustomBlockRegistry.hasPrefix("nexo:ruby_ore"));
-        assertTrue(CustomBlockRegistry.hasPrefix("oraxen:ruby_ore"));
+        assertFalse(CustomBlockRegistry.hasPrefix("ia:ns:block"));
+        assertFalse(CustomBlockRegistry.hasPrefix("nexo:ruby_ore"));
+        assertFalse(CustomBlockRegistry.hasPrefix("oraxen:ruby_ore"));
         assertFalse(CustomBlockRegistry.hasPrefix("DIAMOND_ORE"));
 
         try {
@@ -271,7 +271,7 @@ class AetherItemTest {
             @Override public Material getType() { return Material.PAPER; }
             @Override public boolean hasItemMeta() { return true; }
         };
-        assertEquals("itemsadder:ns:item", CustomItemRegistry.normalizeId("IA:NS:ITEM"));
+        assertEquals("craftengine:ns:item", CustomItemRegistry.normalizeId("CE:NS:ITEM"));
         assertEquals("craftengine:ruby_ore", CustomBlockRegistry.normalizeId("CE:Ruby_Ore"));
         assertEquals(1.0, prices.unitPriceDouble(stack));
         assertEquals(100L, scaled.unitPrice(stack).longValueExact());

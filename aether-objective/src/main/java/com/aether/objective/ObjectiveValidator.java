@@ -1,8 +1,11 @@
 package com.aether.objective;
 
+import com.aether.action.meta.ParamSpec;
+import com.aether.action.meta.ParamType;
 import com.aether.item.ItemMatcher;
 import com.aether.trigger.builtin.SpatialRegionChannel;
 import com.aether.trigger.bus.TriggerBus;
+import com.aether.trigger.meta.TriggerType;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
@@ -16,27 +19,65 @@ import java.util.function.Predicate;
  * built-in objective trigger channels across Achievements, Challenges, and Quests.
  */
 public final class ObjectiveValidator {
-    private static final List<String> BUILTIN_OBJECTIVE_CHANNELS = List.of(
-            InteractiveTriggerChannel.CHECKMARK,
-            InteractiveTriggerChannel.SUBMIT_ITEM,
-            InteractiveTriggerChannel.SUBMIT_EXP,
-            InteractiveTriggerChannel.SUBMIT_CURRENCY,
-            InteractiveTriggerChannel.NEARBY_SCAN,
-            PapiObjective.ID
+    private static final List<TriggerType> BUILTIN_OBJECTIVE_TYPES = List.of(
+            TriggerType.builder(InteractiveTriggerChannel.CHECKMARK, "interactive")
+                    .owner("aether").modes(TriggerType.MODE_INCREMENTAL).build(),
+            TriggerType.builder(InteractiveTriggerChannel.SUBMIT_ITEM, "interactive")
+                    .owner("aether").modes(TriggerType.MODE_INCREMENTAL)
+                    .extra(
+                            ParamSpec.of("item", ParamType.ITEM_SPEC, true),
+                            ParamSpec.integer("amount", true, 16, 1.0, 1000000.0),
+                            ParamSpec.bool("consume", true)
+                    )
+                    .facts(Map.of("item", "string")).build(),
+            TriggerType.builder(InteractiveTriggerChannel.SUBMIT_EXP, "interactive")
+                    .owner("aether").modes(TriggerType.MODE_INCREMENTAL)
+                    .extra(
+                            ParamSpec.integer("amount", true, 10, 1.0, 1000000.0),
+                            ParamSpec.select("unit", false, List.of("POINTS", "LEVELS"), "POINTS"),
+                            ParamSpec.bool("consume", true)
+                    ).build(),
+            TriggerType.builder(InteractiveTriggerChannel.SUBMIT_CURRENCY, "interactive")
+                    .owner("aether").modes(TriggerType.MODE_INCREMENTAL)
+                    .extra(
+                            ParamSpec.decimal("amount", true, 100.0, 0.01, null),
+                            ParamSpec.of("currency", ParamType.CURRENCY, false),
+                            ParamSpec.bool("consume", true)
+                    )
+                    .facts(Map.of("currency", "string")).build(),
+            TriggerType.builder(InteractiveTriggerChannel.NEARBY_SCAN, "interactive")
+                    .owner("aether").modes(TriggerType.MODE_INCREMENTAL)
+                    .extra(
+                            ParamSpec.integer("radius", false, 8, 1.0, 16.0),
+                            ParamSpec.countMap("blocks", false, ParamType.BLOCK_SPEC),
+                            ParamSpec.countMap("material-tags", false, ParamType.BLOCK_SPEC),
+                            ParamSpec.countMap("fluid-tags", false, ParamType.FLUID_TAG),
+                            ParamSpec.countMap("entities", false, ParamType.ENTITY_SPEC),
+                            ParamSpec.countMap("entity-tags", false, ParamType.ENTITY_SPEC),
+                            ParamSpec.list("biomes", false, ParamType.BIOME),
+                            ParamSpec.bool("own-island-only", false),
+                            ParamSpec.bool("remove-blocks", false),
+                            ParamSpec.bool("remove-entities", false)
+                    ).build(),
+            TriggerType.builder(PapiObjective.ID, "external")
+                    .owner("aether").modes(TriggerType.MODE_STATEFUL)
+                    .extra(
+                            ParamSpec.of("placeholder", ParamType.PAPI_PLACEHOLDER, true),
+                            ParamSpec.select("operator", false, List.of(">=", ">", "<=", "<", "==", "!=", "contains"), ">="),
+                            ParamSpec.string("target", true)
+                    ).build()
     );
 
     private ObjectiveValidator() {}
 
-    /** Idempotently declares all interactive and PAPI objective channels on {@code bus}. */
     public static List<AutoCloseable> ensureChannelsDeclared(Plugin host, TriggerBus bus) {
-        var handles = new ArrayList<AutoCloseable>(BUILTIN_OBJECTIVE_CHANNELS.size());
+        var handles = new ArrayList<AutoCloseable>(BUILTIN_OBJECTIVE_TYPES.size());
         var registrar = bus.registrar(host);
-        for (String id : BUILTIN_OBJECTIVE_CHANNELS) {
-            if (!bus.isRegistered(id)) {
+        for (TriggerType type : BUILTIN_OBJECTIVE_TYPES) {
+            if (!bus.isRegistered(type.idString())) {
                 try {
-                    handles.add(registrar.declare(id));
+                    handles.add(registrar.register(type));
                 } catch (IllegalArgumentException alreadyRegistered) {
-                    // Concurrent registration race: channel is now registered.
                 }
             }
         }

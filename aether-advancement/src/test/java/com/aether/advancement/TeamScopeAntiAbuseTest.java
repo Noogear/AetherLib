@@ -125,8 +125,8 @@ class TeamScopeAntiAbuseTest {
                         ? DeliveryResult.FAILED : DeliveryResult.DELIVERED;
             });
 
-            var actionRegistry = Action.Registry.core().child();
-            actionRegistry.registerPrefixCompiler("count_player", raw -> {
+            var actionRegistry = com.aether.action.ActionRegistry.createDefault();
+            actionRegistry.register(com.aether.action.ActionType.reward(com.aether.action.ActionKeys.of("test", "count_player"), raw -> {
                 class DisplayAction implements Action, DisplayableReward {
                     @Override public ActionResult execute(EvalContext ctx) {
                         assertEquals("bonus-42", ctx.expand(raw));
@@ -138,11 +138,11 @@ class TeamScopeAntiAbuseTest {
                     }
                 }
                 return new DisplayAction();
-            });
-            actionRegistry.registerPrefixCompiler("count_team", _ -> _ -> {
+            }));
+            actionRegistry.register(com.aether.action.ActionType.reward(com.aether.action.ActionKeys.of("test", "count_team"), _ -> _ -> {
                 teamExecuted.incrementAndGet();
                 return ActionResult.CONTINUE;
-            });
+            }));
             var playerReward = actionRegistry.compilePlan(ReactionSpec.parseObject(List.of("count_player: {var:bonus}")));
             var teamReward = actionRegistry.compilePlan(ReactionSpec.parseObject(List.of("count_team: 1")));
             var objective = new ObjectiveSpec("vanilla:block_place", ConditionExpr.ALWAYS_TRUE, 2, ObjectiveMode.INCREMENTAL, Map.of(), AntiAbusePolicy.DEFAULT);

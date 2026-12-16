@@ -268,7 +268,7 @@ public final class MenuParser {
             destructiveIf = blankToNull(text);
         }
         if (destructiveIf != null) {
-            MenuCondition.compileObject(destructiveIf, Map.of());
+            MenuCondition.compileObject(destructiveIf);
         }
         return new MenuSpec.DialogSpec(section.getString("body", ""), yes.charAt(0), no.charAt(0), destructiveIf);
     }

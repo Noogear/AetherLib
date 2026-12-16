@@ -1,6 +1,8 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ActionKeys;
 import com.aether.action.ActionResult;
+import com.aether.action.ConditionType;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.paper.MessageBundle;
@@ -58,7 +60,7 @@ class ModularMenuExtensionTest {
                 .build();
 
         MenuRegistry reg = host.registry();
-        AutoCloseable condHandle = reg.registerConditionHandle("addon", (p, arg) -> "as-warps".equals(arg));
+        AutoCloseable condHandle = reg.registerCondition(ConditionType.of(ActionKeys.of("test", "addon"), "test", (ctx, arg) -> "as-warps".equals(arg)));
         AutoCloseable actHandle = reg.registerActionHandle("demo:open", ctx -> ActionResult.CONTINUE);
         AutoCloseable dsHandle = reg.registerDataSourceHandle("demo:list", MenuDataSource.ofList((p, s) -> List.of(), (p, s, i) -> null));
 

@@ -12,13 +12,13 @@ import java.util.Optional;
 /**
  * Zero-Bukkit-conversion protocol-level custom item identifier for Netty packet overlays
  * (e.g., {@code AetherShop/WorthPacketOverlay}). Inspects PacketEvents {@code CUSTOM_DATA}
- * NBT tags across CraftEngine, ItemsAdder, Nexo, Oraxen, AetherChests, and Bukkit
- * {@code PublicBukkitValues} directly on the packet {@link ItemStack}.
+ * NBT tags across CraftEngine, AetherChests, and Bukkit {@code PublicBukkitValues} directly
+ * on the packet {@link ItemStack}.
  */
 public final class PacketCustomItemIdentifier {
 
     private static final String[] PROVIDER_KEYS = {
-            "craftengine:id", "nexo:id", "oraxen:id", "itemsadder:id",
+            "craftengine:id",
             "aetherchests:chest_id", "aetherchests:profile", "aetherchests:chest_profile"
     };
 
@@ -64,7 +64,7 @@ public final class PacketCustomItemIdentifier {
         if (root == null) {
             return null;
         }
-        // 1. Root-level provider keys (CraftEngine, Nexo, Oraxen, AetherChests, ...)
+        // 1. Root-level provider keys (CraftEngine, AetherChests, ...)
         for (String key : PROVIDER_KEYS) {
             String value = readString(root, key);
             if (value != null) {
@@ -79,7 +79,7 @@ public final class PacketCustomItemIdentifier {
                 return new IdentifiedCustomItem("craftengine", normalize(nested), "craftengine:id", root);
             }
         }
-        // 3. PublicBukkitValues (ItemsAdder / Nexo / Oraxen / Aether custom items)
+        // 3. PublicBukkitValues (CraftEngine / Aether custom items)
         NBTCompound pbv = root.getCompoundTagOrNull("PublicBukkitValues");
         if (pbv != null) {
             for (String key : PROVIDER_KEYS) {
@@ -87,16 +87,6 @@ public final class PacketCustomItemIdentifier {
                 if (value != null) {
                     return found(key, value, root);
                 }
-            }
-        }
-        // 4. ItemsAdder legacy/modern compound
-        NBTCompound ia = root.getCompoundTagOrNull("itemsadder");
-        if (ia != null) {
-            String ns = readString(ia, "namespace");
-            String id = readString(ia, "id");
-            if (ns != null && id != null) {
-                return new IdentifiedCustomItem(
-                        "itemsadder", normalize(ns) + ":" + normalize(id), "itemsadder", root);
             }
         }
         return null;

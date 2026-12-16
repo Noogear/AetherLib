@@ -79,6 +79,18 @@ public interface EvalContext {
         return null;
     }
 
+    default @Nullable Component renderComponent(String raw) {
+        return null;
+    }
+
+    default boolean playSound(String rawSpec) {
+        return false;
+    }
+
+    default @Nullable ActionResult dispatchCommand(String rawPayload, boolean console) {
+        return null;
+    }
+
     default void scheduleReactionContinuation(long ticks, Runnable resume) {
         Action.scheduleResume(this, ticks, resume);
     }
@@ -181,6 +193,15 @@ public interface EvalContext {
             }
             @Override public @Nullable Component resolveLangKey(String key, TagResolver... resolvers) {
                 return resolver.apply(key, resolvers);
+            }
+            @Override public @Nullable Component renderComponent(String raw) {
+                return delegate.renderComponent(raw);
+            }
+            @Override public boolean playSound(String rawSpec) {
+                return delegate.playSound(rawSpec);
+            }
+            @Override public @Nullable ActionResult dispatchCommand(String rawPayload, boolean console) {
+                return delegate.dispatchCommand(rawPayload, console);
             }
         };
     }

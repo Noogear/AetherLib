@@ -1,7 +1,10 @@
 package com.aether.gui.menu;
 
+import com.aether.action.ActionKeys;
 import com.aether.action.ActionResult;
+import com.aether.action.ActionType;
 import com.aether.action.ReactionSpec;
+import com.aether.action.meta.ActionRole;
 import com.aether.config.core.ConfigManager;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.yaml.YamlFormat;
@@ -58,14 +61,11 @@ class MenuStateAndReactionTest {
                 """);
         List<String> trace = new ArrayList<>();
         MenuRegistry registry = new MenuRegistry();
-        registry.registerActionPrefix("trace", (payload, reg) -> ctx -> {
-            trace.add(payload);
-            return ActionResult.CONTINUE;
-        });
+        registry.registerActionType(ActionType.simple(ActionKeys.of("test", "trace"), ActionRole.CUSTOM, (_, payload) -> trace.add(payload)));
         GuiReactionCompiler.ClickTable plan = new GuiReactionCompiler.ClickTable(menu.icon('A').actions(), registry);
         assertEquals(EnumSet.of(ClickType.SHIFT_LEFT, ClickType.SHIFT_RIGHT), GuiReactionCompiler.mapClickTypes("shift-left;shift_right"));
         assertTrue(GuiReactionCompiler.mapClickTypes("right,misspelled").isEmpty());
-        assertTrue(MenuCondition.compile("{click} == SHIFT_LEFT", Map.of())
+        assertTrue(MenuCondition.compile("{click} == SHIFT_LEFT")
                 .test(null, MenuSession.EMPTY, -1, null, ClickType.SHIFT_LEFT));
         assertEquals(ActionResult.STOP, GuiReactionCompiler.execute(plan.actions(ClickType.SHIFT_RIGHT),
                 null, null, MenuSession.EMPTY, registry));
@@ -75,8 +75,8 @@ class MenuStateAndReactionTest {
                 null, null, MenuSession.builder().var("flag", true).build(), registry));
         assertEquals(List.of("common", "yes", "after"), trace);
 
-        assertTrue(MenuCondition.compile("chance:100%", Map.of()).test(null, MenuSession.EMPTY));
-        assertFalse(MenuCondition.compile("chance:0%", Map.of()).test(null, MenuSession.EMPTY));
+        assertTrue(MenuCondition.compile("chance:100%").test(null, MenuSession.EMPTY));
+        assertFalse(MenuCondition.compile("chance:0%").test(null, MenuSession.EMPTY));
     }
 
     @Test
@@ -129,7 +129,7 @@ class MenuStateAndReactionTest {
         assertEquals(List.of(3, 3, 4), updated);
         timeouts.getFirst().run();
         assertEquals("delete", state.at(4).name());
-        assertTrue(MenuCondition.compile("{state} == delete && {state.seconds} == 2", Map.of())
+        assertTrue(MenuCondition.compile("{state} == delete && {state.seconds} == 2")
                 .test(null, MenuSession.EMPTY, 4, state, null));
         clock.addAndGet(2_000_000_000L);
         assertNull(state.at(4));
@@ -182,7 +182,7 @@ class MenuStateAndReactionTest {
 
         GuiReactionCompiler.executeAction(state, click, viewer, session, registry);
         assertEquals(ActionResult.CONTINUE, GuiReactionCompiler.executeAction(
-                GuiReactionCompiler.compileAction("layout: b", registry), click, viewer, session, registry));
+                GuiReactionCompiler.compileAction("tab: b", registry), click, viewer, session, registry));
         assertEquals("b", tab.selected().get());
         assertNull(session.slotState().at(4));
     }
@@ -195,7 +195,7 @@ class MenuStateAndReactionTest {
             vars.var("balance", 12).var("flag", true);
         }).build();
         Player viewer = viewer();
-        MenuCondition condition = MenuCondition.compile("{balance} > 10 && {flag}", Map.of());
+        MenuCondition condition = MenuCondition.compile("{balance} > 10 && {flag}");
         PlaceholderEvalScope.run(() -> {
             for (int i = 0; i < 28; i++) {
                 MenuSession entry = parent.child().build();
@@ -246,7 +246,7 @@ class MenuStateAndReactionTest {
         AtomicInteger calls = new AtomicInteger();
         Player viewer = viewer(tick);
         MenuSession session = MenuSession.builder().build();
-        MenuCondition condition = MenuCondition.compile("%vault_eco_balance% >= 1000", Map.of());
+        MenuCondition condition = MenuCondition.compile("%vault_eco_balance% >= 1000");
         com.aether.text.placeholder.ExternalPlaceholderBackend backend = (target, id, params) -> {
             calls.incrementAndGet();
             return tick.get() == 10 ? "2500" : "500";
@@ -360,7 +360,7 @@ class MenuStateAndReactionTest {
                     icons:
                     - condition: '{state} == yes'
                       display: {material: PAPER}
-                      actions: 'clear-state'
+                      actions: 'clear_state'
                 """));
         assertEquals(CompiledMenu.PaneSharingMode.SHARED_PANE, menu.sharingMode());
     }

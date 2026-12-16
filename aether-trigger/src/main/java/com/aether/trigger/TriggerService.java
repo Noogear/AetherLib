@@ -1,6 +1,8 @@
 package com.aether.trigger;
 
 import com.aether.action.TargetResolver;
+import com.aether.action.meta.ParamSpec;
+import com.aether.action.meta.ParamType;
 import com.aether.database.AetherDatabase;
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.runtime.scheduler.AetherScheduler;
@@ -13,11 +15,13 @@ import com.aether.trigger.builtin.VanillaTriggerChannels;
 import com.aether.trigger.bus.TriggerBus;
 import com.aether.trigger.bus.TriggerDispatcher;
 import com.aether.trigger.filter.PlacedBlockTracker;
+import com.aether.trigger.meta.TriggerType;
 import com.aether.trigger.scope.ScopeRegistry;
 import com.aether.trigger.scope.ScopeType;
 import com.aether.trigger.state.ScopedStateStore;
 import com.aether.trigger.target.TargetSelector;
 import com.aether.trigger.variable.VariableRegistry;
+import java.util.Map;
 import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.HandlerList;
@@ -68,12 +72,43 @@ public final class TriggerService implements Listener, AutoCloseable {
         host.getServer().getServicesManager().register(TargetResolver.class, targets, host, ServicePriority.Normal);
         var channels = bus.registrar(host);
         VanillaTriggerChannels.register(channels, placed, brewing, this::state);
-        channels.declare(RepetitiveChannel.PLAYER);
-        channels.declare(RepetitiveChannel.SERVER);
-        channels.declare(SpatialRegionChannel.ENTER);
-        channels.declare(SpatialRegionChannel.LEAVE);
-        channels.declare(SpatialRegionChannel.REACH);
-        channels.declare(ExternalSignalChannel.ID);
+        var posFacts = Map.of("world", "string", "x", "number", "y", "number", "z", "number");
+        channels.register(TriggerType.builder(RepetitiveChannel.PLAYER, "system")
+                .owner("aether").modes(TriggerType.MODE_ALL).facts(posFacts).build());
+        channels.register(TriggerType.builder(RepetitiveChannel.SERVER, "system")
+                .owner("aether").modes(TriggerType.MODE_ALL).build());
+        channels.register(TriggerType.builder(SpatialRegionChannel.REACH, "spatial")
+                .owner("aether").modes(TriggerType.MODE_ALL)
+                .extra(
+                        ParamSpec.of("world", ParamType.WORLD, true),
+                        ParamSpec.decimal("x", true, 0.0, null, null),
+                        ParamSpec.decimal("y", true, 64.0, null, null),
+                        ParamSpec.decimal("z", true, 0.0, null, null),
+                        ParamSpec.decimal("radius", true, 16.0, 0.5, 512.0)
+                )
+                .facts(posFacts).build());
+        channels.register(TriggerType.builder(SpatialRegionChannel.ENTER, "spatial")
+                .owner("aether").modes(TriggerType.MODE_ALL)
+                .extra(
+                        ParamSpec.of("world", ParamType.WORLD, true),
+                        ParamSpec.string("region", false),
+                        ParamSpec.of("min", ParamType.LOCATION, false),
+                        ParamSpec.of("max", ParamType.LOCATION, false)
+                )
+                .facts(posFacts).build());
+        channels.register(TriggerType.builder(SpatialRegionChannel.LEAVE, "spatial")
+                .owner("aether").modes(TriggerType.MODE_ALL)
+                .extra(
+                        ParamSpec.of("world", ParamType.WORLD, true),
+                        ParamSpec.string("region", false),
+                        ParamSpec.of("min", ParamType.LOCATION, false),
+                        ParamSpec.of("max", ParamType.LOCATION, false)
+                )
+                .facts(posFacts).build());
+        channels.register(TriggerType.builder(ExternalSignalChannel.ID, "external")
+                .owner("aether").modes(TriggerType.MODE_ALL)
+                .subject(ParamSpec.list("id", true, ParamType.STRING))
+                .facts(Map.of("id", "string")).build());
         repetitive = new RepetitiveChannel(host, bus);
         host.getServer().getPluginManager().registerEvents(this, host);
     }

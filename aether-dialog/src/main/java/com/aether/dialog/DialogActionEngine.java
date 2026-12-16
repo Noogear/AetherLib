@@ -1,6 +1,7 @@
 package com.aether.dialog;
 
 import com.aether.action.Action;
+import com.aether.action.ActionRegistry;
 import com.aether.action.ActionResult;
 import com.aether.action.ReactionPlan;
 import com.aether.action.ReactionSpec;
@@ -11,141 +12,57 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
-import java.util.function.BiConsumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.nbt.api.BinaryTagHolder;
 import net.kyori.adventure.text.event.ClickEvent;
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 
 final class DialogActionEngine {
     private static final Set<String> NATIVE = Set.of("url", "copy", "suggest", "show-dialog", "command-template", "custom-click");
+    private static final Set<String> SESSION_ACTIONS = Set.of("open", "close", "call", "back", "page", "refresh", "set", "clear", "error", "command", "console");
+    private static final Set<String> BARE_ACTIONS = Set.of("return", "back", "close", "refresh");
     private static final Pattern COMMAND_MACRO = Pattern.compile("\\$\\(([^)]*)\\)");
     private static final Pattern VALID_MACRO_KEY = Pattern.compile("[a-zA-Z0-9_]+");
-    private final Action.Registry actions = Action.Registry.core().child();
+    private final ActionRegistry actions;
 
     DialogActionEngine() {
-        handler("open", (context, value) -> context.manager.openScreen(context.session, value));
-        actions.registerPrefixCompiler("call", raw -> {
-            var template = new DialogTemplate(raw);
-            return ctx -> {
-                var context = (DialogActionContext) ctx;
-                var messages = context.manager == null ? null : context.manager.registry().messages();
-                var pieces = template.plain(context.player(), context.locale(), messages, context::value).split("\\s+", 2);
-                var action = context.manager.registry().action(pieces[0]);
-                if (action == null) {
-                    return ActionResult.fail("UNKNOWN_ACTION", DialogMessages.KEY_UNKNOWN_ACTION);
-                }
-                return action.apply(pieces.length == 1 ? context : context.withRow(withArgument(context.row, pieces[1])));
-            };
-        });
-        handler("back", (context, _) -> context.back());
-        handler("close", (context, _) -> context.close());
-        handler("page", (context, value) -> context.manager.page(context.session, value));
-        handler("refresh", (context, _) -> context.redraw());
-        handler("redraw", (context, _) -> context.redraw());
-        actions.registerPrefixCompiler("set", raw -> new VariableAction(new DialogTemplate(raw), false));
-        actions.registerPrefixCompiler("clear", raw -> new VariableAction(new DialogTemplate(raw), true));
-        handler("error", DialogActionContext::error);
-        actions.registerPrefixCompiler("command", payload -> new CommandAction(payload, false));
-        actions.registerPrefixCompiler("console", payload -> new CommandAction(payload, true));
+        this(ActionRegistry.createDefault());
     }
 
-    Action.Registry actions() { return actions; }
-
-    private void handler(String prefix, BiConsumer<DialogActionContext, String> handler) {
-        actions.registerPrefixCompiler(prefix, raw -> {
-            var template = new DialogTemplate(raw);
-            return context -> {
-                var dialog = (DialogActionContext) context;
-                var messages = dialog.manager == null ? null : dialog.manager.registry().messages();
-                handler.accept(dialog, template.plain(dialog.player(), dialog.locale(), messages, dialog::value));
-                return ActionResult.CONTINUE;
-            };
-        });
+    DialogActionEngine(ActionRegistry actions) {
+        this.actions = Objects.requireNonNull(actions, "actions");
+        DialogActionTypes.registerAll(this.actions);
     }
 
-    private static final class InvalidVariableException extends IllegalArgumentException {
-        InvalidVariableException(String message) { super(message); }
-    }
-
-    private record CommandAction(String payload, boolean console) implements Action {
-        Action prepare(DialogActionContext preview) {
-            String value = DialogTaintGuard.command(payload, preview.player(), preview::value);
-            return context -> command((DialogActionContext) context, value, console);
-        }
-
-        @Override public ActionResult execute(com.aether.action.EvalContext context) {
-            var dialog = (DialogActionContext) context;
-            String value;
-            try {
-                value = DialogTaintGuard.command(payload, dialog.player(), dialog::value);
-            } catch (IllegalArgumentException unsafe) {
-                return ActionResult.fail("INVALID_COMMAND", DialogMessages.KEY_INVALID_COMMAND);
-            }
-            return command(dialog, value, console);
-        }
-    }
-
-    private record VariableAction(DialogTemplate template, boolean clear) implements Action {
-        Action prepare(DialogActionContext preview) {
-            var messages = preview.manager == null ? null : preview.manager.registry().messages();
-            String value = template.plain(preview.player(), preview.locale(), messages, preview::value);
-            var pair = value.split("\\s+", 2);
-            if (value.isBlank() || !clear && pair.length != 2) {
-                throw new InvalidVariableException("Invalid variable action: " + value);
-            }
-            String key = clear ? value : pair[0];
-            String next = clear ? null : pair[1];
-            return context -> {
-                ((DialogActionContext) context).set(key, next);
-                return ActionResult.CONTINUE;
-            };
-        }
-
-        @Override public ActionResult execute(com.aether.action.EvalContext context) {
-            try {
-                return prepare((DialogActionContext) context).execute(context);
-            } catch (InvalidVariableException invalid) {
-                return ActionResult.fail("INVALID_VARIABLE", DialogMessages.KEY_ACTION_FAILED);
-            }
-        }
-    }
-
-    private static ActionResult command(DialogActionContext context, String value, boolean console) {
-        if (context.manager != null && context.session != null) {
-            context.manager.dismissBeforeCommand(context.session, context.compiled);
-        }
-        if (console) {
-            if (Bukkit.isGlobalTickThread()) {
-                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), value);
-            } else {
-                return context.manager.dispatchConsole(context.session, context.compiled, value);
-            }
-        } else {
-            context.player().performCommand(value);
-        }
-        return ActionResult.CONTINUE;
+    ActionRegistry actions() {
+        return actions;
     }
 
     Plan compile(List<ReactionSpec> reactions) {
         inspect(reactions, false);
         boolean hasCmd = containsCommand(reactions);
         boolean preflight = hasCmd && !containsDynamicStep(reactions);
-        return new Plan(actions.compilePlan(reactions), preflight);
+        return new Plan(actions.compilePlan(reactions), preflight ? reactions : List.of(), actions);
     }
 
-    private boolean containsCommand(List<ReactionSpec> reactions) {
+    private static boolean containsCommand(List<ReactionSpec> reactions) {
         for (var reaction : reactions) {
-            if (reaction instanceof ReactionSpec.ActionLine line && actions.compile(line.raw()) instanceof CommandAction) return true;
-            if (reaction instanceof ReactionSpec.WeightedRandom random
-                    && random.entries().stream().anyMatch(entry -> containsCommand(entry.actions()))) return true;
-            if (reaction instanceof ReactionSpec.Targeted target && containsCommand(target.actions())) return true;
-            if (reaction instanceof ReactionSpec.Conditional branch
-                    && (containsCommand(branch.actions()) || containsCommand(branch.deny()))) return true;
+            if (reaction instanceof ReactionSpec.ActionLine line) {
+                String prefix = actionPrefix(line.raw());
+                if ("command".equals(prefix) || "console".equals(prefix)) return true;
+            } else if (reaction instanceof ReactionSpec.WeightedRandom random
+                    && random.entries().stream().anyMatch(entry -> containsCommand(entry.actions()))) {
+                return true;
+            } else if (reaction instanceof ReactionSpec.Targeted target && containsCommand(target.actions())) {
+                return true;
+            } else if (reaction instanceof ReactionSpec.Conditional branch
+                    && (containsCommand(branch.actions()) || containsCommand(branch.deny()))) {
+                return true;
+            }
         }
         return false;
     }
@@ -153,12 +70,8 @@ final class DialogActionEngine {
     private static boolean containsDynamicStep(List<ReactionSpec> reactions) {
         for (var reaction : reactions) {
             if (reaction instanceof ReactionSpec.ActionLine line) {
-                String raw = line.raw().strip();
-                int colon = raw.indexOf(':');
-                if (colon > 0) {
-                    String prefix = raw.substring(0, colon).strip().toLowerCase(Locale.ROOT);
-                    if (prefix.equals("call") || prefix.equals("delay")) return true;
-                }
+                String prefix = actionPrefix(line.raw());
+                if ("call".equals(prefix) || "delay".equals(prefix)) return true;
             } else if (reaction instanceof ReactionSpec.Targeted) {
                 return true;
             } else if (reaction instanceof ReactionSpec.WeightedRandom random
@@ -172,27 +85,65 @@ final class DialogActionEngine {
         return false;
     }
 
-    record Plan(ReactionPlan plan, boolean preflight) {
+    private static String actionPrefix(String raw) {
+        String trimmed = raw.strip();
+        int colon = trimmed.indexOf(':');
+        return colon <= 0 ? "" : trimmed.substring(0, colon).strip().toLowerCase(Locale.ROOT);
+    }
+
+    record Plan(ReactionPlan plan, List<ReactionSpec> preflightSpecs, ActionRegistry registry) {
         ActionResult execute(DialogActionContext context) {
-            if (!preflight) return plan.execute(context);
+            if (preflightSpecs.isEmpty()) return plan.execute(context);
             var preview = context.staging();
-            ReactionPlan checked;
             try {
-                checked = plan.prepare(preview, action -> switch (action) {
-                    case CommandAction command -> command.prepare(preview);
-                    case VariableAction variable -> {
-                        Action prepared = variable.prepare(preview);
-                        prepared.execute(preview);
-                        yield prepared;
-                    }
-                    default -> action;
-                });
-            } catch (InvalidVariableException invalid) {
+                if (!preflightAll(preflightSpecs, preview, registry)) {
+                    return plan.execute(context);
+                }
+            } catch (DialogActionTypes.InvalidVariableException invalid) {
                 return ActionResult.fail("INVALID_VARIABLE", DialogMessages.KEY_ACTION_FAILED);
             } catch (IllegalArgumentException unsafe) {
                 return ActionResult.fail("INVALID_COMMAND", DialogMessages.KEY_INVALID_COMMAND);
             }
-            return checked.execute(context);
+            return plan.execute(context);
+        }
+
+        private static boolean preflightAll(List<ReactionSpec> specs, DialogActionContext preview, ActionRegistry registry) {
+            for (var spec : specs) {
+                switch (spec) {
+                    case ReactionSpec.ActionLine line -> {
+                        String raw = line.raw().strip();
+                        if (raw.isEmpty()) continue;
+                        if ("return".equalsIgnoreCase(raw)) return false;
+                        int colon = raw.indexOf(':');
+                        if (colon > 0) {
+                            String prefix = raw.substring(0, colon).strip().toLowerCase(Locale.ROOT);
+                            String payload = raw.substring(colon + 1).strip();
+                            if ("command".equals(prefix) || "console".equals(prefix)) {
+                                DialogTaintGuard.command(payload, preview.player(), preview::value);
+                            } else if ("set".equals(prefix)) {
+                                new DialogActionTypes.VariableAction(new DialogTemplate(payload), false)
+                                        .prepare(preview).execute(preview);
+                            } else if ("clear".equals(prefix)) {
+                                new DialogActionTypes.VariableAction(new DialogTemplate(payload), true)
+                                        .prepare(preview).execute(preview);
+                            }
+                        }
+                    }
+                    case ReactionSpec.Conditional branch -> {
+                        boolean pass = registry.compileCondition(branch.condition()).test(preview);
+                        if (!preflightAll(pass ? branch.actions() : branch.deny(), preview, registry)) {
+                            return false;
+                        }
+                    }
+                    case ReactionSpec.WeightedRandom random -> {
+                        for (var entry : random.entries()) {
+                            preflightAll(entry.actions(), preview, registry);
+                        }
+                    }
+                    case ReactionSpec.Targeted _ -> {}
+                }
+            }
+            return true;
         }
     }
 
@@ -210,14 +161,13 @@ final class DialogActionEngine {
                     if (raw.isEmpty()) continue;
                     int colon = raw.indexOf(':');
                     String prefix = colon < 0 ? "" : raw.substring(0, colon).strip().toLowerCase(Locale.ROOT);
-                    if (remote && Set.of("open", "close", "close-inv", "call", "back", "page", "refresh", "redraw", "set",
-                            "clear", "error", "command", "player", "cmd", "console").contains(colon < 0 ? raw.toLowerCase(Locale.ROOT) : prefix)) {
+                    if (remote && SESSION_ACTIONS.contains(colon < 0 ? raw.toLowerCase(Locale.ROOT) : prefix)) {
                         throw new IllegalArgumentException("Dialog session actions require target self: " + raw);
                     }
-                    if (prefix.equals("command") || prefix.equals("player") || prefix.equals("cmd") || prefix.equals("console")) {
+                    if ("command".equals(prefix) || "console".equals(prefix)) {
                         continue;
                     }
-                    if (colon < 0 && !Set.of("return", "break", "back", "close", "close-inv", "redraw", "refresh").contains(raw.toLowerCase(Locale.ROOT))) {
+                    if (colon < 0 && !BARE_ACTIONS.contains(raw.toLowerCase(Locale.ROOT))) {
                         throw new IllegalArgumentException("Unknown bare dialog action '" + raw + "' (use 'command: " + raw + "' for player commands)");
                     }
                     if (actions.compile(raw) == Action.NOOP) {
@@ -266,10 +216,10 @@ final class DialogActionEngine {
         }
         DialogTemplate template = new DialogTemplate(value);
         if (template.playerIndependent()) {
-            if (prefix.equals("url")) url(value);
-            if (prefix.equals("show-dialog") || prefix.equals("custom-click")) Key.key(value.split("\\s+", 2)[0]);
-            if (prefix.equals("command-template")) validateCommandTemplate(value);
-        } else if (prefix.equals("command-template")) {
+            if ("url".equals(prefix)) url(value);
+            if ("show-dialog".equals(prefix) || "custom-click".equals(prefix)) Key.key(value.split("\\s+", 2)[0]);
+            if ("command-template".equals(prefix)) validateCommandTemplate(value);
+        } else if ("command-template".equals(prefix)) {
             validateCommandTemplate(value);
         }
         return new Native(prefix, template);

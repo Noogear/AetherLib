@@ -29,6 +29,21 @@ class PermissionLimitResolverTest {
         assertEquals(12, resolver.resolveMaxLimit(numeric, "cap", null, "aether.limit.", Map.of(), 3));
     }
 
+    @Test
+    void allowsFeatureEnforcesBypassAndNodes() {
+        Player basic = mockPlayer(UUID.randomUUID(), List.of("myplugin.feature.autosell"));
+        Player admin = mockPlayer(UUID.randomUUID(), List.of("myplugin.admin"));
+        Player none = mockPlayer(UUID.randomUUID(), List.of());
+
+        assertFalse(UnifiedPermissionService.allowsFeature(null, true, "myplugin.admin", "myplugin.feature.autosell"));
+        assertTrue(UnifiedPermissionService.allowsFeature(basic, true, "myplugin.admin", "myplugin.feature.autosell"));
+        assertFalse(UnifiedPermissionService.allowsFeature(basic, true, "myplugin.admin", "myplugin.feature.pickup"));
+        assertTrue(UnifiedPermissionService.allowsFeature(admin, true, "myplugin.admin", "myplugin.feature.pickup"));
+        assertFalse(UnifiedPermissionService.allowsFeature(none, true, "myplugin.admin", "myplugin.feature.autosell"));
+        assertTrue(UnifiedPermissionService.allowsFeature(none, true, "myplugin.admin", null));
+        assertTrue(UnifiedPermissionService.allowsFeature(none, false, "myplugin.admin", "explicit.node"));
+    }
+
     private static Player mockPlayer(UUID id, List<String> perms) {
         java.util.Set<PermissionAttachmentInfo> infos = new java.util.HashSet<>();
         Player player = (Player) Proxy.newProxyInstance(

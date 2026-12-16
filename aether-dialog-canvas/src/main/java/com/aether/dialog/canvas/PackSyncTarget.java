@@ -17,7 +17,7 @@ import org.bukkit.plugin.Plugin;
 import org.bukkit.plugin.PluginManager;
 
 public final class PackSyncTarget {
-    public enum Mode { CRAFT_ENGINE, ITEMS_ADDER, NEXO, PROVIDED_ZIP, GRID_SNAP_ONLY }
+    public enum Mode { CRAFT_ENGINE, PROVIDED_ZIP, GRID_SNAP_ONLY }
     public record Result(boolean changed, String fingerprint, String sha1, Path output) {}
 
     private final Mode mode;
@@ -53,10 +53,6 @@ public final class PackSyncTarget {
         Path root = switch (mode) {
             case CRAFT_ENGINE -> plugin(manager, "CraftEngine", "net.momirealms.craftengine.bukkit.plugin.BukkitCraftEngine")
                     .getDataFolder().toPath().resolve("resources/" + namespace + "/resourcepack");
-            case ITEMS_ADDER -> plugin(manager, "ItemsAdder", "dev.lone.itemsadder.api.ItemsAdder")
-                    .getDataFolder().toPath().resolve("contents/" + namespace + "/resourcepack");
-            case NEXO -> plugin(manager, "Nexo", "com.nexomc.nexo.api.NexoItems")
-                    .getDataFolder().toPath().resolve("pack");
             default -> throw new IllegalArgumentException("Unsupported pack mode");
         };
         return new PackSyncTarget(mode, root, namespace);

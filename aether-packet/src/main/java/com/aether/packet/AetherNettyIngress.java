@@ -1,5 +1,6 @@
 package com.aether.packet;
 
+import com.aether.hook.DeferredPluginHook;
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.runtime.spatial.AsyncSpatialEngine;
 import com.aether.runtime.spatial.HighFreqPoseChannel;
@@ -45,33 +46,24 @@ public final class AetherNettyIngress extends PacketListenerAbstract implements 
         hub.engine(Bootstrap.class, host -> new Bootstrap(hub, host));
     }
 
-    private static final class Bootstrap implements org.bukkit.event.Listener, AutoCloseable {
-        private final AetherServiceHub hub;
-        private final Plugin host;
+    private static final class Bootstrap implements AutoCloseable {
+        private final AutoCloseable hook;
 
         Bootstrap(AetherServiceHub hub, Plugin host) {
-            this.hub = hub;
-            this.host = host;
-            host.getServer().getPluginManager().registerEvents(this, host);
-            if (host.getServer().getPluginManager().isPluginEnabled("packetevents")) sharedOrLocal(host).attach();
-        }
-
-        @org.bukkit.event.EventHandler
-        public void onEnable(org.bukkit.event.server.PluginEnableEvent event) {
-            if ("packetevents".equalsIgnoreCase(event.getPlugin().getName())) sharedOrLocal(host).attach();
-        }
-
-        @org.bukkit.event.EventHandler
-        public void onDisable(org.bukkit.event.server.PluginDisableEvent event) {
-            if ("packetevents".equalsIgnoreCase(event.getPlugin().getName())) {
-                var ingress = hub.findEngine(AetherNettyIngress.class);
-                if (ingress != null) ingress.detach();
-            }
+            this.hook = DeferredPluginHook.whenEnabled(host, "packetevents",
+                    () -> sharedOrLocal(host).attach(),
+                    () -> {
+                        var ingress = hub.findEngine(AetherNettyIngress.class);
+                        if (ingress != null) ingress.detach();
+                    });
         }
 
         @Override
         public void close() {
-            org.bukkit.event.HandlerList.unregisterAll(this);
+            try {
+                hook.close();
+            } catch (Exception ignored) {
+            }
         }
     }
 

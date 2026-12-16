@@ -2,8 +2,11 @@ package com.aether.dialog;
 
 import com.aether.action.ActionResult;
 import com.aether.action.EvalContext;
+import com.aether.action.UiActionHost;
 import com.aether.dialog.ast.DialogSpec;
+import com.aether.runtime.TypedKey;
 import com.aether.text.TagArgs;
+import org.bukkit.Bukkit;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -17,7 +20,7 @@ import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 
-public final class DialogActionContext implements EvalContext {
+public final class DialogActionContext implements EvalContext, UiActionHost {
     final DialogSessionManager manager;
     final DialogSessionManager.Session session;
     final CompiledDialog compiled;
@@ -181,9 +184,63 @@ public final class DialogActionContext implements EvalContext {
         return new DialogActionContext(manager, session, compiled, player, submission, values);
     }
 
+    @Override public <T> T attachment(TypedKey<T> key) {
+        return key == UiActionHost.KEY ? key.type().cast(this) : null;
+    }
+
+    @Override public ActionResult open(String target) {
+        manager.openScreen(session, expand(target));
+        return ActionResult.CONTINUE;
+    }
+
+    @Override public ActionResult page(String arg) {
+        manager.page(session, expand(arg));
+        return ActionResult.CONTINUE;
+    }
+
+    @Override public ActionResult refresh() {
+        redraw();
+        return ActionResult.CONTINUE;
+    }
+
+    @Override public ActionResult call(String payload) {
+        var pieces = expand(payload).split("\\s+", 2);
+        var action = manager.registry().action(pieces[0]);
+        if (action == null) {
+            return ActionResult.fail("UNKNOWN_ACTION", DialogMessages.KEY_UNKNOWN_ACTION);
+        }
+        return action.apply(pieces.length == 1 ? this : withRow(DialogActionEngine.withArgument(row, pieces[1])));
+    }
+
+    @Override public ActionResult dispatchCommand(String rawPayload, boolean console) {
+        String value;
+        try {
+            value = DialogTaintGuard.command(rawPayload, player, this::value);
+        } catch (IllegalArgumentException unsafe) {
+            return ActionResult.fail("INVALID_COMMAND", DialogMessages.KEY_INVALID_COMMAND);
+        }
+        return executeCheckedCommand(value, console);
+    }
+
+    ActionResult executeCheckedCommand(String value, boolean console) {
+        if (manager != null && session != null) {
+            manager.dismissBeforeCommand(session, compiled);
+        }
+        if (console) {
+            if (Bukkit.isGlobalTickThread()) {
+                Bukkit.dispatchCommand(Bukkit.getConsoleSender(), value);
+            } else {
+                return manager.dispatchConsole(session, compiled, value);
+            }
+        } else {
+            player.performCommand(value);
+        }
+        return ActionResult.CONTINUE;
+    }
+
     public void open(String id, Map<String, ?> values) { manager.openChild(session, id, values); }
-    public void back() { manager.back(session); }
-    public void close() { manager.close(session, false); }
+    @Override public ActionResult back() { manager.back(session); return ActionResult.CONTINUE; }
+    @Override public ActionResult close() { manager.close(session, false); return ActionResult.CONTINUE; }
     public void redraw() { manager.redrawFromAction(session); }
     public void set(String key, Object value) {
         var target = staging == null ? session.variables : staging;

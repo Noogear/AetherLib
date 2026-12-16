@@ -1,6 +1,6 @@
 package com.aether.dialog;
 
-import com.aether.action.Action;
+import com.aether.action.ActionRegistry;
 import com.aether.action.ReactionSpec;
 import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.node.ConfigNode;
@@ -23,9 +23,9 @@ import net.kyori.adventure.key.Key;
 
 public final class DialogParser {
     private static final int MAX_WIRE_LENGTH = 32767;
-    private final Action.Registry actions;
+    private final ActionRegistry actions;
 
-    public DialogParser(Action.Registry actions) {
+    public DialogParser(ActionRegistry actions) {
         this.actions = actions;
     }
 

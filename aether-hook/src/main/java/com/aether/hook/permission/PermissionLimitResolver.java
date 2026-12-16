@@ -22,17 +22,9 @@ public final class PermissionLimitResolver {
     private final long cacheTtlNanos;
     private final ConcurrentHashMap<UUID, ConcurrentHashMap<String, TimedInt>> players = new ConcurrentHashMap<>();
 
-    public PermissionLimitResolver() {
-        this(DEFAULT_TTL_MS);
-    }
-
     public PermissionLimitResolver(long cacheTtlMs) {
         this.cacheTtlMs = Math.max(250L, cacheTtlMs);
         this.cacheTtlNanos = this.cacheTtlMs * 1_000_000L;
-    }
-
-    public long cacheTtlMs() {
-        return cacheTtlMs;
     }
 
     public boolean hasPermission(Player player, @Nullable String permission) {

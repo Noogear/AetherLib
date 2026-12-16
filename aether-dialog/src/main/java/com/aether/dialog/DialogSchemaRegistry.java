@@ -6,10 +6,12 @@ import java.util.concurrent.ConcurrentHashMap;
 
 public final class DialogSchemaRegistry {
     public record Property(String key, String type, boolean required) {}
+    private static final Map<String, List<Property>> GLOBAL_NODES = new ConcurrentHashMap<>();
     private final Map<String, List<Property>> nodes = new ConcurrentHashMap<>();
 
     public DialogSchemaRegistry() {
         registerBuiltins();
+        nodes.putAll(GLOBAL_NODES);
     }
 
     public static DialogSchemaRegistry defaults() {
@@ -214,5 +216,17 @@ public final class DialogSchemaRegistry {
         var schema = List.copyOf(properties);
         if (nodes.putIfAbsent(node, schema) != null) throw new IllegalArgumentException("Duplicate schema " + node);
         return () -> nodes.remove(node, schema);
+    }
+
+    public AutoCloseable registerIfAbsent(String node, List<Property> properties) {
+        var schema = List.copyOf(properties);
+        if (nodes.putIfAbsent(node, schema) != null) return () -> {};
+        return () -> nodes.remove(node, schema);
+    }
+
+    public static AutoCloseable registerGlobal(String node, List<Property> properties) {
+        var schema = List.copyOf(properties);
+        GLOBAL_NODES.put(node, schema);
+        return () -> GLOBAL_NODES.remove(node, schema);
     }
 }

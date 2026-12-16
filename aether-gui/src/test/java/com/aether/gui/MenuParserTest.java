@@ -88,19 +88,19 @@ class MenuParserTest {
     void compilesConditionParenthesesAndNumericComparisons() {
         MenuSession session = new MenuSession("owner", new net.kyori.adventure.text.minimessage.tag.resolver.TagResolver[0], Map.of("level", 10, "coins", 500));
 
-        MenuCondition c1 = MenuCondition.compile("({level} >= 10 && {coins} > 100) || context:admin", Map.of());
+        MenuCondition c1 = MenuCondition.compile("({level} >= 10 && {coins} > 100) || context:admin");
         assertTrue(c1.test(null, session));
 
-        MenuCondition c2 = MenuCondition.compile("!({level} < 5) && {context} == 'owner'", Map.of());
+        MenuCondition c2 = MenuCondition.compile("!({level} < 5) && {context} == 'owner'");
         assertTrue(c2.test(null, session));
 
-        MenuCondition c3 = MenuCondition.compile("{level} >= 20 && {coins} >= 100", Map.of());
+        MenuCondition c3 = MenuCondition.compile("{level} >= 20 && {coins} >= 100");
         assertFalse(c3.test(null, session));
 
         MenuSession jobSession = new MenuSession("minion", new net.kyori.adventure.text.minimessage.tag.resolver.TagResolver[0], Map.of("job", "miner", "strategy", "custom"));
-        MenuCondition c4 = MenuCondition.compile("{job} in miner,farmer,slayer || {strategy} in fisher", Map.of());
+        MenuCondition c4 = MenuCondition.compile("{job} in miner,farmer,slayer || {strategy} in fisher");
         assertTrue(c4.test(null, jobSession));
-        MenuCondition c5 = MenuCondition.compile("{job} in fisher,slayer", Map.of());
+        MenuCondition c5 = MenuCondition.compile("{job} in fisher,slayer");
         assertFalse(c5.test(null, jobSession));
     }
 
@@ -227,8 +227,8 @@ class MenuParserTest {
 
         assertEquals("dragon", child.require(PET_ID));
         assertEquals(2, child.require(SLOT));
-        assertTrue(MenuCondition.compile("{pet.enabled} == true && {pet.selected} == true", Map.of()).test(null, child));
-        assertFalse(MenuCondition.compile("{pet.selected} == true", Map.of()).test(null, parent));
+        assertTrue(MenuCondition.compile("{pet.enabled} == true && {pet.selected} == true").test(null, child));
+        assertFalse(MenuCondition.compile("{pet.selected} == true").test(null, parent));
 
         MenuRegistry reg = new MenuRegistry();
         List<String> captured = new ArrayList<>();

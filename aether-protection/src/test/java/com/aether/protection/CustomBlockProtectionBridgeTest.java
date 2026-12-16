@@ -101,13 +101,9 @@ class CustomBlockProtectionBridgeTest {
     }
 
     @Test
-    void defaultEventsCoverMajorCustomBlockPluginsWithPluginNames() {
-        assertEquals(20, CustomBlockProtectionBridge.DEFAULT_EVENTS.size());
-        assertEquals("CraftEngine", CustomBlockProtectionBridge.DEFAULT_EVENTS.get(0).pluginName());
-        assertTrue(CustomBlockProtectionBridge.DEFAULT_EVENTS.stream().anyMatch(e -> "CraftEngine".equals(e.pluginName())));
-        assertTrue(CustomBlockProtectionBridge.DEFAULT_EVENTS.stream().anyMatch(e -> "ItemsAdder".equals(e.pluginName())));
-        assertTrue(CustomBlockProtectionBridge.DEFAULT_EVENTS.stream().anyMatch(e -> "Nexo".equals(e.pluginName())));
-        assertTrue(CustomBlockProtectionBridge.DEFAULT_EVENTS.stream().anyMatch(e -> "Oraxen".equals(e.pluginName())));
+    void defaultEventsCoverCraftEngineCustomBlocksAndFurniture() {
+        assertEquals(6, CustomBlockProtectionBridge.DEFAULT_EVENTS.size());
+        assertTrue(CustomBlockProtectionBridge.DEFAULT_EVENTS.stream().allMatch(e -> "CraftEngine".equals(e.pluginName())));
         assertNotNull(CustomBlockProtectionBridge.DEFAULT_EVENTS.get(0).action());
     }
 }
