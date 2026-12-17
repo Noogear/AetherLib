@@ -22,7 +22,6 @@ import org.bukkit.Color;
 import org.bukkit.DyeColor;
 import org.bukkit.Material;
 import org.bukkit.Tag;
-import org.bukkit.inventory.meta.MapMeta;
 import io.papermc.paper.registry.TypedKey;
 import org.bukkit.NamespacedKey;
 import org.bukkit.OfflinePlayer;
@@ -572,8 +571,6 @@ public final class GuiItems {
             stack.setData(DataComponentTypes.DYED_COLOR, DyedItemColor.dyedItemColor().color(color));
         } else if (isPotion(type)) {
             writePotion(stack, null, color);
-        } else if (type == Material.FILLED_MAP) {
-            stack.editMeta(MapMeta.class, meta -> meta.setColor(color));
         }
     }
 

@@ -8,8 +8,8 @@ import com.aether.world.schematic.SnbtCodec;
 import com.aether.world.AetherWorldEngine.PreviewBlock;
 import com.aether.runtime.PaperRuntime;
 import com.aether.world.api.ChunkWipeOptions;
-import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
+import io.papermc.paper.datacomponent.item.ResolvableProfile;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import net.kyori.adventure.text.Component;
@@ -620,16 +620,16 @@ final class PaperRegionOps {
             }
             out.add(new SpongeSchematicCodec.ParsedBlockEntity(
                     relX, relY, relZ, "minecraft:banner", Map.of("patterns", patterns)));
-        } else if (state instanceof Skull skull && skull.getPlayerProfile() != null) {
-            PlayerProfile profile = skull.getPlayerProfile();
+        } else if (state instanceof Skull skull && skull.getProfile() != null) {
+            ResolvableProfile profile = skull.getProfile();
             Map<String, Object> profileMap = new LinkedHashMap<>();
-            if (profile.getId() != null) {
-                profileMap.put("uuid", profile.getId().toString());
+            if (profile.uuid() != null) {
+                profileMap.put("uuid", profile.uuid().toString());
             }
-            if (profile.getName() != null) {
-                profileMap.put("name", profile.getName());
+            if (profile.name() != null) {
+                profileMap.put("name", profile.name());
             }
-            for (ProfileProperty prop : profile.getProperties()) {
+            for (ProfileProperty prop : profile.properties()) {
                 if ("textures".equals(prop.getName())) {
                     profileMap.put("texture", prop.getValue());
                     if (prop.getSignature() != null) {
@@ -641,8 +641,8 @@ final class PaperRegionOps {
             if (!profileMap.isEmpty()) {
                 Map<String, Object> nbt = new LinkedHashMap<>();
                 nbt.put("AetherSkullProfile", profileMap);
-                if (profile.getName() != null) {
-                    nbt.put("SkullOwner", profile.getName());
+                if (profile.name() != null) {
+                    nbt.put("SkullOwner", profile.name());
                 }
                 out.add(new SpongeSchematicCodec.ParsedBlockEntity(relX, relY, relZ, "minecraft:skull", nbt));
             }
@@ -723,7 +723,7 @@ final class PaperRegionOps {
             nbt.put("CustomNameVisible", e.isCustomNameVisible() ? (byte) 1 : (byte) 0);
         }
         if (e.isSilent()) nbt.put("Silent", (byte) 1);
-        if (e.isInvulnerable()) nbt.put("Invulnerable", (byte) 1);
+        if (e.isMarkedInvulnerable()) nbt.put("Invulnerable", (byte) 1);
         if (e.isGlowing()) nbt.put("Glowing", (byte) 1);
         if (!e.hasGravity()) nbt.put("NoGravity", (byte) 1);
         if (e instanceof Mob mob && !mob.isAware()) nbt.put("NoAI", (byte) 1);

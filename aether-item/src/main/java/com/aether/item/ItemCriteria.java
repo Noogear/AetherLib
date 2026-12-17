@@ -374,13 +374,6 @@ public record ItemCriteria(
             }
         } catch (UnsupportedOperationException | NoSuchMethodError ignored) {
         }
-        @SuppressWarnings("deprecation")
-        boolean hasLegacy = meta.hasCustomModelData();
-        if (hasLegacy) {
-            @SuppressWarnings("deprecation")
-            int legacy = meta.getCustomModelData();
-            return range.matches(legacy);
-        }
         return false;
     }
 
@@ -390,14 +383,10 @@ public record ItemCriteria(
         }
         try {
             var comp = meta.getCustomModelDataComponent();
-            if (comp != null && comp.getFloats() != null && !comp.getFloats().isEmpty()) {
-                return true;
-            }
+            return comp != null && comp.getFloats() != null && !comp.getFloats().isEmpty();
         } catch (UnsupportedOperationException | NoSuchMethodError ignored) {
+            return false;
         }
-        @SuppressWarnings("deprecation")
-        boolean hasLegacy = meta.hasCustomModelData();
-        return hasLegacy;
     }
 
     static String normalizeNamespaced(String raw) {

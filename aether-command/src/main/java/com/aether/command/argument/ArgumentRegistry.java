@@ -1,6 +1,8 @@
 package com.aether.command.argument;
 
+import com.aether.registry.TypeRegistry;
 import com.aether.runtime.PaperMaterials;
+import com.aether.runtime.PlayerVisibility;
 import com.aether.command.RegistrationHandle;
 import com.aether.command.annotation.Arg;
 import com.aether.command.spi.CommandMessages;
@@ -46,8 +48,11 @@ public final class ArgumentRegistry {
 
     private static final SuggestionSource ONLINE_PLAYERS = SuggestionSource.direct((ctx, builder) -> {
         if (Bukkit.getServer() != null) {
+            var sender = ctx != null ? ctx.sender() : null;
             for (Player player : Bukkit.getOnlinePlayers()) {
-                Suggest.prefix(builder, player.getName());
+                if (PlayerVisibility.canSee(sender, player)) {
+                    Suggest.prefix(builder, player.getName());
+                }
             }
         }
     });
@@ -75,7 +80,7 @@ public final class ArgumentRegistry {
         }
     }
     private final Map<Class<?>, ArgumentTypeAdapter<?>> adapters = new ConcurrentHashMap<>();
-    private final Map<String, SuggestionSource> namedSuggesters = new ConcurrentHashMap<>();
+    private final TypeRegistry<SuggestionSource> namedSuggesters = new TypeRegistry<>();
 
     private final Supplier<CommandMessages> messages;
 
@@ -122,7 +127,7 @@ public final class ArgumentRegistry {
 
         register(Biome.class, ArgumentTypeAdapter.word(Biome.class, ArgumentRegistry::resolveBiome, null, null));
         registerNativePaperTypes();
-        namedSuggesters.put("online_players", ONLINE_PLAYERS);
+        namedSuggesters.register("online_players", ONLINE_PLAYERS, "aether-command", TypeRegistry.DEFAULT_PRIORITY, List.of());
     }
 
     private void registerNativePaperTypes() {
@@ -167,17 +172,31 @@ public final class ArgumentRegistry {
     }
 
     public RegistrationHandle registerSuggester(String key, SuggestionSource source) {
-        String norm = key.trim().toLowerCase(Locale.ROOT);
+        return registerSuggester(key, source, "aether-command", TypeRegistry.DEFAULT_PRIORITY);
+    }
+
+    public RegistrationHandle registerSuggester(
+            String key,
+            SuggestionSource source,
+            String owner,
+            int priority,
+            String... aliases
+    ) {
         Objects.requireNonNull(source, "source");
-        namedSuggesters.put(norm, source);
-        return () -> namedSuggesters.remove(norm, source);
+        var handle = namedSuggesters.register(key, source, owner, priority, aliases == null ? List.of() : List.of(aliases));
+        return handle::close;
+    }
+
+    public int unregisterSuggesterOwner(@Nullable String owner) {
+        return namedSuggesters.unregisterOwner(owner);
+    }
+
+    public TypeRegistry<SuggestionSource> suggesters() {
+        return namedSuggesters;
     }
 
     public @Nullable SuggestionSource suggester(@Nullable String key) {
-        if (key == null || key.isBlank()) {
-            return null;
-        }
-        return namedSuggesters.get(key.trim().toLowerCase(Locale.ROOT));
+        return namedSuggesters.find(key).orElse(null);
     }
 
     @SuppressWarnings({"unchecked", "rawtypes"})

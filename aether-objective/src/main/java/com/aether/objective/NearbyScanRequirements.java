@@ -3,6 +3,7 @@ package com.aether.objective;
 import com.aether.item.CompiledItemMatcher;
 import com.aether.item.ItemMatcher;
 import com.aether.item.RegistryKeys;
+import com.aether.runtime.PaperMaterials;
 import io.papermc.paper.registry.RegistryAccess;
 import io.papermc.paper.registry.RegistryKey;
 import io.papermc.paper.registry.tag.TagKey;
@@ -80,8 +81,8 @@ final class NearbyScanRequirements {
             if (!blocks.hasTag(tagKey)) return Set.of();
             var set = EnumSet.noneOf(Material.class);
             for (var entry : blocks.getTag(tagKey)) {
-                var blockType = blocks.get(entry);
-                if (blockType != null && blockType.asMaterial() != null) set.add(blockType.asMaterial());
+                Material mat = PaperMaterials.fromKey(entry.key());
+                if (mat != null) set.add(mat);
             }
             return set.isEmpty() ? Set.of() : Set.copyOf(set);
         }

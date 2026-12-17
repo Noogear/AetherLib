@@ -6,6 +6,9 @@ import com.aether.command.annotation.ExecThread;
 import com.aether.command.annotation.RichText;
 import com.aether.command.argument.SuggestionSource;
 import com.aether.command.help.CommandMeta;
+import com.aether.registry.RegistrationHandle;
+import com.aether.registry.SchemaDescriptor;
+import com.aether.registry.TypeRegistry;
 import com.aether.text.AetherTagPack;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -30,6 +33,79 @@ import java.util.function.Function;
  * concise Route DSL frontend.
  */
 public final class CommandSpec {
+
+    public record RouteArgType(
+            String primaryKey,
+            List<String> aliases,
+            Class<?> type,
+            @Nullable Class<?> genericElementType,
+            boolean greedy,
+            @Nullable SchemaDescriptor schema
+    ) implements SchemaDescriptor.Described {
+        public RouteArgType {
+            primaryKey = TypeRegistry.normalizeKey(primaryKey);
+            aliases = aliases == null ? List.of() : List.copyOf(aliases);
+            type = Objects.requireNonNull(type, "type");
+        }
+
+        public static RouteArgType of(String primaryKey, Class<?> type, SchemaDescriptor.ParamKind kind, String... aliases) {
+            return of(primaryKey, type, null, false, kind, aliases);
+        }
+
+        public static RouteArgType of(String primaryKey, Class<?> type, @Nullable Class<?> elemType,
+                                      boolean greedy, SchemaDescriptor.ParamKind kind, String... aliases) {
+            List<String> aliasList = aliases == null ? List.of() : List.of(aliases);
+            SchemaDescriptor desc = SchemaDescriptor.builder(primaryKey)
+                    .aliases(aliasList)
+                    .category("command_arg")
+                    .owner("aether-command")
+                    .meta("javaType", type.getName())
+                    .meta("paramKind", kind.name())
+                    .meta("greedy", greedy)
+                    .build();
+            return new RouteArgType(primaryKey, aliasList, type, elemType, greedy, desc);
+        }
+
+        @Override
+        public SchemaDescriptor schema() {
+            return schema != null ? schema : SchemaDescriptor.minimal(primaryKey, aliases);
+        }
+    }
+
+    private static final TypeRegistry<RouteArgType> DEFAULT_ROUTE_TYPES = createDefaultRouteTypes();
+
+    private static TypeRegistry<RouteArgType> createDefaultRouteTypes() {
+        var reg = new TypeRegistry<RouteArgType>();
+        List<RouteArgType> builtins = List.of(
+                RouteArgType.of("int", Integer.class, SchemaDescriptor.ParamKind.INTEGER, "integer"),
+                RouteArgType.of("long", Long.class, SchemaDescriptor.ParamKind.INTEGER),
+                RouteArgType.of("double", Double.class, SchemaDescriptor.ParamKind.NUMBER),
+                RouteArgType.of("float", Float.class, SchemaDescriptor.ParamKind.NUMBER),
+                RouteArgType.of("bool", Boolean.class, SchemaDescriptor.ParamKind.BOOLEAN, "boolean"),
+                RouteArgType.of("player", Player.class, SchemaDescriptor.ParamKind.TARGET),
+                RouteArgType.of("players", List.class, Player.class, false, SchemaDescriptor.ParamKind.LIST),
+                RouteArgType.of("offline", OfflinePlayer.class, SchemaDescriptor.ParamKind.TARGET, "offlineplayer"),
+                RouteArgType.of("duration", Duration.class, SchemaDescriptor.ParamKind.DURATION, "time"),
+                RouteArgType.of("world", World.class, SchemaDescriptor.ParamKind.STRING),
+                RouteArgType.of("key", NamespacedKey.class, SchemaDescriptor.ParamKind.REF, "namespacedkey"),
+                RouteArgType.of("biome", Biome.class, SchemaDescriptor.ParamKind.STRING),
+                RouteArgType.of("material", Material.class, SchemaDescriptor.ParamKind.MATERIAL, "mat"),
+                RouteArgType.of("greedy", String.class, null, true, SchemaDescriptor.ParamKind.STRING, "text")
+        );
+        for (RouteArgType entry : builtins) {
+            reg.register(entry.primaryKey(), entry, "aether-command", TypeRegistry.DEFAULT_PRIORITY, entry.aliases());
+        }
+        return reg;
+    }
+
+    public static TypeRegistry<RouteArgType> routeTypes() {
+        return DEFAULT_ROUTE_TYPES;
+    }
+
+    public static RegistrationHandle registerRouteType(RouteArgType routeType, String owner, int priority) {
+        Objects.requireNonNull(routeType, "routeType");
+        return DEFAULT_ROUTE_TYPES.register(routeType.primaryKey(), routeType, owner, priority, routeType.aliases());
+    }
 
     public sealed interface Segment permits LiteralSegment, ArgSegment {
     }
@@ -137,6 +213,11 @@ public final class CommandSpec {
     }
 
     public static List<Segment> parseRoute(@Nullable String template) {
+        return parseRoute(template, DEFAULT_ROUTE_TYPES);
+    }
+
+    public static List<Segment> parseRoute(@Nullable String template, TypeRegistry<RouteArgType> routeTypes) {
+        Objects.requireNonNull(routeTypes, "routeTypes");
         if (template == null || template.isBlank()) {
             return List.of();
         }
@@ -179,29 +260,13 @@ public final class CommandSpec {
                             defVal = valueToken;
                         }
                     }
-                    String normType = typeToken.toLowerCase(Locale.ROOT);
-                    switch (normType) {
-                        case "int", "integer" -> type = Integer.class;
-                        case "long" -> type = Long.class;
-                        case "double" -> type = Double.class;
-                        case "float" -> type = Float.class;
-                        case "bool", "boolean" -> type = Boolean.class;
-                        case "player" -> type = Player.class;
-                        case "players" -> {
-                            type = List.class;
-                            elemType = Player.class;
-                        }
-                        case "offline", "offlineplayer" -> type = OfflinePlayer.class;
-                        case "duration", "time" -> type = Duration.class;
-                        case "world" -> type = World.class;
-                        case "key", "namespacedkey" -> type = NamespacedKey.class;
-                        case "biome" -> type = Biome.class;
-                        case "material", "mat" -> type = Material.class;
-                        case "greedy", "text" -> {
-                            type = String.class;
-                            greedy = true;
-                        }
-                        default -> type = String.class;
+                    RouteArgType resolved = routeTypes.find(typeToken).orElse(null);
+                    if (resolved != null) {
+                        type = resolved.type();
+                        elemType = resolved.genericElementType();
+                        greedy = resolved.greedy();
+                    } else {
+                        type = String.class;
                     }
                 } else {
                     int eq = inner.indexOf('=');

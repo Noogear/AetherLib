@@ -136,8 +136,7 @@ public final class TriggerFilterCompiler {
                         throw new IllegalArgumentException("Unknown block tag: " + id);
                     }
                     for (var entry : blocks.getTag(tagKey)) {
-                        var blockType = blocks.get(entry);
-                        Material mat = blockType == null ? null : blockType.asMaterial();
+                        Material mat = PaperMaterials.fromKey(entry.key());
                         if (mat != null) {
                             known.add(mat);
                             accepted.add(RegistryKeys.material(mat));

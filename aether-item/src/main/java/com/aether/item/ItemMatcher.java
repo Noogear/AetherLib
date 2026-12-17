@@ -270,9 +270,9 @@ public final class ItemMatcher {
         var itemTag = TagKey.create(RegistryKey.ITEM, key);
         if (items.hasTag(itemTag)) {
             for (var entry : items.getTag(itemTag)) {
-                var type = items.get(entry);
-                if (type != null && type.asMaterial() != null) {
-                    target.add(type.asMaterial());
+                Material mat = PaperMaterials.fromKey(entry.key());
+                if (mat != null) {
+                    target.add(mat);
                 }
             }
         }
@@ -280,9 +280,9 @@ public final class ItemMatcher {
         var blockTag = TagKey.create(RegistryKey.BLOCK, key);
         if (blocks.hasTag(blockTag)) {
             for (var entry : blocks.getTag(blockTag)) {
-                var type = blocks.get(entry);
-                if (type != null && type.asMaterial() != null) {
-                    target.add(type.asMaterial());
+                Material mat = PaperMaterials.fromKey(entry.key());
+                if (mat != null) {
+                    target.add(mat);
                 }
             }
         }

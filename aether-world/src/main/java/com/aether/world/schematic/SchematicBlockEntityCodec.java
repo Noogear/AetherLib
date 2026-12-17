@@ -2,6 +2,7 @@ package com.aether.world.schematic;
 import com.aether.runtime.PaperMaterials;
 import com.destroystokyo.paper.profile.PlayerProfile;
 import com.destroystokyo.paper.profile.ProfileProperty;
+import io.papermc.paper.datacomponent.item.ResolvableProfile;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.serializer.gson.GsonComponentSerializer;
 import org.bukkit.Bukkit;
@@ -28,6 +29,7 @@ public final class SchematicBlockEntityCodec {
     private SchematicBlockEntityCodec() {
     }
 
+    @SuppressWarnings("UnstableApiUsage")
     public static void applySkullProfile(Skull skull, Map<String, Object> nbt) {
         if (nbt.get("AetherSkullProfile") instanceof Map<?, ?> aetherMap) {
             PlayerProfile profile = buildSkullProfile(
@@ -37,7 +39,7 @@ public final class SchematicBlockEntityCodec {
                     aetherMap.get("signature") != null ? String.valueOf(aetherMap.get("signature")) : null
             );
             if (profile != null) {
-                skull.setPlayerProfile(profile);
+                skull.setProfile(ResolvableProfile.resolvableProfile(profile));
                 skull.update(true, false);
                 return;
             }
@@ -57,17 +59,17 @@ public final class SchematicBlockEntityCodec {
             }
             PlayerProfile profile = buildSkullProfile(null, name, texture, signature);
             if (profile != null) {
-                skull.setPlayerProfile(profile);
+                skull.setProfile(ResolvableProfile.resolvableProfile(profile));
                 skull.update(true, false);
                 return;
             }
         }
         Object ownerObj = nbt.get("SkullOwner");
         if (ownerObj instanceof String name && !name.isBlank()) {
-            skull.setPlayerProfile(Bukkit.createProfile(name));
+            skull.setProfile(ResolvableProfile.resolvableProfile(Bukkit.createProfile(name)));
             skull.update(true, false);
         } else if (ownerObj instanceof Map<?, ?> ownerMap && ownerMap.get("Name") != null) {
-            skull.setPlayerProfile(Bukkit.createProfile(String.valueOf(ownerMap.get("Name"))));
+            skull.setProfile(ResolvableProfile.resolvableProfile(Bukkit.createProfile(String.valueOf(ownerMap.get("Name")))));
             skull.update(true, false);
         }
     }

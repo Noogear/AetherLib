@@ -125,7 +125,7 @@ public final class PaperDirectWorldOps {
         return active("FAST_BULK_SET");
     }
 
-    @SuppressWarnings({"unchecked", "deprecation"})
+    @SuppressWarnings("unchecked")
     public boolean fillBiomes(Chunk chunk, BiomeFillOptions options) {
         if (!active("FAST_BIOME") || !(chunk instanceof CraftChunk craftChunk)) {
             return false;
@@ -154,7 +154,7 @@ public final class PaperDirectWorldOps {
                 if (SECTION_BIOMES != null && PALETTE_STRATEGY != null
                         && x1 - x0 == 3 && z1 - z0 == 3 && to - from == 3) {
                     Strategy<Holder<Biome>> strategy = (Strategy<Holder<Biome>>) PALETTE_STRATEGY.get(palette);
-                    SECTION_BIOMES.set(section, new PalettedContainer<>(holder, strategy));
+                    SECTION_BIOMES.set(section, new PalettedContainer<>(holder, strategy, null));
                 } else {
                     for (int y = from; y <= to; y++) {
                         for (int z = z0; z <= z1; z++) {
@@ -173,7 +173,6 @@ public final class PaperDirectWorldOps {
         }
     }
 
-    @SuppressWarnings("deprecation")
     public void resendBiomes(World world, Chunk chunk) {
         if (chunk == null) return;
         resendBiomesForChunks(world, List.of(chunk));
@@ -182,7 +181,6 @@ public final class PaperDirectWorldOps {
     /**
      * Batch-resends biome data for all given chunks in one native chunk-map call when available.
      */
-    @SuppressWarnings("deprecation")
     public void resendBiomesForChunks(World world, List<Chunk> chunks) {
         if (world == null || chunks == null || chunks.isEmpty()) return;
         if (active("FAST_BIOME_REFRESH") && world instanceof CraftWorld cw) {
@@ -210,7 +208,7 @@ public final class PaperDirectWorldOps {
         }
     }
 
-    @SuppressWarnings({"unchecked", "deprecation"})
+    @SuppressWarnings("unchecked")
     public @Nullable CompletableFuture<Void> wipeChunk(Chunk chunk, ChunkWipeOptions options) {
         if (!active("FAST_WIPE") || PALETTE_STRATEGY == null
                 || !(chunk instanceof CraftChunk craftChunk)
@@ -226,7 +224,7 @@ public final class PaperDirectWorldOps {
             LevelChunkSection[] empty = new LevelChunkSection[sections.length];
             for (int i = 0; i < sections.length; i++) {
                 Strategy<BlockState> strategy = (Strategy<BlockState>) PALETTE_STRATEGY.get(sections[i].getStates());
-                PalettedContainer<BlockState> airStates = new PalettedContainer<>(air, strategy);
+                PalettedContainer<BlockState> airStates = new PalettedContainer<>(air, strategy, null);
                 PalettedContainer<Holder<Biome>> biomes = (PalettedContainer<Holder<Biome>>) sections[i].getBiomes();
                 empty[i] = new LevelChunkSection(airStates, biomes);
             }
@@ -547,7 +545,6 @@ public final class PaperDirectWorldOps {
         }
     }
 
-    @SuppressWarnings("deprecation")
     private CompletableFuture<Void> refreshWrittenChunk(Chunk chunk) {
         World world = chunk.getWorld();
         CompletableFuture<Void> result = new CompletableFuture<>();

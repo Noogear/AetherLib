@@ -8,6 +8,7 @@ import com.aether.packet.fx.FxBudget;
 import com.aether.packet.hud.HudArbitrator;
 import com.aether.packet.visual.PrivateVisualService;
 import com.aether.plugin.AetherLibPlugin;
+import com.aether.runtime.PlayerVisibility;
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.runtime.sandbox.BlockHighlightBridge;
 import com.aether.runtime.scheduler.AetherScheduler;
@@ -45,6 +46,7 @@ public final class SpatialAndPacketComponent implements ComponentLifecycle.Enabl
         ctx.scheduler().runAsyncTimer(_ -> fxBudget.refreshFromServerTps(), 5L, 5L, TimeUnit.SECONDS);
 
         LoadedChunkRegistry.sharedOrLocal(plugin);
+        PlayerVisibility.sharedOrLocal(plugin);
         AetherNettyIngress.installBootstrap(plugin);
         AsyncSpatialEngine spatial = AsyncSpatialEngine.sharedOrLocal(plugin);
         ctx.register(AsyncSpatialEngine.class, spatial);

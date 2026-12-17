@@ -1,5 +1,6 @@
 package com.aether.command.argument;
 
+import com.aether.runtime.PlayerVisibility;
 import com.aether.text.AetherText;
 import com.mojang.brigadier.Message;
 import com.mojang.brigadier.suggestion.Suggestion;
@@ -9,6 +10,7 @@ import io.papermc.paper.command.brigadier.MessageComponentSerializer;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.ComponentLike;
 import org.bukkit.Bukkit;
+import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
 import org.jetbrains.annotations.Nullable;
 
@@ -275,11 +277,17 @@ public final class Suggest {
     }
 
     public static CompletableFuture<Suggestions> onlinePlayers(SuggestionsBuilder builder) {
+        return onlinePlayers(null, builder);
+    }
+
+    public static CompletableFuture<Suggestions> onlinePlayers(@Nullable CommandSender viewer, SuggestionsBuilder builder) {
         if (Bukkit.getServer() == null) {
             return builder.buildFuture();
         }
         for (Player player : Bukkit.getOnlinePlayers()) {
-            prefix(builder, player.getName());
+            if (PlayerVisibility.canSee(viewer, player)) {
+                prefix(builder, player.getName());
+            }
         }
         return builder.buildFuture();
     }

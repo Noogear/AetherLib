@@ -374,7 +374,7 @@ public final class AsyncSpatialEngine implements Listener, AutoCloseable {
         var high = slot.highFreq();
         int flags = 0;
         if (high != null) {
-            flags = slot.player.isOnGround() ? PlayerPose.FLAG_ON_GROUND : 0;
+            flags = ((org.bukkit.entity.Entity) slot.player).isOnGround() ? PlayerPose.FLAG_ON_GROUND : 0;
             high.write(at.getX(), at.getY(), at.getZ(), at.getYaw(), at.getPitch(), true, true, flags, anchor.seq());
         }
         var old = slot.latest;
@@ -391,7 +391,7 @@ public final class AsyncSpatialEngine implements Listener, AutoCloseable {
             if (players.get(slot.id) != slot) return;
             pose = new PlayerPose(slot.id, world.getUID(), world.getName().toLowerCase(Locale.ROOT),
                     location.getX(), location.getY(), location.getZ(), location.getYaw(), location.getPitch(),
-                    flags | PlayerPose.FLAG_AUTHORITATIVE | (slot.player.isOnGround() ? PlayerPose.FLAG_ON_GROUND : 0),
+                    flags | PlayerPose.FLAG_AUTHORITATIVE | (((org.bukkit.entity.Entity) slot.player).isOnGround() ? PlayerPose.FLAG_ON_GROUND : 0),
                     sequence.incrementAndGet());
             slot.anchor = pose;
             var high = slot.highFreq();

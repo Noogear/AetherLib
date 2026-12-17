@@ -460,6 +460,11 @@ class AetherItemTest {
                 (_, m, _) -> "isEmpty".equals(m.getName()) ? true : null);
         var sharpness = stubEnchantment("sharpness");
 
+        var cmdComp = (org.bukkit.inventory.meta.components.CustomModelDataComponent) java.lang.reflect.Proxy.newProxyInstance(
+                org.bukkit.inventory.meta.components.CustomModelDataComponent.class.getClassLoader(),
+                new Class<?>[]{org.bukkit.inventory.meta.components.CustomModelDataComponent.class},
+                (_, m, _) -> "getFloats".equals(m.getName()) ? List.of(105.0f) : List.of());
+
         var swordMeta = (org.bukkit.inventory.meta.Damageable) java.lang.reflect.Proxy.newProxyInstance(
                 org.bukkit.inventory.meta.Damageable.class.getClassLoader(),
                 new Class<?>[]{org.bukkit.inventory.meta.Damageable.class},
@@ -470,8 +475,7 @@ class AetherItemTest {
                     case "getDamage" -> 100;
                     case "hasDamage", "hasMaxDamage" -> true;
                     case "getMaxDamage" -> 1561;
-                    case "hasCustomModelData" -> true;
-                    case "getCustomModelData" -> 105;
+                    case "getCustomModelDataComponent" -> cmdComp;
                     default -> null;
                 });
         var namedMeta = (org.bukkit.inventory.meta.ItemMeta) java.lang.reflect.Proxy.newProxyInstance(

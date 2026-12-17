@@ -1,6 +1,7 @@
 package com.aether.packet;
 
 import com.aether.hook.DeferredPluginHook;
+import com.aether.runtime.PlayerVisibility;
 import com.aether.runtime.hub.AetherServiceHub;
 import com.aether.runtime.spatial.AsyncSpatialEngine;
 import com.aether.runtime.spatial.HighFreqPoseChannel;
@@ -12,6 +13,7 @@ import com.github.retrooper.packetevents.event.PacketListenerCommon;
 import com.github.retrooper.packetevents.event.PacketListenerPriority;
 import com.github.retrooper.packetevents.event.PacketReceiveEvent;
 import com.github.retrooper.packetevents.event.PacketSendEvent;
+import com.github.retrooper.packetevents.event.UserDisconnectEvent;
 import com.github.retrooper.packetevents.protocol.packettype.PacketType;
 import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientEntityAction;
@@ -20,7 +22,10 @@ import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPl
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientPlayerInput;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientVehicleMove;
 import com.github.retrooper.packetevents.wrapper.play.client.WrapperPlayClientTeleportConfirm;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoRemove;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfoUpdate;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerPositionAndLook;
+import io.netty.buffer.ByteBuf;
 import org.bukkit.plugin.Plugin;
 
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
@@ -33,6 +38,7 @@ import java.util.concurrent.atomic.LongAdder;
 public final class AetherNettyIngress extends PacketListenerAbstract implements AutoCloseable {
     private static final Int2ObjectOpenHashMap<PacketInteractionRouter<?>> EMPTY_ROUTES = new Int2ObjectOpenHashMap<>(0);
     private final AsyncSpatialEngine spatial;
+    private final PlayerVisibility visibility;
     private final Object routeLock = new Object();
     private volatile Int2ObjectOpenHashMap<PacketInteractionRouter<?>> routes = EMPTY_ROUTES;
     private final Set<PacketInteractionRouter<?>> pulseRouters = new CopyOnWriteArraySet<>();
@@ -71,12 +77,14 @@ public final class AetherNettyIngress extends PacketListenerAbstract implements 
         var hub = AetherServiceHub.forPlugin(owner);
         PacketDispatcher.eventLoops(owner, 0);
         var spatial = AsyncSpatialEngine.sharedOrLocal(owner);
-        return hub.engine(AetherNettyIngress.class, host -> new AetherNettyIngress(spatial));
+        var visibility = PlayerVisibility.sharedOrLocal(owner);
+        return hub.engine(AetherNettyIngress.class, host -> new AetherNettyIngress(spatial, visibility));
     }
 
-    private AetherNettyIngress(AsyncSpatialEngine spatial) {
+    private AetherNettyIngress(AsyncSpatialEngine spatial, PlayerVisibility visibility) {
         super(PacketListenerPriority.NORMAL);
         this.spatial = spatial;
+        this.visibility = visibility;
     }
 
     void add(PacketInteractionRouter<?> router) {
@@ -174,9 +182,10 @@ public final class AetherNettyIngress extends PacketListenerAbstract implements 
             Int2ObjectOpenHashMap<PacketInteractionRouter<?>> next = null;
             for (Integer entityId : entityIds) {
                 if (entityId == null) continue;
-                if (current.get(entityId) == router) {
+                int id = entityId;
+                if (current.get(id) == router) {
                     if (next == null) next = current.clone();
-                    next.remove(entityId.intValue());
+                    next.remove(id);
                 }
             }
             if (next != null) {
@@ -222,11 +231,66 @@ public final class AetherNettyIngress extends PacketListenerAbstract implements 
 
     @Override
     public void onPacketSend(PacketSendEvent event) {
-        if (event.isCancelled() || event.getPacketType() != PacketType.Play.Server.PLAYER_POSITION_AND_LOOK) return;
+        if (event.isCancelled()) return;
+        var type = event.getPacketType();
+        if (type != PacketType.Play.Server.PLAYER_POSITION_AND_LOOK
+                && type != PacketType.Play.Server.PLAYER_INFO_UPDATE
+                && type != PacketType.Play.Server.PLAYER_INFO_REMOVE
+                && type != PacketType.Play.Server.CONFIGURATION_START) return;
         var user = event.getUser();
         UUID id = user == null ? null : user.getUUID();
-        var slot = id == null ? null : spatial.ingressSlot(id);
-        if (slot != null) slot.awaitTeleport(new WrapperPlayServerPlayerPositionAndLook(event).getTeleportId());
+        if (id == null) return;
+        if (type == PacketType.Play.Server.PLAYER_POSITION_AND_LOOK) {
+            var slot = spatial.ingressSlot(id);
+            if (slot != null) slot.awaitTeleport(new WrapperPlayServerPlayerPositionAndLook(event).getTeleportId());
+        } else if (type == PacketType.Play.Server.CONFIGURATION_START) {
+            visibility.forgetViewer(id);
+        } else {
+            trackTabVisibility(id, type, event);
+        }
+    }
+
+    @Override
+    public void onUserDisconnect(UserDisconnectEvent event) {
+        var user = event.getUser();
+        if (user != null && user.getUUID() != null) visibility.forgetViewer(user.getUUID());
+    }
+
+    void handleTabUpdate(UUID viewerId, WrapperPlayServerPlayerInfoUpdate update) {
+        var actions = update.getActions();
+        if (actions == null || !actions.contains(WrapperPlayServerPlayerInfoUpdate.Action.ADD_PLAYER)) return;
+        for (var entry : update.getEntries()) {
+            UUID tid = entry.getProfileId() != null ? entry.getProfileId()
+                    : (entry.getGameProfile() != null ? entry.getGameProfile().getUUID() : null);
+            visibility.setTabHidden(viewerId, tid, false);
+        }
+    }
+
+    void handleTabRemove(UUID viewerId, WrapperPlayServerPlayerInfoRemove remove) {
+        for (UUID tid : remove.getProfileIds()) visibility.setTabHidden(viewerId, tid, true);
+    }
+
+    private void trackTabVisibility(UUID viewerId, Object type, PacketSendEvent event) {
+        var prev = event.getLastUsedWrapper();
+        Object buf = event.getByteBuf();
+        if (type == PacketType.Play.Server.PLAYER_INFO_UPDATE && !(prev instanceof WrapperPlayServerPlayerInfoUpdate)
+                && buf instanceof ByteBuf nb && nb.isReadable() && (nb.getByte(nb.readerIndex()) & 0x01) == 0) {
+            return;
+        }
+        int savedIdx = buf instanceof ByteBuf nb ? nb.readerIndex() : -1;
+        try {
+            if (type == PacketType.Play.Server.PLAYER_INFO_UPDATE) {
+                var w = prev instanceof WrapperPlayServerPlayerInfoUpdate ex ? ex : new WrapperPlayServerPlayerInfoUpdate(event);
+                handleTabUpdate(viewerId, w);
+            } else {
+                var w = prev instanceof WrapperPlayServerPlayerInfoRemove ex ? ex : new WrapperPlayServerPlayerInfoRemove(event);
+                handleTabRemove(viewerId, w);
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            if (savedIdx >= 0 && buf instanceof ByteBuf nb) nb.readerIndex(savedIdx);
+            event.setLastUsedWrapper(prev);
+        }
     }
 
     @Override

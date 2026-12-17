@@ -89,16 +89,12 @@ class WorldEngineTest {
     }
 
     @Test
-    @SuppressWarnings("deprecation")
     void compatibleWipeCanResetBiomeCellsInEmptySections() {
         var engine = new AetherWorldEngine(null, Runnable::run, config(WorldEngineConfig.Mode.COMPATIBLE));
         var access = mock(RegistryAccess.class, invocation -> java.lang.reflect.Proxy.newProxyInstance(
                 Registry.class.getClassLoader(), new Class<?>[]{Registry.class}, (self, method, args) -> null));
-        UnsafeValues unsafe = mock(UnsafeValues.class);
-        try (var registries = mockStatic(RegistryAccess.class);
-             var bukkit = mockStatic(Bukkit.class)) {
+        try (var registries = mockStatic(RegistryAccess.class)) {
             registries.when(RegistryAccess::registryAccess).thenReturn(access);
-            bukkit.when(Bukkit::getUnsafe).thenReturn(unsafe);
             Biome biome = mock(Biome.class);
             World world = mock(World.class);
             Chunk chunk = mock(Chunk.class);
