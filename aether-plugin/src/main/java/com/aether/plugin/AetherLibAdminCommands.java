@@ -72,7 +72,7 @@ public final class AetherLibAdminCommands {
         this.devBridgeRegistry = devBridgeRegistry;
     }
 
-    static AetherCommands register(
+    public static AetherCommands register(
             AetherLibPlugin plugin,
             AetherServiceHub runtime,
             MessageBundle messages,
@@ -202,38 +202,36 @@ public final class AetherLibAdminCommands {
             @Arg(value = "action", optional = true, suggest = "devbridge-actions") @Nullable String action
     ) {
         String op = (action == null || action.isBlank()) ? "status" : action.trim().toLowerCase(java.util.Locale.ROOT);
-        switch (op) {
-            case "enable", "start" -> {
-                try {
-                    devBridge.start();
-                    plugin.getConfig().set("dev-bridge.enabled", true);
-                    plugin.getConfig().set("dev-bridge.token", devBridge.token());
-                    plugin.saveConfig();
-                    messages.send(sender, "admin.devbridge-started", TagArgs.of(
-                            "port", devBridge.boundPort(),
-                            "token", devBridge.token()));
-                } catch (Exception ex) {
-                    messages.send(sender, "admin.devbridge-error", TagArgs.of("error", ex.getMessage()));
-                }
-            }
-            case "disable", "stop" -> {
-                devBridge.stop();
-                plugin.getConfig().set("dev-bridge.enabled", false);
+        if ("enable".equals(op) || "start".equals(op)) {
+            try {
+                devBridge.start();
+                plugin.getConfig().set("dev-bridge.enabled", true);
+                plugin.getConfig().set("dev-bridge.token", devBridge.token());
                 plugin.saveConfig();
-                messages.send(sender, "admin.devbridge-stopped");
+                messages.send(sender, "admin.devbridge-started", TagArgs.of(
+                        "port", devBridge.boundPort(),
+                        "token", devBridge.token()));
+            } catch (Exception ex) {
+                messages.send(sender, "admin.devbridge-error", TagArgs.of("error", ex.getMessage()));
             }
-            case "token" -> messages.send(sender, "admin.devbridge-token", TagArgs.of(
+        } else if ("disable".equals(op) || "stop".equals(op)) {
+            devBridge.stop();
+            plugin.getConfig().set("dev-bridge.enabled", false);
+            plugin.saveConfig();
+            messages.send(sender, "admin.devbridge-stopped");
+        } else if ("token".equals(op)) {
+            messages.send(sender, "admin.devbridge-token", TagArgs.of(
                     "port", devBridge.boundPort(),
                     "token", devBridge.token()));
-            case "rotate-token", "rotate" -> {
-                String next = devBridge.rotateToken();
-                plugin.getConfig().set("dev-bridge.token", next);
-                plugin.saveConfig();
-                messages.send(sender, "admin.devbridge-token", TagArgs.of(
-                        "port", devBridge.boundPort(),
-                        "token", next));
-            }
-            default -> messages.send(sender, "admin.devbridge-status", TagArgs.of(
+        } else if ("rotate-token".equals(op) || "rotate".equals(op)) {
+            String next = devBridge.rotateToken();
+            plugin.getConfig().set("dev-bridge.token", next);
+            plugin.saveConfig();
+            messages.send(sender, "admin.devbridge-token", TagArgs.of(
+                    "port", devBridge.boundPort(),
+                    "token", next));
+        } else {
+            messages.send(sender, "admin.devbridge-status", TagArgs.of(
                     "state", devBridge.isRunning() ? "RUNNING" : "STOPPED",
                     "port", devBridge.boundPort(),
                     "plugins", devBridgeRegistry.pluginNames()));

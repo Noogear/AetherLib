@@ -65,7 +65,7 @@ public final class RegionWorkDispatcher implements AutoCloseable {
         return true;
     }
 
-    public int queuedChunkCount() {
+    int queuedChunkCount() {
         return chunkQueues.size();
     }
 

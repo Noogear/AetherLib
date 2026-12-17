@@ -4,13 +4,20 @@ import com.aether.runtime.hub.AetherServiceHub;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BiFunction;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 public final class DeliveryRouter {
-    private static final RewardDeliveryChannel DEFAULT_CLAIM_BOX = (request, reserve) -> DeliveryResult.DEFERRED_CLAIM_BOX;
+    private static final RewardDeliveryChannel DEFAULT_CLAIM_BOX = (_, _) -> DeliveryResult.DEFERRED_CLAIM_BOX;
+    private static final Map<String, BiFunction<Boolean, Map<String, RewardDeliveryChannel>, String>> MODE_RESOLVERS = Map.of(
+            "auto", (_, _) -> "direct",
+            "claim", (_, _) -> "direct",
+            "mail", (manual, ch) -> manual && !ch.containsKey("mail") ? "direct" : "mail"
+    );
     private final ConcurrentHashMap<String, RewardDeliveryChannel> channels = new ConcurrentHashMap<>();
 
     public DeliveryRouter() {
@@ -113,12 +120,11 @@ public final class DeliveryRouter {
         if ("claim".equals(mode) && !manual) {
             return DeliveryResult.DEFERRED_CLAIM_BOX;
         }
-        String id = switch (mode) {
-            case "auto" -> "direct";
-            case "claim" -> "direct";
-            case "mail" -> manual && !channels.containsKey("mail") ? "direct" : "mail";
-            default -> throw new IllegalArgumentException("Invalid claim mode: " + mode);
-        };
+        var resolver = MODE_RESOLVERS.get(mode);
+        if (resolver == null) {
+            throw new IllegalArgumentException("Invalid claim mode: " + mode);
+        }
+        String id = resolver.apply(manual, channels);
         var channel = channels.getOrDefault(id, DEFAULT_CLAIM_BOX);
         var result = channel.deliver(request, () -> reserve.test(id));
         if (result != DeliveryResult.OVERFLOW) return result;

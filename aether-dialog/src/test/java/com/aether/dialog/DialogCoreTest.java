@@ -113,7 +113,7 @@ class DialogCoreTest {
     }
 
     @Test void registryGuardRejectsReplaysWhileInFlightAndDuringCooldown() {
-        var guard = new RegistryClickGuard();
+        var guard = new DialogClickRouter.ClickGuard();
         UUID id = UUID.randomUUID();
         var release = guard.acquire(id, 0);
         assertNotNull(release);
@@ -228,7 +228,7 @@ class DialogCoreTest {
         Files.deleteIfExists(root.resolve("bad_cmd_tpl.yml"));
         assertFalse(reg.reload(root).hasErrors());
         assertEquals(CompiledDialog.Tier.TEMPLATE_DIALOG, reg.compiled("dyn_native").tier());
-        assertFalse(DialogSchemaRegistry.defaults().nodes().isEmpty());
+        assertFalse(com.aether.dialog.element.DialogElementTypes.defaults().allSchemas().isEmpty());
         assertEquals("my_dialog/sub_page", BootstrapDialogRegistrar.sanitizeKeyPath("My Dialog/Sub_Page"));
     }
 
@@ -414,7 +414,7 @@ class DialogCoreTest {
         var shorthand = (DialogSpec.ItemBody) bodies.get(1);
         assertEquals("aether:icon/star", shorthand.display().itemModel());
 
-        var schemaMap = DialogSchemaRegistry.defaults().toSchemaMap();
+        var schemaMap = com.aether.dialog.element.DialogElementTypes.defaults().toSchemaMap();
         assertTrue(schemaMap.containsKey("body.item"));
         var propKeys = schemaMap.get("body.item").stream().map(m -> String.valueOf(m.get("key"))).toList();
         assertTrue(propKeys.contains("item-model"));

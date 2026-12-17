@@ -7,8 +7,6 @@ import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import net.momirealms.sparrow.ui.item.click.ItemClick;
 import net.momirealms.sparrow.ui.item.provider.ItemProvider;
-import net.momirealms.sparrow.ui.visual.animation.AnimationDefinition;
-import net.momirealms.sparrow.ui.visual.animation.AnimationHandle;
 import net.momirealms.sparrow.ui.window.Window;
 import org.bukkit.Material;
 import org.bukkit.entity.Player;
@@ -47,10 +45,6 @@ public final class ActionContext {
         this.session = session != null ? session : MenuSession.EMPTY;
         this.registry = Objects.requireNonNull(registry, "registry");
         this.args = args != null ? List.copyOf(args) : List.of();
-    }
-
-    ItemClick rawClick() {
-        return click;
     }
 
     Window rawWindow() {
@@ -229,11 +223,6 @@ public final class ActionContext {
         w.setVisualizerItem(slot, raw -> overlay);
         return gate.executeGuarded(gateId, resourceKey, lease, asyncTask, onBusy)
                 .whenComplete((res, err) -> restoreSlotLockSafe(w, slot, previousVisualizer));
-    }
-
-    AnimationHandle playSlotAnimation(AnimationDefinition animation) {
-        Window w = rawWindow();
-        return (w != null && animation != null) ? w.visual().play(animation) : null;
     }
 
     private ItemStack defaultProcessingOverlay() {

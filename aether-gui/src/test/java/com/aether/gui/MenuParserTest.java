@@ -125,7 +125,9 @@ class MenuParserTest {
         ConfigDiagnostics diag = new ConfigDiagnostics();
         ConfigSection sec = cm.parseSection("items.yml", new StringReader(yaml), diag);
         MenuSpec spec = MenuParser.parse("items", sec);
-        var disp = spec.iconDisplay('A');
+        var iconA = spec.icon('A');
+        assertNotNull(iconA);
+        var disp = iconA.display();
         assertNotNull(disp);
         assertEquals("player:{player}", disp.head());
         assertEquals(java.util.List.of("HIDE_ATTRIBUTES"), disp.itemFlags());

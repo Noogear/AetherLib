@@ -1,6 +1,6 @@
 package com.aether.advancement.config;
 
-import com.aether.objective.ObjectiveSchema;
+import com.aether.objective.type.ObjectiveBuilder;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -119,7 +119,7 @@ public final class AdvancementSchemaExporter {
                     }}
                   }
                 }
-                """).replace("__OBJECTIVE_SCHEMA__", ObjectiveSchema.OBJECTIVE_SCHEMA_JSON), StandardCharsets.UTF_8);
+                """).replace("__OBJECTIVE_SCHEMA__", ObjectiveBuilder.defaults().toJsonSchema()), StandardCharsets.UTF_8);
         return file;
     }
 }

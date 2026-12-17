@@ -79,10 +79,6 @@ public record MenuIconSpec(
         return "virtual-inventory".equals(slotType);
     }
 
-    public boolean isVisibleFor(@Nullable Player viewer) {
-        return permission == null || permission.isBlank() || (viewer != null && viewer.hasPermission(permission));
-    }
-
     public boolean hasActions() {
         if (!actions.isEmpty()) {
             return true;

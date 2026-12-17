@@ -1,38 +1,37 @@
 package com.aether.action;
 
+import com.aether.registry.RegistrationHandle;
+import com.aether.registry.TypeBuilder;
+import com.aether.registry.TypeRegistry;
 import com.aether.runtime.hub.AetherServiceHub;
+import org.bukkit.Bukkit;
 import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.Nullable;
 
-import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
+/**
+ * Thin open-closed facade composing {@link TypeBuilder}{@code <String, Action>} and
+ * {@link TypeBuilder}{@code <String, ConditionExpr>} backed by {@link TypeRegistry}.
+ */
 public final class ActionRegistry {
-    private final ConcurrentHashMap<String, ActionType> actions = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, ConditionType> conditions = new ConcurrentHashMap<>();
+
+    private final TypeRegistry<ActionType> actionTypes = new TypeRegistry<>();
+    private final TypeRegistry<ConditionType> conditionTypes = new TypeRegistry<>();
+    private final TypeBuilder<String, Action> actionBuilder = new TypeBuilder<>();
+    private final TypeBuilder<String, ConditionExpr> conditionBuilder = new TypeBuilder<>();
     private volatile @Nullable TargetResolver targetResolver;
 
     private ActionRegistry() {}
 
     public static ActionRegistry sharedOrLocal(@Nullable Plugin owner) {
-        if (owner == null) {
+        if (owner == null || Bukkit.getServer() == null) {
             return createDefault();
         }
-        try {
-            var hub = AetherServiceHub.forPlugin(owner);
-            return hub.engine(ActionRegistry.class, _ -> createDefault());
-        } catch (NullPointerException | ClassCastException headlessProxy) {
-            if (org.bukkit.Bukkit.getServer() == null) {
-                return createDefault();
-            }
-            throw headlessProxy;
-        }
+        return AetherServiceHub.forPlugin(owner).engine(ActionRegistry.class, _ -> createDefault());
     }
 
     public static ActionRegistry createDefault() {
@@ -41,54 +40,73 @@ public final class ActionRegistry {
         return registry;
     }
 
-    public AutoCloseable register(ActionType type) {
+    public TypeBuilder<String, Action> actionBuilder() {
+        return actionBuilder;
+    }
+
+    public TypeBuilder<String, ConditionExpr> conditionBuilder() {
+        return conditionBuilder;
+    }
+
+    public RegistrationHandle register(ActionType type) {
         Objects.requireNonNull(type, "type");
         String name = type.name();
-        ActionType existing = actions.putIfAbsent(name, type);
+        ActionType existing = actionTypes.find(name).orElse(null);
         if (existing != null) {
             throw new IllegalStateException(
                     "Duplicate action name '" + name + "': already registered by " + existing.key() + ", conflicting " + type.key());
         }
-        return () -> actions.remove(name, type);
+        return registerEntry(type);
     }
 
-    public AutoCloseable registerIdempotent(ActionType type) {
+    public RegistrationHandle registerIdempotent(ActionType type) {
         Objects.requireNonNull(type, "type");
-        String name = type.name();
-        ActionType existing = actions.putIfAbsent(name, type);
+        ActionType existing = actionTypes.find(type.name()).orElse(null);
         if (existing != null) {
-            if (existing.key().equals(type.key())) {
-                return () -> {};
-            }
+            if (existing.key().equals(type.key())) return RegistrationHandle.NOOP;
             throw new IllegalStateException(
-                    "Duplicate action name '" + name + "': already registered by " + existing.key() + ", conflicting " + type.key());
+                    "Duplicate action name '" + type.name() + "': already registered by " + existing.key() + ", conflicting " + type.key());
         }
-        return () -> actions.remove(name, type);
+        return registerEntry(type);
     }
 
-    public AutoCloseable register(ConditionType type) {
+    public RegistrationHandle register(ConditionType type) {
         Objects.requireNonNull(type, "type");
-        String name = type.name();
-        ConditionType existing = conditions.putIfAbsent(name, type);
+        ConditionType existing = conditionTypes.find(type.name()).orElse(null);
         if (existing != null) {
             throw new IllegalStateException(
-                    "Duplicate condition name '" + name + "': already registered by " + existing.key() + ", conflicting " + type.key());
+                    "Duplicate condition name '" + type.name() + "': already registered by " + existing.key() + ", conflicting " + type.key());
         }
-        return () -> conditions.remove(name, type);
+        return registerEntry(type);
     }
 
-    public AutoCloseable registerIdempotent(ConditionType type) {
+    public RegistrationHandle registerIdempotent(ConditionType type) {
         Objects.requireNonNull(type, "type");
-        String name = type.name();
-        ConditionType existing = conditions.putIfAbsent(name, type);
+        ConditionType existing = conditionTypes.find(type.name()).orElse(null);
         if (existing != null) {
-            if (existing.key().equals(type.key())) {
-                return () -> {};
-            }
+            if (existing.key().equals(type.key())) return RegistrationHandle.NOOP;
             throw new IllegalStateException(
-                    "Duplicate condition name '" + name + "': already registered by " + existing.key() + ", conflicting " + type.key());
+                    "Duplicate condition name '" + type.name() + "': already registered by " + existing.key() + ", conflicting " + type.key());
         }
-        return () -> conditions.remove(name, type);
+        return registerEntry(type);
+    }
+
+    private RegistrationHandle registerEntry(ActionType type) {
+        RegistrationHandle metaHandle = actionTypes.register(type.name(), type, type.ownerPlugin(), TypeRegistry.DEFAULT_PRIORITY, List.of());
+        RegistrationHandle builderHandle = actionBuilder.register(
+                TypeBuilder.TypeEntry.of(type.name(), type.compiler(), type.schema()),
+                type.ownerPlugin(),
+                TypeRegistry.DEFAULT_PRIORITY);
+        return RegistrationHandle.composite(metaHandle, builderHandle);
+    }
+
+    private RegistrationHandle registerEntry(ConditionType type) {
+        RegistrationHandle metaHandle = conditionTypes.register(type.name(), type, type.ownerPlugin(), TypeRegistry.DEFAULT_PRIORITY, List.of());
+        RegistrationHandle builderHandle = conditionBuilder.register(
+                TypeBuilder.TypeEntry.of(type.name(), type.compiler(), type.schema()),
+                type.ownerPlugin(),
+                TypeRegistry.DEFAULT_PRIORITY);
+        return RegistrationHandle.composite(metaHandle, builderHandle);
     }
 
     public void unregisterAll(Plugin owner) {
@@ -98,34 +116,34 @@ public final class ActionRegistry {
 
     public void unregisterNamespace(String namespace) {
         String norm = ActionKeys.normalizeNamespace(namespace);
-        actions.entrySet().removeIf(e -> e.getValue().ownerPlugin().equals(norm));
-        conditions.entrySet().removeIf(e -> e.getValue().ownerPlugin().equals(norm));
+        actionTypes.unregisterOwner(norm);
+        actionBuilder.unregisterOwner(norm);
+        conditionTypes.unregisterOwner(norm);
+        conditionBuilder.unregisterOwner(norm);
     }
 
-    public @Nullable ActionType action(String name) {
-        if (name == null || name.isBlank()) return null;
-        return actions.get(name.trim().toLowerCase(Locale.ROOT));
+    public @Nullable ActionType action(@Nullable String name) {
+        return actionTypes.find(name).orElse(null);
     }
 
-    public @Nullable ConditionType condition(String name) {
-        if (name == null || name.isBlank()) return null;
-        return conditions.get(name.trim().toLowerCase(Locale.ROOT));
+    public @Nullable ConditionType condition(@Nullable String name) {
+        return conditionTypes.find(name).orElse(null);
     }
 
-    public boolean hasAction(String name) {
-        return action(name) != null;
+    public boolean hasAction(@Nullable String name) {
+        return actionTypes.contains(name);
     }
 
-    public boolean hasCondition(String name) {
-        return condition(name) != null;
+    public boolean hasCondition(@Nullable String name) {
+        return conditionTypes.contains(name);
     }
 
     public Map<String, ActionType> actions() {
-        return Collections.unmodifiableMap(new LinkedHashMap<>(actions));
+        return actionTypes.asMap();
     }
 
     public Map<String, ConditionType> conditions() {
-        return Collections.unmodifiableMap(new LinkedHashMap<>(conditions));
+        return conditionTypes.asMap();
     }
 
     public void targetResolver(TargetResolver resolver) {
@@ -141,36 +159,26 @@ public final class ActionRegistry {
     }
 
     public Action compile(@Nullable String raw) {
-        if (raw == null || raw.isBlank()) {
-            return Action.NOOP;
-        }
+        if (raw == null || raw.isBlank()) return Action.NOOP;
         String trimmed = raw.trim();
         int colon = trimmed.indexOf(':');
         if (colon > 0) {
-            String name = trimmed.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+            String name = trimmed.substring(0, colon).trim();
             String payload = trimmed.substring(colon + 1).trim();
-            ActionType type = actions.get(name);
-            if (type == null) return Action.NOOP;
-            Action compiled = type.compiler().apply(payload);
+            Action compiled = actionBuilder.build(name, payload).orElse(null);
             return compiled != null ? compiled : Action.NOOP;
         }
-        ActionType bare = actions.get(trimmed.toLowerCase(Locale.ROOT));
-        if (bare != null) {
-            Action compiled = bare.compiler().apply("");
-            return compiled != null ? compiled : Action.NOOP;
-        }
-        return Action.NOOP;
+        Action bare = actionBuilder.build(trimmed, "").orElse(null);
+        return bare != null ? bare : Action.NOOP;
     }
 
     public List<Action> compileAll(@Nullable List<String> lines) {
-        if (lines == null || lines.isEmpty()) {
-            return List.of();
-        }
+        if (lines == null || lines.isEmpty()) return List.of();
         return lines.stream().map(this::compile).toList();
     }
 
     public ConditionExpr compileCondition(@Nullable Object expression) {
-        return ConditionExpr.compileObject(expression, conditions);
+        return ConditionExpr.compileObject(expression, conditionTypes.asMap());
     }
 
     public ReactionPlan compilePlan(@Nullable List<ReactionSpec> specs) {

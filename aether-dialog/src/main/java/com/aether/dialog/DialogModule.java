@@ -16,5 +16,9 @@ public final class DialogModule {
                 new DeclarativeDialogHost(plugin, path, messages, policy, namespace));
     }
 
+    public static ConfigPhaseDialogSupport configPhase(Plugin plugin) {
+        return AetherServiceHub.forPlugin(plugin).track(plugin, new ConfigPhaseDialogSupport(plugin));
+    }
+
     private DialogModule() {}
 }

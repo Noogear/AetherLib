@@ -1,10 +1,7 @@
 package com.aether.dialog;
 
 import com.aether.dialog.FormValidationPipeline.InputLimits;
-import com.aether.dialog.FormValidationPipeline.Kind;
-import com.aether.dialog.FormValidationPipeline.Wire;
 import com.aether.dialog.ast.DialogSpec.*;
-import com.aether.text.TagArgs;
 import io.papermc.paper.dialog.Dialog;
 import io.papermc.paper.dialog.DialogResponseView;
 import io.papermc.paper.registry.RegistryAccess;
@@ -15,11 +12,17 @@ import io.papermc.paper.registry.data.dialog.DialogBase.DialogAfterAction;
 import io.papermc.paper.registry.data.dialog.action.DialogAction;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
 import io.papermc.paper.registry.data.dialog.input.DialogInput;
-import io.papermc.paper.registry.data.dialog.input.SingleOptionDialogInput.OptionEntry;
-import io.papermc.paper.registry.data.dialog.input.TextDialogInput.MultilineOptions;
 import io.papermc.paper.registry.data.dialog.type.DialogType;
 import io.papermc.paper.registry.keys.tags.DialogTagKeys;
 import io.papermc.paper.registry.set.RegistrySet;
+import net.kyori.adventure.audience.Audience;
+import net.kyori.adventure.key.Key;
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickCallback;
+import net.kyori.adventure.text.event.ClickEvent;
+import net.kyori.adventure.text.minimessage.tag.Tag;
+import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
+
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -29,15 +32,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
-import net.kyori.adventure.audience.Audience;
-import net.kyori.adventure.key.Key;
-import net.kyori.adventure.text.Component;
-import net.kyori.adventure.text.event.ClickCallback;
-import net.kyori.adventure.text.event.ClickEvent;
-import net.kyori.adventure.text.minimessage.tag.Tag;
-import net.kyori.adventure.text.minimessage.tag.resolver.TagResolver;
-import org.bukkit.Material;
-import org.bukkit.inventory.ItemStack;
 
 final class PaperDialogRenderer {
     record Rendered(DialogBase base, DialogType type, boolean hasTextInput) {
@@ -56,9 +50,9 @@ final class PaperDialogRenderer {
     private final List<DialogBody> body = new ArrayList<>();
     private final Set<String> wireKeys = new HashSet<>();
     private final Map<String, List<Map<String, Object>>> rows = new HashMap<>();
-    private final Map<String, List<DialogRegistry.Option>> choices = new HashMap<>();
     private final Map<String, Object> pagination = new HashMap<>();
     private final Map<String, Object> draft;
+    private final PaperDialogInputRenderer inputRenderer;
     private boolean textInput;
     private boolean hasNative;
     private boolean hasCallback;
@@ -79,7 +73,18 @@ final class PaperDialogRenderer {
         this.cachedCallbackOptions = view == null ? null : ClickCallback.Options.builder()
                 .uses(1).lifetime(context.compiled.spec().options().lifetime()).build();
         this.draft = context.session == null ? Map.of() : context.session.draft;
+        this.inputRenderer = new PaperDialogInputRenderer(this);
     }
+
+    DialogRegistry registry() { return registry; }
+    DialogActionContext context() { return context; }
+    Locale locale() { return locale; }
+    List<DialogInput> inputs() { return inputs; }
+    List<InputLimits> limits() { return limits; }
+    List<DialogBody> body() { return body; }
+    Set<String> wireKeys() { return wireKeys; }
+    Map<String, Object> draft() { return draft; }
+    void markTextInput() { this.textInput = true; }
 
     Rendered render(String pageId) {
         var spec = context.compiled.spec();
@@ -88,7 +93,7 @@ final class PaperDialogRenderer {
         if (context.session != null && !nested) context.session.optionLabels.clear();
         preloadPagination(page);
         page.inputs().forEach(input -> wireKeys.add(input.field().key()));
-        page.inputs().forEach(this::input);
+        page.inputs().forEach(inputRenderer::renderInput);
         if (context.session != null && context.session.error != null) {
             body.add(DialogBody.plainMessage(text(options.errorFormat(), Map.of("error", context.session.error)), 200));
         }
@@ -128,9 +133,7 @@ final class PaperDialogRenderer {
 
     private <T> void preloadExtensionSources(CompiledDialog.Extension<T> extension) {
         if (extension == null) return;
-        for (var source : extension.contributor().dataSources(extension.layout())) {
-            pageRows(source);
-        }
+        for (var source : extension.contributor().dataSources(extension.layout())) pageRows(source);
     }
 
     private DialogAfterAction after(After requested) {
@@ -162,12 +165,12 @@ final class PaperDialogRenderer {
                 for (var candidate : page.buttons()) {
                     var selected = variant(candidate, candidate.variants(), Map.of());
                     if (selected.source() == null) {
-                        var button = button(candidate, Map.of());
-                        if (button != null) actions.add(button);
+                        var btn = button(candidate, Map.of());
+                        if (btn != null) actions.add(btn);
                     } else {
                         for (var row : pageRows(selected.source())) {
-                            var button = button(candidate, row);
-                            if (button != null) actions.add(button);
+                            var btn = button(candidate, row);
+                            if (btn != null) actions.add(btn);
                         }
                     }
                 }
@@ -197,12 +200,12 @@ final class PaperDialogRenderer {
                     dialogs.addAll(tag.resolve(paperRegistry));
                 }
                 case DIALOG -> {
-                    var nested = snapshot.dialogs().get(reference.id());
-                    var nestedContext = new DialogActionContext(context.manager, context.session, nested,
+                    var nestedSpec = snapshot.dialogs().get(reference.id());
+                    var nestedCtx = new DialogActionContext(context.manager, context.session, nestedSpec,
                             context.player(), context.submission(), Map.of());
-                    if (allows(nested.spec().gate(), nestedContext)) {
-                        dialogs.add(new PaperDialogRenderer(registry, snapshot, nestedContext, locale, view, true)
-                                .render(nested.spec().options().defaultPage()).dialog());
+                    if (allows(nestedSpec.spec().gate(), nestedCtx)) {
+                        dialogs.add(new PaperDialogRenderer(registry, snapshot, nestedCtx, locale, view, true)
+                                .render(nestedSpec.spec().options().defaultPage()).dialog());
                     }
                 }
             }
@@ -219,18 +222,18 @@ final class PaperDialogRenderer {
         var node = variant(original, original.variants(), row);
         if (!allows(node.gate(), withRow(row))) return null;
         var plan = context.compiled.button(node);
-        var button = ActionButton.builder(text(node.label(), row)).width(node.width());
-        if (node.tooltip() != null) button.tooltip(text(node.tooltip(), row));
+        var btn = ActionButton.builder(text(node.label(), row)).width(node.width());
+        if (node.tooltip() != null) btn.tooltip(text(node.tooltip(), row));
         if (plan.nativeAction() != null) {
             hasNative = true;
-            button.action(plan.nativeAction().create(context.player(), locale, registry.messages(), key -> resolve(key, row)));
+            btn.action(plan.nativeAction().create(context.player(), locale, registry.messages(), key -> resolve(key, row)));
         } else if (view != null) {
             hasCallback = true;
-            button.action(DialogAction.customClick((response, audience) -> click(response, audience, node.validate(),
+            btn.action(DialogAction.customClick((response, audience) -> click(response, audience, node.validate(),
                             node.cancel(), original.gate(), node.gate(), plan, row, null, null),
                     callbackOptions()));
         }
-        return button.build();
+        return btn.build();
     }
 
     private ClickCallback.Options callbackOptions() {
@@ -264,20 +267,20 @@ final class PaperDialogRenderer {
                         var visible = pageRows(resolved.source());
                         var content = Component.text();
                         if (visible.isEmpty()) content.append(text(resolved.emptyText(), values));
-                        for (int index = 0; index < visible.size(); index++) {
-                            if (index > 0) content.append(Component.text(resolved.join()));
-                            content.append(text(resolved.template(), visible.get(index)));
+                        for (int i = 0; i < visible.size(); i++) {
+                            if (i > 0) content.append(Component.text(resolved.join()));
+                            content.append(text(resolved.template(), visible.get(i)));
                         }
                         body.add(DialogBody.plainMessage(content.build(), resolved.width()));
                     }
                 }
                 case Include include -> {
                     Map<String, Object> parameters = new LinkedHashMap<>(values);
-                    include.params().forEach((key, template) -> parameters.put(key, plain(template, values)));
+                    include.params().forEach((key, tpl) -> parameters.put(key, plain(tpl, values)));
                     append(snapshot.templates().get(include.id()), parameters);
                 }
                 case ItemBody item -> {
-                    var rendered = item(item, values);
+                    var rendered = inputRenderer.renderItem(item, values);
                     if (rendered != null) body.add(rendered);
                 }
                 case ExtensionBody extension -> body.addAll(renderExtension(context.compiled.extension(extension), values));
@@ -308,9 +311,7 @@ final class PaperDialogRenderer {
         @Override public org.bukkit.entity.Player player() { return context.player(); }
         @Override public Locale locale() { return locale; }
         @Override public String plain(DialogTemplate template) { return PaperDialogRenderer.this.plain(template, row); }
-        @Override public boolean allows(String permission, String condition) {
-            return allowsCondition(permission, condition);
-        }
+        @Override public boolean allows(String permission, String condition) { return allowsCondition(permission, condition); }
         @Override public boolean allowsCondition(String permission, Object conditionSpec) {
             if (permission != null && !permission.isEmpty() && (context.player() == null || !context.player().hasPermission(permission))) {
                 return false;
@@ -318,200 +319,26 @@ final class PaperDialogRenderer {
             if (conditionSpec == null) return true;
             var ctx = withRow(row);
             if (conditionSpec instanceof String expr) {
-                if (expr.isBlank()) return true;
-                var registered = registry.condition(expr);
-                return registered != null ? registered.test(ctx) : registry.compiledCondition(expr).test(ctx);
+                return expr.isBlank() || registry.compiledCondition(expr).test(ctx);
             }
             return registry.actionEngine().actions().compileCondition(conditionSpec).test(ctx);
         }
     }
 
-    private DialogBody item(ItemBody item, Map<String, Object> values) {
-        String reference = item.itemRef() == null ? "" : item.itemRef().raw();
-        Object candidate = resolve(reference.startsWith("{") && reference.endsWith("}")
-                ? reference.substring(1, reference.length() - 1) : reference, values);
-        ItemStack stack = candidate instanceof ItemStack supplied ? supplied : null;
-        if (stack == null && context.player() != null) {
-            stack = switch (item.slot()) {
-                case "mainhand" -> context.player().getInventory().getItemInMainHand();
-                case "offhand" -> context.player().getInventory().getItemInOffHand();
-                default -> null;
-            };
-        }
-        if ((stack == null || stack.isEmpty()) && item.display() != null) {
-            var messages = registry.messages();
-            java.util.function.UnaryOperator<String> expander = messages == null ? null
-                    : raw -> DialogTemplate.expandLang(raw, locale, messages, 0);
-            var vars = new LinkedHashMap<String, String>(withRow(values).variables());
-            TagResolver resolver = vars.isEmpty() ? TagResolver.empty() : TagArgs.fromMap(vars);
-            stack = context.compiled.item(item).renderLocalized(context.player(), context.player(), locale, null, expander, resolver);
-        }
-        if (stack != null && !stack.isEmpty()) {
-            try {
-                return itemBody(item, stack.clone(), values);
-            } catch (IllegalArgumentException | IllegalStateException invalid) {
-                // Strict Paper validation can reject server-supplied stacks.
-            }
-        }
-        if (item.emptyFallback().equalsIgnoreCase("hide")) return null;
-        Material fallback = Material.matchMaterial(item.emptyFallback());
-        if (fallback == null || fallback.isAir()) return null;
-        try {
-            return itemBody(item, ItemStack.of(fallback), values);
-        } catch (IllegalArgumentException | IllegalStateException invalid) {
-            return null;
-        }
-    }
-
-    private DialogBody itemBody(ItemBody item, ItemStack stack, Map<String, Object> row) {
-        var builder = DialogBody.item(stack).showDecorations(item.decorations()).showTooltip(item.tooltip())
-                .width(item.width()).height(item.height());
-        if (item.description() != null) builder.description(DialogBody.plainMessage(text(item.description(), row)));
-        return builder.build();
-    }
-
-    private void input(Input input) {
-        var field = input.field();
-        if (!allows(field.gate(), context)) return;
-        String key = field.key();
-        Component label = text(field.label(), Map.of());
-        switch (input) {
-            case TextInput node -> {
-                String initial = initial(key, node.initial());
-                int maxLength = node.maxLength();
-                if (node.lengthOverride() != null) {
-                    try {
-                        maxLength = Math.clamp(Integer.parseInt(plain(node.lengthOverride())), Math.max(1, node.minLength()), 32767);
-                    } catch (NumberFormatException ignored) {
-                        // Use the compiled default when a runtime provider has no length.
-                    }
-                }
-                if (initial.length() > maxLength) {
-                    int end = maxLength;
-                    if (Character.isHighSurrogate(initial.charAt(end - 1))) end--;
-                    initial = initial.substring(0, end);
-                }
-                var builder = DialogInput.text(key, label).width(field.width()).labelVisible(field.labelVisible())
-                        .initial(initial).maxLength(maxLength);
-                if (node.lines() != null || node.height() != null) builder.multiline(MultilineOptions.create(node.lines(), node.height()));
-                inputs.add(builder.build());
-                Object scale = node.scaleInput() == null ? null : context.value(unwrapToken(node.scale().raw()));
-                limits.add(FormValidationPipeline.text(node, maxLength, plain(node.expected()), plain(node.min()), plain(node.max()),
-                        plain(node.available()), node.scaleInput() == null ? plain(node.scale()) : null,
-                        scale instanceof Map<?, ?> table ? Map.copyOf(table) : Map.of()));
-                textInput = true;
-            }
-            case Toggle node -> {
-                inputs.add(DialogInput.bool(key, label).initial(Boolean.parseBoolean(initial(key, node.initial())))
-                        .onTrue(node.onTrue()).onFalse(node.onFalse()).build());
-                limits.add(FormValidationPipeline.toggle(field));
-            }
-            case Slider node -> {
-                Float min = number(plain(node.min()));
-                Float max = number(plain(node.max()));
-                if (min == null || max == null || min >= max) return;
-                Float initial = number(initial(key, node.initial()));
-                Float step = number(plain(node.step()));
-                if (step != null && step <= 0) step = null;
-                inputs.add(DialogInput.numberRange(key, label, min, max).width(field.width()).labelFormat(node.labelFormat())
-                        .initial(initial == null ? null : Math.clamp(initial, min, max)).step(step).build());
-                limits.add(FormValidationPipeline.slider(field, min, max, step));
-            }
-            case Select node -> {
-                var available = optionValues(node.options(), node.source());
-                if (available.isEmpty()) {
-                    if (node.errorOnEmpty()) {
-                        body.add(DialogBody.plainMessage(DialogMessages.resolveError(
-                                registry.messages(), context.player(), locale, field.error(), k -> resolve(k, Map.of())), 200));
-                        limits.add(new InputLimits(field, List.of(), _ -> {
-                            throw new IllegalArgumentException(DialogMessages.KEY_EMPTY_OPTIONS);
-                        }));
-                    }
-                    return;
-                }
-                if (context.session != null) {
-                    Map<String, Component> labelMap = new LinkedHashMap<>();
-                    available.forEach((id, choice) -> labelMap.put(id, choice.label()));
-                    context.session.optionLabels.put(key, Map.copyOf(labelMap));
-                }
-                var configured = initial(key, node.initial());
-                if (configured == null || !available.containsKey(configured)) {
-                    configured = available.values().stream().filter(Choice::initial).findFirst().map(Choice::id).orElse(null);
-                }
-                List<OptionEntry> entries = new ArrayList<>();
-                for (var choice : available.values()) entries.add(OptionEntry.create(choice.id(), choice.label(), choice.id().equals(configured)));
-                inputs.add(DialogInput.singleOption(key, label, entries).width(field.width()).labelVisible(field.labelVisible()).build());
-                limits.add(FormValidationPipeline.select(field, Set.copyOf(available.keySet())));
-            }
-            case MultiOption node -> {
-                var available = optionValues(node.options(), node.source());
-                if (available.isEmpty()) {
-                    if (node.min() > 0) {
-                        body.add(DialogBody.plainMessage(DialogMessages.resolveError(
-                                registry.messages(), context.player(), locale, field.error(), k -> resolve(k, Map.of())), 200));
-                        limits.add(new InputLimits(field, List.of(), _ -> {
-                            throw new IllegalArgumentException(DialogMessages.KEY_EMPTY_OPTIONS);
-                        }));
-                    }
-                    return;
-                }
-                List<Wire> wires = new ArrayList<>();
-                Object saved = draft.get(key);
-                int index = 0;
-                for (var option : available.values()) {
-                    String wire;
-                    do wire = key + "__" + index++;
-                    while (wireKeys.contains(wire));
-                    wireKeys.add(wire);
-                    wires.add(new Wire(wire, Kind.BOOLEAN));
-                    boolean initial = saved instanceof List<?> selected ? selected.contains(option.id()) : option.initial();
-                    inputs.add(DialogInput.bool(wire, option.label()).initial(initial).build());
-                }
-                limits.add(FormValidationPipeline.multi(field, List.copyOf(wires), List.copyOf(available.keySet()), node.min(), node.max()));
-            }
-        }
-        wireKeys.add(key);
-    }
-
-    private record Choice(String id, Component label, boolean initial) {}
-
-    private Map<String, Choice> optionValues(List<Option> constants, Source source) {
-        Map<String, Choice> result = new LinkedHashMap<>();
-        for (var option : constants) result.put(option.id(), new Choice(option.id(), text(option.label(), Map.of()), option.initial()));
-        if (source != null) {
-            for (var option : choices.computeIfAbsent(source.id(), id -> registry.options(id, context))) {
-                result.putIfAbsent(option.id(), new Choice(option.id(), option.label(), option.initial()));
-            }
-        }
-        return result;
-    }
-
-    private String initial(String key, DialogTemplate fallback) {
-        var value = draft.get(key);
-        return value == null ? plain(fallback) : value.toString();
-    }
-
-    private static String unwrapToken(String raw) {
-        if (raw.length() >= 3 && raw.charAt(0) == '{' && raw.charAt(raw.length() - 1) == '}') {
-            return raw.substring(1, raw.length() - 1);
-        }
-        return raw;
-    }
-
-    private static Float number(String raw) {
-        if (raw == null) return null;
-        try {
-            float result = Float.parseFloat(raw);
-            return Float.isFinite(result) ? result : null;
-        } catch (NumberFormatException ignored) {
-            return null;
+    private record PageSlice<T>(int page, int total, List<T> rows) {
+        static <T> PageSlice<T> project(List<T> rows, int perPage, int requestedPage) {
+            if (perPage < 1) throw new IllegalArgumentException("Page size must be positive");
+            int total = rows.isEmpty() ? 1 : 1 + (rows.size() - 1) / perPage;
+            int page = Math.clamp(requestedPage, 0, total - 1);
+            int start = page * perPage;
+            return new PageSlice<>(page, total, rows.subList(start, start + Math.min(perPage, rows.size() - start)));
         }
     }
 
     private List<Map<String, Object>> pageRows(Source source) {
         var all = rows.computeIfAbsent(source.id(), id -> registry.rows(id, context));
         int requested = context.session == null ? 0 : context.session.pages.getOrDefault(source.id(), 0);
-        var page = DialogPagination.project(all, source.perPage(), requested);
+        var page = PageSlice.project(all, source.perPage(), requested);
         if (context.session != null && page.page() != requested) context.session.pages.put(source.id(), page.page());
         pagination.put("page:" + source.id(), page.page() + 1);
         pagination.put("total_pages:" + source.id(), page.total());
@@ -527,21 +354,20 @@ final class PaperDialogRenderer {
     static boolean allows(Gate gate, DialogActionContext context) {
         if (gate == null) return true;
         if (!gate.permission().isEmpty() && (context.player() == null || !context.player().hasPermission(gate.permission()))) return false;
-        var test = context.manager == null ? null : context.manager.registry().condition(gate.expression());
-        return test == null ? gate.condition().test(context) : test.test(context);
+        return gate.condition().test(context);
     }
 
-    private DialogActionContext withRow(Map<String, Object> row) { return row.isEmpty() ? context : context.withRow(row); }
+    DialogActionContext withRow(Map<String, Object> row) { return row.isEmpty() ? context : context.withRow(row); }
 
-    private Object resolve(String key, Map<String, Object> values) {
+    Object resolve(String key, Map<String, Object> values) {
         if (values.containsKey(key)) return values.get(key);
         if (key.startsWith("row.")) return values.get(key.substring(4));
         var pageValue = pagination.get(key);
         return pageValue == null ? context.value(key) : pageValue;
     }
 
-    private String plain(DialogTemplate template) { return plain(template, Map.of()); }
-    private String plain(DialogTemplate template, Map<String, Object> row) {
+    String plain(DialogTemplate template) { return plain(template, Map.of()); }
+    String plain(DialogTemplate template, Map<String, Object> row) {
         return template == null ? null : template.plain(context.player(), locale, registry.messages(), key -> resolve(key, row));
     }
 
@@ -553,16 +379,14 @@ final class PaperDialogRenderer {
 
     private TagResolver inlineResolver(Map<String, Object> row) {
         Map<InlineBinding, Tag> resolved = new HashMap<>();
-        return TagResolver.resolver("dialog_click", (args, ctx) -> {
+        return TagResolver.resolver("dialog_click", (args, _) -> {
             String action = args.popOr("Expected dialog action").value();
             String argument = args.hasNext() ? args.pop().value() : "";
             String label = args.hasNext() ? args.pop().value() : null;
             return resolved.computeIfAbsent(new InlineBinding(action, argument, label), binding -> {
                 var click = inlineClick(row, binding.action(), plain(DialogTemplate.cached(binding.argument()), row));
                 if (binding.label() == null) {
-                    return Tag.styling(style -> {
-                        if (click != null) style.clickEvent(click);
-                    });
+                    return Tag.styling(style -> { if (click != null) style.clickEvent(click); });
                 }
                 Component renderedLabel = text(DialogTemplate.cached(binding.label()), row);
                 return Tag.inserting(click == null ? renderedLabel : renderedLabel.clickEvent(click));
@@ -570,10 +394,8 @@ final class PaperDialogRenderer {
         });
     }
 
-    private Component text(DialogTemplate template, Map<String, Object> row) {
+    Component text(DialogTemplate template, Map<String, Object> row) {
         var inline = template.raw().contains("<dialog_click:") ? inlineResolver(row) : TagResolver.empty();
-        var text = template.component(context.player(), locale, registry.messages(), key -> resolve(key, row), inline);
-        var decorator = registry.decorator(context.compiled.spec().id());
-        return decorator == null ? text : decorator.decorate(withRow(row), text);
+        return template.component(context.player(), locale, registry.messages(), key -> resolve(key, row), inline);
     }
 }

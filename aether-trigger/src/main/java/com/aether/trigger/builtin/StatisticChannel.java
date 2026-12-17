@@ -4,13 +4,9 @@ import com.aether.action.meta.ParamSpec;
 import com.aether.action.meta.ParamType;
 import com.aether.item.RegistryKeys;
 import com.aether.trigger.bus.FactExtractor;
-import com.aether.trigger.bus.MutableSignal;
 import com.aether.trigger.bus.TriggerChannelRegistrar;
 import com.aether.trigger.meta.TriggerType;
-import org.bukkit.Statistic;
-import org.bukkit.entity.Player;
 import org.bukkit.event.player.PlayerStatisticIncrementEvent;
-import org.jetbrains.annotations.Nullable;
 
 import java.util.Map;
 import java.util.Set;
@@ -24,55 +20,16 @@ public final class StatisticChannel {
     private static final Set<String> KEYS = Set.of(
             "statistic", "material", "entity", "new_value", "value", "world", "x", "y", "z");
 
-    private static final FactExtractor<PlayerStatisticIncrementEvent> EXTRACTOR = new FactExtractor<>() {
-        @Override
-        public @Nullable Object raw(PlayerStatisticIncrementEvent event, MutableSignal signal, String key) {
-            Player player = event.getPlayer();
-            return switch (key) {
-                case "statistic" -> event.getStatistic();
-                case "material" -> event.getMaterial();
-                case "entity" -> event.getEntityType();
-                case "new_value", "value" -> event.getNewValue();
-                case "world" -> player.getWorld();
-                case "x" -> player.getX();
-                case "y" -> player.getY();
-                case "z" -> player.getZ();
-                default -> null;
-            };
-        }
-
-        @Override
-        public double numeric(PlayerStatisticIncrementEvent event, MutableSignal signal, String key) {
-            Player player = event.getPlayer();
-            return switch (key) {
-                case "new_value", "value" -> event.getNewValue();
-                case "x" -> player.getX();
-                case "y" -> player.getY();
-                case "z" -> player.getZ();
-                default -> Double.NaN;
-            };
-        }
-
-        @Override
-        public @Nullable String string(PlayerStatisticIncrementEvent event, MutableSignal signal, String key) {
-            return switch (key) {
-                case "statistic" -> {
-                    Statistic stat = event.getStatistic();
-                    yield RegistryKeys.statisticName(stat);
-                }
-                case "new_value", "value" -> Integer.toString(event.getNewValue());
-                case "x" -> Integer.toString((int) Math.floor(event.getPlayer().getX()));
-                case "y" -> Integer.toString((int) Math.floor(event.getPlayer().getY()));
-                case "z" -> Integer.toString((int) Math.floor(event.getPlayer().getZ()));
-                default -> RegistryKeys.format(raw(event, signal, key));
-            };
-        }
-
-        @Override
-        public Set<String> keys() {
-            return KEYS;
-        }
-    };
+    private static final FactExtractor<PlayerStatisticIncrementEvent> EXTRACTOR =
+            VanillaTriggerExtractors.MapFactExtractor.<PlayerStatisticIncrementEvent>builder(KEYS)
+                    .actorLoc(PlayerStatisticIncrementEvent::getPlayer)
+                    .raw("statistic", (e, _) -> e.getStatistic())
+                    .str("statistic", (e, _) -> RegistryKeys.statisticName(e.getStatistic()))
+                    .raw("material", (e, _) -> e.getMaterial())
+                    .raw("entity", (e, _) -> e.getEntityType())
+                    .intFact("new_value", (e, _) -> e.getNewValue())
+                    .intFact("value", (e, _) -> e.getNewValue())
+                    .build();
 
     private StatisticChannel() {}
 

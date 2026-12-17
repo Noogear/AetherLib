@@ -3,6 +3,7 @@ package com.aether.trigger.meta;
 import com.aether.action.ActionKeys;
 import com.aether.action.meta.ParamSpec;
 import com.aether.action.meta.ParamType;
+import com.aether.registry.SchemaDescriptor;
 import com.aether.trigger.filter.AntiAbuseGuard;
 import org.bukkit.NamespacedKey;
 import org.jetbrains.annotations.Nullable;
@@ -24,7 +25,10 @@ public record TriggerType(
         List<ParamSpec> extraParams,
         Map<String, String> exposedFacts,
         List<AntiAbuseGuard.Rule> antiAbuseGuards
-) {
+) implements SchemaDescriptor.Described {
+    private static final Set<String> NUMERIC_FACTS = Set.of(
+            "x", "y", "z", "amount", "level", "new_value", "value", "damage", "exp", "count", "tier"
+    );
     public static final List<String> MODE_INCREMENTAL = List.of("INCREMENTAL");
     public static final List<String> MODE_ALL = List.of("INCREMENTAL", "STATEFUL_BOOL", "STATEFUL_VALUE");
     public static final List<String> MODE_STATEFUL = List.of("STATEFUL_BOOL", "STATEFUL_VALUE");
@@ -117,11 +121,49 @@ public record TriggerType(
         );
     }
 
+    @Override
+    public SchemaDescriptor schema() {
+        List<SchemaDescriptor.FieldDescriptor> fields = new ArrayList<>(subjectParams.size() + extraParams.size());
+        for (ParamSpec p : subjectParams) fields.add(p.toFieldDescriptor());
+        for (ParamSpec p : extraParams) fields.add(p.toFieldDescriptor());
+        return SchemaDescriptor.builder(idString())
+                .category(category)
+                .owner(ownerPlugin)
+                .fields(fields)
+                .meta("ownerPlugin", ownerPlugin)
+                .meta("supportedModes", supportedModes)
+                .meta("subjectParams", subjectParams.stream().map(ParamSpec::toManifestMap).toList())
+                .meta("extraParams", extraParams.stream().map(ParamSpec::toManifestMap).toList())
+                .meta("exposedFacts", exposedFacts)
+                .meta("antiAbuseGuards", serializeGuards())
+                .build();
+    }
+
+    public Map<String, Object> toManifestMap() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("id", idString());
+        m.put("ownerPlugin", ownerPlugin);
+        m.put("category", category);
+        m.put("supportedModes", supportedModes);
+        m.put("subjectParams", subjectParams.stream().map(ParamSpec::toManifestMap).toList());
+        m.put("extraParams", extraParams.stream().map(ParamSpec::toManifestMap).toList());
+        m.put("exposedFacts", exposedFacts);
+        m.put("antiAbuseGuards", serializeGuards());
+        return m;
+    }
+
+    private List<Map<String, Object>> serializeGuards() {
+        return antiAbuseGuards.stream().map(rule -> {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("guard", rule.guard().name());
+            m.put("configKey", rule.guard().configKey());
+            m.put("defaultEnabled", rule.defaultEnabled());
+            return m;
+        }).toList();
+    }
+
     private static String inferFactType(String key) {
-        return switch (key) {
-            case "x", "y", "z", "amount", "level", "new_value", "value", "damage", "exp", "count", "tier" -> "number";
-            default -> "string";
-        };
+        return NUMERIC_FACTS.contains(key) ? "number" : "string";
     }
 
     public static final class Builder {

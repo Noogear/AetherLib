@@ -1,6 +1,8 @@
 package com.aether.dialog;
 
 import com.aether.config.codec.CodecRegistry;
+import com.aether.config.core.ConfigManager;
+import com.aether.config.core.DeclarativePackLoader;
 import com.aether.config.diagnostic.ConfigDiagnostics;
 import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.node.SourceSpan;
@@ -11,16 +13,16 @@ import com.aether.dialog.ast.DialogSpec.Body;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 
 public final class DialogDirectoryLoader {
     private final YamlFormat yaml = YamlFormat.create();
     private final CodecRegistry codecs = CodecRegistry.defaults();
+    private final DeclarativePackLoader<DialogSpec> packLoader = new DeclarativePackLoader<>(
+            ConfigManager.builder().format(yaml).build(), "dialogs");
     private final DialogParser parser;
 
     public DialogDirectoryLoader(DialogParser parser) {
@@ -30,15 +32,18 @@ public final class DialogDirectoryLoader {
     public record Result(Map<String, DialogSpec> dialogs, Map<String, List<Body>> templates,
                          ConfigDiagnostics diagnostics) {}
 
+    public DialogSpec parseDraft(String id, String rawYaml) {
+        return packLoader.parseDraft(id, rawYaml, parser::parse);
+    }
+
     public Result load(Path directory) {
         Map<String, DialogSpec> dialogs = new LinkedHashMap<>();
         Map<String, List<Body>> templates = new LinkedHashMap<>();
         var diagnostics = new ConfigDiagnostics();
-        try (var paths = Files.walk(directory)) {
-            for (var path : (Iterable<Path>) paths.filter(file -> Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
-                    .filter(DialogDirectoryLoader::isYaml).sorted()::iterator) {
+        try {
+            for (var path : packLoader.scanYamlFiles(directory)) {
                 String relative = directory.relativize(path).toString().replace('\\', '/');
-                String id = relative.substring(0, relative.lastIndexOf('.'));
+                String id = DeclarativePackLoader.stripExtension(relative);
                 try (var reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
                     var node = yaml.parse(path.toString(), reader, diagnostics);
                     var section = ConfigSection.ofNode(path.toString(), "", node, diagnostics, codecs);
@@ -59,10 +64,5 @@ public final class DialogDirectoryLoader {
             diagnostics.error(DiagnosticCategory.IO, SourceSpan.ofSource(directory.toString()), "", exception.getMessage());
         }
         return new Result(Map.copyOf(dialogs), Map.copyOf(templates), diagnostics);
-    }
-
-    private static boolean isYaml(Path path) {
-        String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
-        return name.endsWith(".yml") || name.endsWith(".yaml");
     }
 }

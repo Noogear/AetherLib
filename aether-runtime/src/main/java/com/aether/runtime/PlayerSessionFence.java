@@ -72,7 +72,7 @@ public final class PlayerSessionFence {
         return CompletableFuture.allOf(pendingSaves.values().toArray(CompletableFuture[]::new));
     }
 
-    public int pendingSaveCount() {
+    int pendingSaveCount() {
         return pendingSaves.size();
     }
 

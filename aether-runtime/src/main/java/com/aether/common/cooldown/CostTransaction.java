@@ -65,63 +65,6 @@ public final class CostTransaction {
         this.refundOnMiss = refundOnMiss;
     }
 
-    /** Zero-map overload backed directly by a dense resource slot array. */
-    public static <S> ReserveOutcome reserveSlots(
-            double[] resourceSlots,
-            SlotCostSpec<S>[] costs,
-            double[] evaluatedAmounts,
-            ChargeCooldownStore cooldownStore,
-            @Nullable String cooldownKey,
-            int maxCharges,
-            long rechargeMs,
-            long nowMs,
-            boolean refundOnMiss
-    ) {
-        ChargeCooldownStore.Bucket bucket = null;
-        boolean hasCd = cooldownKey != null && rechargeMs > 0L;
-        if (hasCd) {
-            bucket = cooldownStore.prepareBucket(cooldownKey, maxCharges, rechargeMs, nowMs);
-            if (bucket != null && bucket.charges <= 0) {
-                return ReserveOutcome.fail(new ReserveFailure(ReserveFailure.Reason.ON_COOLDOWN, cooldownKey, Math.max(0L, bucket.nextRechargeAtMs - nowMs)));
-            }
-        }
-        int len = costs.length;
-        int[] indices = null;
-        double[] amounts = null;
-        int count = 0;
-        if (len > 0) {
-            for (int i = 0; i < len; i++) {
-                double needed = evaluatedAmounts[i];
-                if (needed <= 0.0) continue;
-                int slot = costs[i].slot();
-                double have = (slot >= 0 && slot < resourceSlots.length) ? resourceSlots[slot] : 0.0;
-                if (have + 1e-9 < needed) {
-                    return ReserveOutcome.fail(new ReserveFailure(ReserveFailure.Reason.INSUFFICIENT_RESOURCE, costs[i].resourceId(), 0L));
-                }
-            }
-            for (int i = 0; i < len; i++) {
-                double needed = evaluatedAmounts[i];
-                if (needed <= 0.0) continue;
-                int slot = costs[i].slot();
-                if (slot < 0 || slot >= resourceSlots.length) continue;
-                if (indices == null) {
-                    indices = new int[len];
-                    amounts = new double[len];
-                }
-                resourceSlots[slot] = Math.max(0.0, resourceSlots[slot] - needed);
-                indices[count] = slot;
-                amounts[count] = needed;
-                count++;
-            }
-        }
-        ChargeCooldownStore.Snapshot backup = hasCd
-                ? cooldownStore.consumePrepared(cooldownKey, bucket, maxCharges, rechargeMs, nowMs)
-                : null;
-        return ReserveOutcome.success(new CostTransaction(
-                null, Map.of(), resourceSlots, indices, amounts, count, cooldownStore, cooldownKey, backup, refundOnMiss
-        ));
-    }
-
     public static ReserveOutcome reserve(
             Map<String, Double> resourcePool,
             Map<String, Double> requiredResources,

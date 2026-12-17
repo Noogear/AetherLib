@@ -15,7 +15,6 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
-import java.util.function.Predicate;
 import net.kyori.adventure.text.Component;
 
 public final class DialogRegistry {
@@ -26,10 +25,8 @@ public final class DialogRegistry {
     private final ConcurrentMap<String, Function<DialogActionContext, List<Map<String, Object>>>> sources = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Function<DialogActionContext, List<Option>>> options = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Function<DialogActionContext, String>> validators = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, Predicate<DialogActionContext>> conditions = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, com.aether.action.ConditionExpr> compiledConditions = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, DialogBodyContributor<?>> contributors = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, DialogTextDecorator> decorators = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, DialogSubmission> recordProbes = new ConcurrentHashMap<>();
     private final MessageBundle messages;
     private final java.util.Set<String> required = ConcurrentHashMap.newKeySet();
@@ -103,19 +100,6 @@ public final class DialogRegistry {
     boolean hasOptionSource(String id) { return options.containsKey(id); }
     Map<String, DialogSubmission> recordProbes() { return recordProbes; }
 
-    public io.papermc.paper.dialog.Dialog bakeStatic(String id, java.util.Locale locale) {
-        var snapshot = current;
-        var dialog = snapshot.dialogs().get(id);
-        if (dialog == null || dialog.tier() != CompiledDialog.Tier.STATIC_DIALOG || decorator(id) != null) {
-            throw new IllegalArgumentException("Expected a static dialog: " + id);
-        }
-        return dialog.localized(locale, () -> {
-            var context = new DialogActionContext(null, null, dialog, null, DialogSubmission.EMPTY, Map.of());
-            return new PaperDialogRenderer(this, snapshot, context, locale, null)
-                    .render(dialog.spec().options().defaultPage()).dialog();
-        });
-    }
-
     public io.papermc.paper.dialog.Dialog preview(String id, org.bukkit.entity.Player player,
                                                   java.util.Locale locale, Map<String, ?> variables) {
         var snapshot = current;
@@ -135,17 +119,7 @@ public final class DialogRegistry {
             Map<String, ?> variables
     ) {
         String safeId = (id == null || id.isBlank()) ? "studio_preview" : id.trim();
-        String source = "preview:" + safeId;
-        var diagnostics = new ConfigDiagnostics();
-        var node = com.aether.config.yaml.YamlFormat.create().parse(source, new java.io.StringReader(yamlContent == null ? "" : yamlContent), diagnostics);
-        if (diagnostics.hasErrors()) {
-            throw new IllegalArgumentException(diagnostics.formatAll());
-        }
-        var section = com.aether.config.view.ConfigSection.ofNode(source, "", node, diagnostics, com.aether.config.codec.CodecRegistry.defaults());
-        var spec = new DialogParser(actionEngine.actions()).parse(safeId, section);
-        if (diagnostics.hasErrors()) {
-            throw new IllegalArgumentException(diagnostics.formatAll());
-        }
+        var spec = loader.parseDraft(safeId, yamlContent == null ? "" : yamlContent);
         var snapshot = current;
         var compiled = new CompiledDialog(spec, snapshot.templates(), this);
         var session = new DialogSessionManager.Session(player, compiled, variables == null ? Map.of() : variables, null, null, false);
@@ -161,10 +135,8 @@ public final class DialogRegistry {
         DialogBodyContributor<?> local = contributors.get(id);
         return local != null ? local : GLOBAL_CONTRIBUTORS.get(id);
     }
-    DialogTextDecorator decorator(String id) { return decorators.get(id); }
     Function<DialogActionContext, ActionResult> action(String id) { return actions.get(id); }
     Function<DialogActionContext, String> validator(String id) { return validators.get(id); }
-    Predicate<DialogActionContext> condition(String id) { return conditions.get(id); }
 
     com.aether.action.ConditionExpr compiledCondition(String expr) {
         if (expr == null || expr.isEmpty()) return com.aether.action.ConditionExpr.ALWAYS_TRUE;
@@ -189,24 +161,12 @@ public final class DialogRegistry {
         return register(actions, id, action);
     }
 
-    public AutoCloseable registerClickBinder(String id, DialogClickBinder binder) {
-        return registerActionHandle(id, context -> binder.click(context, context.variable("row.argument")));
-    }
-
-    public AutoCloseable registerTextDecorator(String id, DialogTextDecorator decorator) {
-        return register(decorators, id, decorator);
-    }
-
     public AutoCloseable registerDataSourceHandle(String id, Function<DialogActionContext, List<Map<String, Object>>> source) {
         return register(sources, id, source);
     }
 
     public AutoCloseable registerOptionSourceHandle(String id, Function<DialogActionContext, List<Option>> source) {
         return register(options, id, source);
-    }
-
-    public AutoCloseable registerConditionHandle(String id, Predicate<DialogActionContext> condition) {
-        return register(conditions, id, condition);
     }
 
     public AutoCloseable registerValidatorHandle(String id, Function<DialogActionContext, String> validator) {

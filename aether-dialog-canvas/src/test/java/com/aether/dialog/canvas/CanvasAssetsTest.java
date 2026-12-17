@@ -115,9 +115,9 @@ class CanvasAssetsTest {
 
         var sheet = new NineSliceSheet(new BufferedImage(24, 24, BufferedImage.TYPE_INT_ARGB), 8, 8, 8, 8);
         assertThrows(IllegalArgumentException.class, () -> sheet.sliceTiles(4));
-        var schemas = com.aether.dialog.DialogSchemaRegistry.defaults();
+        var schemas = com.aether.dialog.element.DialogElementTypes.defaults();
         CanvasBodyContributor.registerSchemas(schemas);
-        assertFalse(schemas.properties("body.canvas").isEmpty());
+        assertFalse(schemas.allSchemas().get("body.canvas").fields().isEmpty());
     }
 
     @Test void preservesObjectComponentsInPixelMetricsAndRendersNativeHeadItemAndSprite() throws Exception {

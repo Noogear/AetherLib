@@ -24,7 +24,7 @@ final class GuiActionTypes {
                 ParamSpec.string("name", true),
                 ParamSpec.string("timeout", false)));
         registry.registerIdempotent(ActionType.noArg(ActionKeys.of(NAMESPACE, "clear_state"), ActionRole.STATE, ctx -> {
-            if (ctx instanceof GuiReactionCompiler.GuiEvalContext gui) {
+            if (ctx instanceof GuiEvalContext gui) {
                 GuiReactionCompiler.clearState(gui.click);
             }
             return ActionResult.CONTINUE;
@@ -38,7 +38,7 @@ final class GuiActionTypes {
         String tabId = tokens.size() > 1 ? tokens.get(0) : null;
         String targetKey = tokens.size() > 1 ? tokens.get(1) : tokens.get(0);
         return ctx -> {
-            if (!(ctx instanceof GuiReactionCompiler.GuiEvalContext gui)) return ActionResult.SKIPPED;
+            if (!(ctx instanceof GuiEvalContext gui)) return ActionResult.SKIPPED;
             Tab raw = gui.session.tab(tabId);
             if (raw == null) return ActionResult.SKIPPED;
             Object cur = raw.selected().get();
@@ -72,7 +72,7 @@ final class GuiActionTypes {
         }
         int seconds = timeout;
         return ctx -> {
-            if (!(ctx instanceof GuiReactionCompiler.GuiEvalContext gui) || gui.click == null
+            if (!(ctx instanceof GuiEvalContext gui) || gui.click == null
                     || gui.click.window() == null || !gui.click.window().isOpen()) {
                 return ActionResult.SKIPPED;
             }

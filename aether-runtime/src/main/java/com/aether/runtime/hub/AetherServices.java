@@ -1,5 +1,6 @@
 package com.aether.runtime.hub;
 
+import com.aether.registry.RegistrationHandle;
 import org.bukkit.Bukkit;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.EventPriority;
@@ -30,11 +31,9 @@ public final class AetherServices implements Listener {
      */
     public static final class ServiceRef<T> {
         private final Class<T> type;
-        private final Slot slot;
 
         private ServiceRef(Class<T> type) {
             this.type = type;
-            this.slot = CACHE.get(type);
         }
 
         public @Nullable T get() {
@@ -115,7 +114,7 @@ public final class AetherServices implements Listener {
      * Registers a service provider into Bukkit's {@code ServicesManager} and returns a
      * deterministic {@link AutoCloseable} handle that unregisters it and invalidates the cache.
      */
-    public static <T> AutoCloseable register(Plugin owner, Class<T> type, T implementation, ServicePriority priority) {
+    public static <T> RegistrationHandle register(Plugin owner, Class<T> type, T implementation, ServicePriority priority) {
         Objects.requireNonNull(owner, "owner");
         Objects.requireNonNull(type, "type");
         Objects.requireNonNull(implementation, "implementation");

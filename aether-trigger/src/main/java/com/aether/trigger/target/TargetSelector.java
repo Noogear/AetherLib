@@ -45,6 +45,24 @@ public final class TargetSelector implements TargetResolver {
         this.scheduler = host != null ? new AetherScheduler(host) : null;
     }
 
+    @FunctionalInterface
+    private interface SelectorHandler {
+        ActionResult handle(TargetSelector self, String argument, EvalContext source, Consumer<EvalContext> action);
+    }
+
+    private static final Set<String> NO_ARG_SELECTORS = Set.of("self", "target", "team", "island", "all");
+    private static final Set<String> REQUIRED_ARG_SELECTORS = Set.of("player", "world");
+    private static final Map<String, SelectorHandler> HANDLERS = Map.of(
+            "self", TargetSelector::handleSelf,
+            "target", TargetSelector::handleTarget,
+            "player", TargetSelector::handlePlayer,
+            "team", (s, arg, src, act) -> s.handleScope(ScopeType.TEAM, arg, src, act),
+            "island", (s, arg, src, act) -> s.handleScope(ScopeType.ISLAND, arg, src, act),
+            "world", TargetSelector::handleWorld,
+            "range", TargetSelector::handleRange,
+            "all", TargetSelector::handleAll
+    );
+
     /** Validates a static selector string (containing no runtime {@code {}}/{@code %%} placeholders). */
     public static void validateStatic(String selector) {
         if (selector == null || selector.isBlank()) {
@@ -55,17 +73,14 @@ public final class TargetSelector implements TargetResolver {
         int separator = trimmed.indexOf(':');
         String id = (separator < 0 ? trimmed : trimmed.substring(0, separator)).trim().toLowerCase(Locale.ROOT);
         String arg = separator < 0 ? "" : trimmed.substring(separator + 1).trim();
-        switch (id) {
-            case "self", "target", "team", "island", "all" -> {
-                if (!arg.isEmpty()) throw new IllegalArgumentException("Selector does not accept an argument: " + selector);
-            }
-            case "player", "world" -> {
-                if (arg.isEmpty()) throw new IllegalArgumentException("Selector requires an argument: " + selector);
-            }
-            case "range" -> {
-                if (parseRange(arg) == null) throw new IllegalArgumentException("Invalid range selector: " + selector);
-            }
-            default -> throw new IllegalArgumentException("Unknown target selector: " + selector);
+        if (NO_ARG_SELECTORS.contains(id)) {
+            if (!arg.isEmpty()) throw new IllegalArgumentException("Selector does not accept an argument: " + selector);
+        } else if (REQUIRED_ARG_SELECTORS.contains(id)) {
+            if (arg.isEmpty()) throw new IllegalArgumentException("Selector requires an argument: " + selector);
+        } else if ("range".equals(id)) {
+            if (parseRange(arg) == null) throw new IllegalArgumentException("Invalid range selector: " + selector);
+        } else {
+            throw new IllegalArgumentException("Unknown target selector: " + selector);
         }
     }
 
@@ -84,77 +99,78 @@ public final class TargetSelector implements TargetResolver {
         int separator = resolved.indexOf(':');
         String id = (separator < 0 ? resolved : resolved.substring(0, separator)).trim().toLowerCase(Locale.ROOT);
         String argument = separator < 0 ? "" : resolved.substring(separator + 1).trim();
-        switch (id) {
-            case "self" -> {
-                if (!argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
-                action.accept(source);
-                return ActionResult.CONTINUE;
-            }
-            case "target" -> {
-                if (!argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
-                var target = source.attachment(TriggerSignal.TARGET);
-                if (target != null) route(target, snapshot(source), action, _ -> true);
-                return ActionResult.CONTINUE;
-            }
-            case "player" -> {
-                if (argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
-                if (Bukkit.getServer() == null) return ActionResult.CONTINUE;
-                var target = Bukkit.getPlayerExact(argument);
-                if (target != null) route(target, snapshot(source), action, _ -> true);
-                return ActionResult.CONTINUE;
-            }
-            case "team", "island" -> {
-                if (!argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
-                ScopeType scopeType = id.equals("team") ? ScopeType.TEAM : ScopeType.ISLAND;
-                Player actor = source.player();
-                if (actor == null || Bukkit.getServer() == null) return ActionResult.CONTINUE;
-                Object scopeKey = scopes.resolveScopeKey(scopeType, actor.getUniqueId());
-                if (scopeKey == null) return ActionResult.CONTINUE;
-                var snap = snapshot(source);
-                for (UUID member : scopes.onlineMembers(scopeType, scopeKey)) {
-                    Player target = Bukkit.getPlayer(member);
-                    if (target != null) route(target, snap, action, _ -> true);
-                }
-                return ActionResult.CONTINUE;
-            }
-            case "world" -> {
-                if (argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
-                audience(source, action, target -> target.getWorld().getName().equalsIgnoreCase(argument));
-                return ActionResult.CONTINUE;
-            }
-            case "range" -> {
-                RangeSpec range = parseRange(argument);
-                if (range == null) return ActionResult.fail("INVALID_TARGET", null);
-                Player actor = source.player();
-                if (actor == null || Bukkit.getServer() == null || !Bukkit.isOwnedByCurrentRegion(actor)) {
-                    return ActionResult.CONTINUE;
-                }
-                World originWorld = actor.getWorld();
-                double ox = actor.getX();
-                double oy = actor.getY();
-                double oz = actor.getZ();
-                UUID selfId = actor.getUniqueId();
-                double squared = range.radius * range.radius;
-                boolean includeSelf = range.includeSelf;
-                audience(source, action, target -> {
-                    if (!includeSelf && target.getUniqueId().equals(selfId)) return false;
-                    if (!target.getWorld().equals(originWorld)) return false;
-                    double dx = target.getX() - ox;
-                    double dy = target.getY() - oy;
-                    double dz = target.getZ() - oz;
-                    return dx * dx + dy * dy + dz * dz <= squared;
-                });
-                return ActionResult.CONTINUE;
-            }
-            case "all" -> {
-                if (!argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
-                audience(source, action, _ -> true);
-                return ActionResult.CONTINUE;
-            }
-            default -> {
-                return ActionResult.fail("INVALID_TARGET", null);
-            }
+        SelectorHandler handler = HANDLERS.get(id);
+        return handler == null
+                ? ActionResult.fail("INVALID_TARGET", null)
+                : handler.handle(this, argument, source, action);
+    }
+
+    private ActionResult handleSelf(String argument, EvalContext source, Consumer<EvalContext> action) {
+        if (!argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
+        action.accept(source);
+        return ActionResult.CONTINUE;
+    }
+
+    private ActionResult handleTarget(String argument, EvalContext source, Consumer<EvalContext> action) {
+        if (!argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
+        var target = source.attachment(TriggerSignal.TARGET);
+        if (target != null) route(target, snapshot(source), action, _ -> true);
+        return ActionResult.CONTINUE;
+    }
+
+    private ActionResult handlePlayer(String argument, EvalContext source, Consumer<EvalContext> action) {
+        if (argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
+        if (Bukkit.getServer() == null) return ActionResult.CONTINUE;
+        var target = Bukkit.getPlayerExact(argument);
+        if (target != null) route(target, snapshot(source), action, _ -> true);
+        return ActionResult.CONTINUE;
+    }
+
+    private ActionResult handleScope(ScopeType scopeType, String argument, EvalContext source, Consumer<EvalContext> action) {
+        if (!argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
+        Player actor = source.player();
+        if (actor == null || Bukkit.getServer() == null) return ActionResult.CONTINUE;
+        Object scopeKey = scopes.resolveScopeKey(scopeType, actor.getUniqueId());
+        if (scopeKey == null) return ActionResult.CONTINUE;
+        var snap = snapshot(source);
+        for (UUID member : scopes.onlineMembers(scopeType, scopeKey)) {
+            Player target = Bukkit.getPlayer(member);
+            if (target != null) route(target, snap, action, _ -> true);
         }
+        return ActionResult.CONTINUE;
+    }
+
+    private ActionResult handleWorld(String argument, EvalContext source, Consumer<EvalContext> action) {
+        if (argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
+        audience(source, action, target -> target.getWorld().getName().equalsIgnoreCase(argument));
+        return ActionResult.CONTINUE;
+    }
+
+    private ActionResult handleRange(String argument, EvalContext source, Consumer<EvalContext> action) {
+        RangeSpec range = parseRange(argument);
+        if (range == null) return ActionResult.fail("INVALID_TARGET", null);
+        Player actor = source.player();
+        if (actor == null || Bukkit.getServer() == null || !Bukkit.isOwnedByCurrentRegion(actor)) {
+            return ActionResult.CONTINUE;
+        }
+        World originWorld = actor.getWorld();
+        double ox = actor.getX(), oy = actor.getY(), oz = actor.getZ();
+        UUID selfId = actor.getUniqueId();
+        double squared = range.radius * range.radius;
+        boolean includeSelf = range.includeSelf;
+        audience(source, action, target -> {
+            if (!includeSelf && target.getUniqueId().equals(selfId)) return false;
+            if (!target.getWorld().equals(originWorld)) return false;
+            double dx = target.getX() - ox, dy = target.getY() - oy, dz = target.getZ() - oz;
+            return dx * dx + dy * dy + dz * dz <= squared;
+        });
+        return ActionResult.CONTINUE;
+    }
+
+    private ActionResult handleAll(String argument, EvalContext source, Consumer<EvalContext> action) {
+        if (!argument.isEmpty()) return ActionResult.fail("INVALID_TARGET", null);
+        audience(source, action, _ -> true);
+        return ActionResult.CONTINUE;
     }
 
     private record RangeSpec(double radius, boolean includeSelf) {}

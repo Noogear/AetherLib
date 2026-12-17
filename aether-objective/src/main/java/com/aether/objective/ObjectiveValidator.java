@@ -1,9 +1,6 @@
 package com.aether.objective;
 
-import com.aether.action.meta.ParamSpec;
-import com.aether.action.meta.ParamType;
-import com.aether.item.ItemMatcher;
-import com.aether.trigger.builtin.SpatialRegionChannel;
+import com.aether.objective.type.ObjectiveBuilder;
 import com.aether.trigger.bus.TriggerBus;
 import com.aether.trigger.meta.TriggerType;
 import org.bukkit.plugin.Plugin;
@@ -15,79 +12,28 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 /**
- * Single source of truth for validating {@link ObjectiveSpec} definitions and declaring
- * built-in objective trigger channels across Achievements, Challenges, and Quests.
+ * Facade delegating objective trigger declaration, validation, and resource-consumption checks
+ * to the open {@link ObjectiveBuilder}.
  */
 public final class ObjectiveValidator {
-    private static final List<TriggerType> BUILTIN_OBJECTIVE_TYPES = List.of(
-            TriggerType.builder(InteractiveTriggerChannel.CHECKMARK, "interactive")
-                    .owner("aether").modes(TriggerType.MODE_INCREMENTAL).build(),
-            TriggerType.builder(InteractiveTriggerChannel.SUBMIT_ITEM, "interactive")
-                    .owner("aether").modes(TriggerType.MODE_INCREMENTAL)
-                    .extra(
-                            ParamSpec.of("item", ParamType.ITEM_SPEC, true),
-                            ParamSpec.integer("amount", true, 16, 1.0, 1000000.0),
-                            ParamSpec.bool("consume", true)
-                    )
-                    .facts(Map.of("item", "string")).build(),
-            TriggerType.builder(InteractiveTriggerChannel.SUBMIT_EXP, "interactive")
-                    .owner("aether").modes(TriggerType.MODE_INCREMENTAL)
-                    .extra(
-                            ParamSpec.integer("amount", true, 10, 1.0, 1000000.0),
-                            ParamSpec.select("unit", false, List.of("POINTS", "LEVELS"), "POINTS"),
-                            ParamSpec.bool("consume", true)
-                    ).build(),
-            TriggerType.builder(InteractiveTriggerChannel.SUBMIT_CURRENCY, "interactive")
-                    .owner("aether").modes(TriggerType.MODE_INCREMENTAL)
-                    .extra(
-                            ParamSpec.decimal("amount", true, 100.0, 0.01, null),
-                            ParamSpec.of("currency", ParamType.CURRENCY, false),
-                            ParamSpec.bool("consume", true)
-                    )
-                    .facts(Map.of("currency", "string")).build(),
-            TriggerType.builder(InteractiveTriggerChannel.NEARBY_SCAN, "interactive")
-                    .owner("aether").modes(TriggerType.MODE_INCREMENTAL)
-                    .extra(
-                            ParamSpec.integer("radius", false, 8, 1.0, 16.0),
-                            ParamSpec.countMap("blocks", false, ParamType.BLOCK_SPEC),
-                            ParamSpec.countMap("material-tags", false, ParamType.BLOCK_SPEC),
-                            ParamSpec.countMap("fluid-tags", false, ParamType.FLUID_TAG),
-                            ParamSpec.countMap("entities", false, ParamType.ENTITY_SPEC),
-                            ParamSpec.countMap("entity-tags", false, ParamType.ENTITY_SPEC),
-                            ParamSpec.list("biomes", false, ParamType.BIOME),
-                            ParamSpec.bool("own-island-only", false),
-                            ParamSpec.bool("remove-blocks", false),
-                            ParamSpec.bool("remove-entities", false)
-                    ).build(),
-            TriggerType.builder(PapiObjective.ID, "external")
-                    .owner("aether").modes(TriggerType.MODE_STATEFUL)
-                    .extra(
-                            ParamSpec.of("placeholder", ParamType.PAPI_PLACEHOLDER, true),
-                            ParamSpec.select("operator", false, List.of(">=", ">", "<=", "<", "==", "!=", "contains"), ">="),
-                            ParamSpec.string("target", true)
-                    ).build()
-    );
 
     private ObjectiveValidator() {}
 
     public static List<AutoCloseable> ensureChannelsDeclared(Plugin host, TriggerBus bus) {
-        var handles = new ArrayList<AutoCloseable>(BUILTIN_OBJECTIVE_TYPES.size());
+        List<TriggerType> types = ObjectiveBuilder.defaults().triggerTypes();
+        var handles = new ArrayList<AutoCloseable>(types.size());
         var registrar = bus.registrar(host);
-        for (TriggerType type : BUILTIN_OBJECTIVE_TYPES) {
+        for (TriggerType type : types) {
             if (!bus.isRegistered(type.idString())) {
                 try {
                     handles.add(registrar.register(type));
-                } catch (IllegalArgumentException alreadyRegistered) {
+                } catch (IllegalArgumentException ignored) {
                 }
             }
         }
         return handles;
     }
 
-    /**
-     * Validates a single objective specification and optionally records its compiled
-     * {@link NearbyBlockScanner} into {@code scannersOut}.
-     */
     public static void validate(
             String source,
             String path,
@@ -96,85 +42,7 @@ public final class ObjectiveValidator {
             List<ValidationDiagnostic> errors,
             @Nullable Map<ObjectiveSpec, NearbyBlockScanner> scannersOut
     ) {
-        String trigger = objective.triggerId();
-        if (trigger.startsWith("interactive:")) {
-            switch (trigger) {
-                case InteractiveTriggerChannel.CHECKMARK -> {}
-                case InteractiveTriggerChannel.SUBMIT_ITEM -> {
-                    Object rawItem = objective.params().get("item");
-                    if (rawItem == null || !ItemMatcher.parseObject(rawItem).isValid()) {
-                        errors.add(ValidationDiagnostic.error(source, path,
-                                "interactive:submit_item requires a valid 'item' matcher, got: " + rawItem));
-                    }
-                    if (objective.target() < 1.0 || objective.target() != Math.rint(objective.target())
-                            || objective.target() > Integer.MAX_VALUE) {
-                        errors.add(ValidationDiagnostic.error(source, path,
-                                "interactive:submit_item target must be a positive integer: " + objective.target()));
-                    }
-                }
-                case InteractiveTriggerChannel.SUBMIT_CURRENCY -> {
-                    Object rawCurrency = objective.params().get("currency");
-                    if (rawCurrency != null && rawCurrency.toString().isBlank()) {
-                        errors.add(ValidationDiagnostic.error(source, path,
-                                "interactive:submit_currency 'currency' must not be blank"));
-                    }
-                }
-                case InteractiveTriggerChannel.SUBMIT_EXP -> {
-                    if (objective.target() < 1.0 || objective.target() != Math.rint(objective.target())
-                            || objective.target() > Integer.MAX_VALUE) {
-                        errors.add(ValidationDiagnostic.error(source, path,
-                                "interactive:submit_exp target must be a positive integer >= 1"));
-                    }
-                }
-                case InteractiveTriggerChannel.NEARBY_SCAN -> {
-                    try {
-                        NearbyBlockScanner scanner = new NearbyBlockScanner(objective);
-                        if (scannersOut != null) {
-                            scannersOut.putIfAbsent(objective, scanner);
-                        }
-                    } catch (IllegalArgumentException invalid) {
-                        errors.add(ValidationDiagnostic.error(source, path, invalid.getMessage()));
-                    }
-                }
-                default -> errors.add(ValidationDiagnostic.error(source, path,
-                        "Unsupported interactive trigger: " + trigger));
-            }
-            return;
-        }
-
-        if (SpatialRegionChannel.isSpatial(trigger)) {
-            if (!registeredTrigger.test(trigger)) {
-                errors.add(ValidationDiagnostic.error(source, path, "Unknown trigger channel: " + trigger));
-                return;
-            }
-            try {
-                SpatialRegionChannel.validateParams(trigger, objective.params());
-            } catch (IllegalArgumentException invalid) {
-                errors.add(ValidationDiagnostic.error(source, path, invalid.getMessage()));
-            }
-            return;
-        }
-
-        if (PapiObjective.ID.equals(trigger)) {
-            if (!registeredTrigger.test(trigger)) {
-                errors.add(ValidationDiagnostic.error(source, path, "Unknown trigger channel: " + trigger));
-                return;
-            }
-            Object rawPlaceholder = objective.params().get("placeholder");
-            if (!(rawPlaceholder instanceof String placeholder) || !placeholder.matches("%[^%]+%")) {
-                errors.add(ValidationDiagnostic.error(source, path,
-                        "builtin:papi requires a valid '%placeholder%' param, got: " + rawPlaceholder));
-            }
-            if (objective.mode() == ObjectiveMode.INCREMENTAL) {
-                errors.add(ValidationDiagnostic.error(source, path,
-                        "builtin:papi requires mode STATEFUL_BOOL or STATEFUL_VALUE"));
-            }
-            return;
-        }
-
-        if (!registeredTrigger.test(trigger)) {
-            errors.add(ValidationDiagnostic.error(source, path, "Unknown trigger channel: " + trigger));
-        }
+        ObjectiveBuilder.defaults().validate(source, path, objective, registeredTrigger, errors, scannersOut);
     }
 
     public static boolean hasInteractive(List<ObjectiveSpec> objectives) {
@@ -195,21 +63,9 @@ public final class ObjectiveValidator {
     }
 
     public static boolean hasConsumingObjective(List<ObjectiveSpec> objectives) {
+        ObjectiveBuilder builder = ObjectiveBuilder.defaults();
         for (ObjectiveSpec obj : objectives) {
-            switch (obj.triggerId()) {
-                case InteractiveTriggerChannel.SUBMIT_ITEM,
-                     InteractiveTriggerChannel.SUBMIT_CURRENCY,
-                     InteractiveTriggerChannel.SUBMIT_EXP -> {
-                    if (!Boolean.FALSE.equals(obj.params().get("consume"))) return true;
-                }
-                case InteractiveTriggerChannel.NEARBY_SCAN -> {
-                    if (Boolean.TRUE.equals(obj.params().get("remove-blocks"))
-                            || Boolean.TRUE.equals(obj.params().get("remove-entities"))) {
-                        return true;
-                    }
-                }
-                default -> {}
-            }
+            if (builder.consumesResources(obj)) return true;
         }
         return false;
     }

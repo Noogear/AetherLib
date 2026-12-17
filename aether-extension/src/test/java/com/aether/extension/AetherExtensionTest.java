@@ -1,5 +1,10 @@
 package com.aether.extension;
 
+import com.aether.kernel.ComponentContainer;
+import com.aether.kernel.ComponentContext;
+import com.aether.kernel.ComponentLifecycle;
+import com.aether.runtime.ResourceScope;
+import org.bukkit.plugin.ServicePriority;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -25,21 +30,41 @@ class AetherExtensionTest {
     }
 
     @Test
-    void serviceRegistryResolvesByPriorityAndFallsBackOnUnregister() {
-        ServiceRegistry registry = ServiceRegistry.create();
-        var low = registry.register(SampleService.class, () -> "native", "core", ServicePriority.LOWEST);
-        var high = registry.register(SampleService.class, () -> "packet", "as-visuals", ServicePriority.HIGH);
+    void addonManagerBindsChildComponentContainerLifecycleAndUnloadsCleanly(@TempDir Path tmp) throws Exception {
+        Path emptyJar = resourceJar(tmp, "sample-addon", Map.of("addon.yml", "id: sample"));
+        List<String> events = new ArrayList<>();
+        try (var parent = ComponentContainer.standalone("host");
+             var manager = new AddonManager<SampleAddon>(getClass().getClassLoader(), parent, List.of(), List.of(), null)) {
+            parent.register(SampleService.class, () -> "host-svc", ServicePriority.Lowest, "host");
+            var manifest = new AddonManifest("sample", "Sample", "1.0", "1.0", "SampleAddon", List.of(), List.of(), List.of());
+            var failures = manager.loadAll(
+                    List.of(new AddonManager.DiscoveryEntry(manifest, emptyJar)),
+                    Set.of(),
+                    (_, _) -> new SampleAddon(events)
+            );
+            assertTrue(failures.isEmpty());
+            assertEquals("addon-svc", parent.get(SampleService.class).id());
+            assertEquals(List.of("load:host-svc", "enable", "post"), events);
 
-        assertEquals("packet", registry.find(SampleService.class).orElseThrow().id());
-        assertEquals(List.of("packet", "native"), registry.findAll(SampleService.class).stream().map(SampleService::id).toList());
-        assertEquals(2, registry.snapshotAll().size());
+            assertTrue(manager.unload("sample"));
+            assertEquals("host-svc", parent.get(SampleService.class).id());
+            assertEquals(List.of("load:host-svc", "enable", "post", "disable", "scope-close"), events);
+        }
+    }
 
-        assertEquals(1, registry.unregisterAll("as-visuals"));
-        assertEquals("native", registry.find(SampleService.class).orElseThrow().id());
-
-        assertTrue(registry.unregister(low));
-        assertTrue(registry.find(SampleService.class).isEmpty());
-        assertFalse(registry.unregister(high));
+    static final class SampleAddon implements AddonManager.ManagedAddon,
+            ComponentLifecycle.Loadable, ComponentLifecycle.Enableable,
+            ComponentLifecycle.PostEnableable, ComponentLifecycle.Disposable {
+        private final List<String> events;
+        SampleAddon(List<String> events) { this.events = events; }
+        @Override public void load(ComponentContext ctx) {
+            events.add("load:" + ctx.get(SampleService.class).id());
+            ctx.registerInParent(SampleService.class, () -> "addon-svc", ServicePriority.High);
+            ctx.onClose(() -> events.add("scope-close"));
+        }
+        @Override public void enable(ComponentContext ctx) { events.add("enable"); }
+        @Override public void postEnable(ComponentContext ctx) { events.add("post"); }
+        @Override public void disable() { events.add("disable"); }
     }
 
     @Test
@@ -62,25 +87,25 @@ class AetherExtensionTest {
     void resourceScopeClosesInLifoOrderAndContinuesOnError() {
         List<String> order = new ArrayList<>();
         List<Throwable> errors = new ArrayList<>();
-        ServiceRegistry registry = ServiceRegistry.create();
+        try (var container = ComponentContainer.standalone("scope-test")) {
+            ResourceScope scope = new ResourceScope(errors::add);
+            scope.onClose(() -> order.add("first"));
+            scope.onClose(() -> {
+                order.add("failing");
+                throw new IllegalStateException("boom");
+            });
+            scope.track(container.register(SampleService.class, () -> "svc", ServicePriority.Normal, "demo"));
+            scope.onClose(() -> order.add("last"));
 
-        ResourceScope scope = new ResourceScope(errors::add);
-        scope.onClose(() -> order.add("first"));
-        scope.onClose(() -> {
-            order.add("failing");
-            throw new IllegalStateException("boom");
-        });
-        scope.registerService(registry, SampleService.class, () -> "svc", "demo", ServicePriority.NORMAL);
-        scope.onClose(() -> order.add("last"));
+            assertTrue(container.find(SampleService.class).isPresent());
+            scope.close();
+            scope.close(); // idempotent
 
-        assertTrue(registry.find(SampleService.class).isPresent());
-        scope.close();
-        scope.close(); // idempotent
-
-        assertEquals(List.of("last", "failing", "first"), order);
-        assertEquals(1, errors.size());
-        assertTrue(registry.find(SampleService.class).isEmpty());
-        assertTrue(scope.isClosed());
+            assertEquals(List.of("last", "failing", "first"), order);
+            assertEquals(1, errors.size());
+            assertTrue(container.find(SampleService.class).isEmpty());
+            assertTrue(scope.isClosed());
+        }
     }
 
     @Test

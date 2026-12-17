@@ -9,9 +9,26 @@ import org.jetbrains.annotations.Nullable;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.function.BiFunction;
 
 public record RewardDisplay(String kind, String key, String summary) {
+
+    private static final Set<String> SILENT_PREFIXES = Set.of(
+            "tell", "broadcast", "sound", "particle", "actionbar", "title", "bossbar", "delay"
+    );
+
+    private static final Map<String, BiFunction<String, String, RewardDisplay>> FORMATTERS = Map.of(
+            "give_item", (_, payload) -> new RewardDisplay("item", payload, payload),
+            "money", (_, payload) -> new RewardDisplay("currency", payload, payload),
+            "give_exp", (_, payload) -> new RewardDisplay("exp", payload, "+" + payload + " XP"),
+            "give_level", (_, payload) -> new RewardDisplay("level", payload, "+" + payload + " LVL"),
+            "console", (prefix, payload) -> new RewardDisplay("command", prefix, payload),
+            "command", (prefix, payload) -> new RewardDisplay("command", prefix, payload)
+    );
+
     public RewardDisplay {
         Objects.requireNonNull(kind, "kind");
         Objects.requireNonNull(key, "key");
@@ -49,20 +66,12 @@ public record RewardDisplay(String kind, String key, String summary) {
         if (rawLine == null || rawLine.isBlank()) return null;
         String trimmed = rawLine.trim();
         int colon = trimmed.indexOf(':');
-        if (colon <= 0) {
-            return null;
-        }
+        if (colon <= 0) return null;
         String prefix = trimmed.substring(0, colon).trim().toLowerCase(Locale.ROOT);
+        if (SILENT_PREFIXES.contains(prefix)) return null;
         String payload = context.expand(trimmed.substring(colon + 1).trim());
-        return switch (prefix) {
-            case "give_item" -> new RewardDisplay("item", payload, payload);
-            case "money" -> new RewardDisplay("currency", payload, payload);
-            case "give_exp" -> new RewardDisplay("exp", payload, "+" + payload + " XP");
-            case "give_level" -> new RewardDisplay("level", payload, "+" + payload + " LVL");
-            case "console", "command" -> new RewardDisplay("command", prefix, payload);
-            case "tell", "broadcast", "sound", "particle", "actionbar", "title", "bossbar", "delay" -> null;
-            default -> new RewardDisplay(prefix, prefix, payload);
-        };
+        var formatter = FORMATTERS.get(prefix);
+        return formatter != null ? formatter.apply(prefix, payload) : new RewardDisplay(prefix, prefix, payload);
     }
 
     public static List<RewardDisplay> collect(Iterable<? extends Action> actions, EvalContext context) {

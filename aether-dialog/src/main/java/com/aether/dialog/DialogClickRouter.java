@@ -3,7 +3,10 @@ package com.aether.dialog;
 import com.aether.runtime.scheduler.AetherScheduler;
 import io.papermc.paper.connection.PlayerGameConnection;
 import io.papermc.paper.event.player.PlayerCustomClickEvent;
+import java.time.Duration;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.nbt.api.BinaryTagHolder;
@@ -21,7 +24,7 @@ public final class DialogClickRouter implements Listener, AutoCloseable {
     }
 
     private final AetherScheduler scheduler;
-    private final RegistryClickGuard guard = new RegistryClickGuard();
+    private final ClickGuard guard = new ClickGuard();
     private final ConcurrentHashMap<Key, ClickHandler> registryClicks = new ConcurrentHashMap<>();
 
     public DialogClickRouter(Plugin plugin) {
@@ -61,5 +64,30 @@ public final class DialogClickRouter implements Listener, AutoCloseable {
     @Override public void close() {
         HandlerList.unregisterAll(this);
         registryClicks.clear();
+    }
+
+    static final class ClickGuard {
+        private static final int PRUNE_THRESHOLD = 4096;
+        private record Entry(long start, AtomicBoolean inFlight) {}
+        private final long interval;
+        private final ConcurrentHashMap<UUID, Entry> entries = new ConcurrentHashMap<>();
+
+        ClickGuard() { this(Duration.ofMillis(250)); }
+
+        ClickGuard(Duration cooldown) {
+            this.interval = Math.max(0L, cooldown.toNanos());
+        }
+
+        Runnable acquire(UUID player, long now) {
+            if (entries.size() >= PRUNE_THRESHOLD) {
+                entries.entrySet().removeIf(e -> !e.getValue().inFlight().get() && now - e.getValue().start() >= interval);
+            }
+            var next = new Entry(now, new AtomicBoolean(true));
+            var found = entries.compute(player, (_, old) -> old == null
+                    || !old.inFlight().get() && now - old.start() >= interval ? next : old);
+            return found == next ? () -> next.inFlight().set(false) : null;
+        }
+
+        void forget(UUID player) { entries.remove(player); }
     }
 }

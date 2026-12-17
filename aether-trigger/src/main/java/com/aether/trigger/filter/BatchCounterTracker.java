@@ -55,7 +55,7 @@ public final class BatchCounterTracker {
         return new StepResult(triggers, consumed, rem);
     }
 
-    public double peekRemainder(String bucketKey) {
+    double peekRemainder(String bucketKey) {
         Remainder box = remainders.get(bucketKey);
         return box != null ? box.value : 0.0;
     }

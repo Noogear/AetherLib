@@ -13,7 +13,6 @@ import com.aether.trigger.builtin.RepetitiveChannel;
 import com.aether.trigger.builtin.SpatialRegionChannel;
 import com.aether.trigger.builtin.VanillaTriggerChannels;
 import com.aether.trigger.bus.TriggerBus;
-import com.aether.trigger.bus.TriggerDispatcher;
 import com.aether.trigger.filter.PlacedBlockTracker;
 import com.aether.trigger.meta.TriggerType;
 import com.aether.trigger.scope.ScopeRegistry;
@@ -39,7 +38,6 @@ public final class TriggerService implements Listener, AutoCloseable {
     private final Plugin host;
     private final AetherServiceHub hub;
     private final TriggerBus bus;
-    private final TriggerDispatcher dispatcher;
     private final ScopeRegistry scopes = new ScopeRegistry();
     private final TriggerActionLibrary actions;
     private final VariableRegistry variables = new VariableRegistry();
@@ -61,7 +59,6 @@ public final class TriggerService implements Listener, AutoCloseable {
         this.host = host;
         this.hub = hub;
         bus = new TriggerBus(hub, host);
-        dispatcher = new TriggerDispatcher(bus, scopes);
         placed = new PlacedBlockTracker(host);
         brewing = new BrewingOwnerTracker(host, bus);
         spatial = new SpatialRegionChannel(host, bus);
@@ -166,12 +163,10 @@ public final class TriggerService implements Listener, AutoCloseable {
     }
 
     public TriggerBus bus() { return bus; }
-    public TriggerDispatcher dispatcher() { return dispatcher; }
     public ScopeRegistry scopes() { return scopes; }
     public VariableRegistry variables() { return variables; }
     public TriggerActionLibrary actions() { return actions; }
     public PlacedBlockTracker placedBlocks() { return placed; }
-    public BrewingOwnerTracker brewingOwners() { return brewing; }
     public @Nullable ScopedStateStore state() { return state; }
     public RepetitiveChannel repetitive() { return repetitive; }
     public SpatialRegionChannel spatial() { return spatial; }

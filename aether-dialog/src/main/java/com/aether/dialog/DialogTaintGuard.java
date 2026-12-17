@@ -3,7 +3,9 @@ package com.aether.dialog;
 import com.aether.text.AetherText;
 import com.aether.text.placeholder.CompiledPlaceholderTemplate;
 import com.google.gson.Gson;
+import java.util.Map;
 import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import java.util.regex.Pattern;
 import org.bukkit.entity.Player;
 
@@ -11,6 +13,11 @@ final class DialogTaintGuard {
     private static final Gson JSON = new Gson();
     private static final Pattern WORD = Pattern.compile("[A-Za-z0-9_.-]+");
     private static final Pattern TOKEN = Pattern.compile("\\{([a-zA-Z0-9_.:-]+)(?:\\|(json|snbt|raw))?}");
+    private static final Map<String, UnaryOperator<String>> ENCODERS = Map.of(
+            "json", JSON::toJson,
+            "snbt", raw -> '"' + raw.replace("\\", "\\\\").replace("\"", "\\\"") + '"',
+            "raw", UnaryOperator.identity()
+    );
 
     private DialogTaintGuard() {}
 
@@ -30,14 +37,13 @@ final class DialogTaintGuard {
             if (raw.codePoints().anyMatch(Character::isISOControl)) {
                 throw new IllegalArgumentException("Invalid control character in command argument");
             }
-            switch (matcher.group(2) == null ? "" : matcher.group(2)) {
-                case "json" -> out.append(JSON.toJson(raw));
-                case "snbt" -> out.append('"').append(raw.replace("\\", "\\\\").replace("\"", "\\\"")).append('"');
-                case "raw" -> out.append(raw);
-                default -> {
-                    if (!WORD.matcher(raw).matches()) throw new IllegalArgumentException("Unsafe command argument " + matcher.group(1));
-                    out.append(raw);
-                }
+            String mode = matcher.group(2);
+            UnaryOperator<String> encoder = mode == null ? null : ENCODERS.get(mode);
+            if (encoder != null) {
+                out.append(encoder.apply(raw));
+            } else {
+                if (!WORD.matcher(raw).matches()) throw new IllegalArgumentException("Unsafe command argument " + matcher.group(1));
+                out.append(raw);
             }
             end = matcher.end();
         }

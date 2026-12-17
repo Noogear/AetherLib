@@ -1,8 +1,11 @@
 package com.aether.objective;
 
 import com.aether.action.ActionRegistry;
-import com.aether.action.ConditionExpr;
 import com.aether.action.GroupDefinitions;
+import com.aether.objective.type.ObjectiveBuilder;
+import com.aether.objective.type.ObjectiveParseInput;
+import com.aether.objective.type.ObjectiveType;
+import com.aether.objective.type.TriggerObjectiveType;
 import com.aether.trigger.bus.TriggerBus;
 import com.aether.trigger.filter.AntiAbusePolicy;
 import com.aether.trigger.filter.TriggerFilterCompiler;
@@ -11,29 +14,41 @@ import org.bukkit.GameMode;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
+/**
+ * Parses YAML objective definitions by dispatching to the open {@link ObjectiveBuilder}.
+ */
 public final class ObjectiveParser {
 
     private final ActionRegistry actions;
     private final @Nullable TriggerBus bus;
     private final Set<GameMode> globalIgnoredGameModes;
+    private final ObjectiveBuilder builder;
 
     public ObjectiveParser(ActionRegistry actions) {
-        this(actions, null, AntiAbusePolicy.DEFAULT_IGNORED_GAME_MODES);
+        this(actions, null, AntiAbusePolicy.DEFAULT_IGNORED_GAME_MODES, ObjectiveBuilder.defaults());
     }
 
     public ObjectiveParser(ActionRegistry actions, @Nullable TriggerBus bus) {
-        this(actions, bus, AntiAbusePolicy.DEFAULT_IGNORED_GAME_MODES);
+        this(actions, bus, AntiAbusePolicy.DEFAULT_IGNORED_GAME_MODES, ObjectiveBuilder.defaults());
     }
 
     public ObjectiveParser(ActionRegistry actions, @Nullable TriggerBus bus, @Nullable Set<GameMode> globalIgnoredGameModes) {
+        this(actions, bus, globalIgnoredGameModes, ObjectiveBuilder.defaults());
+    }
+
+    public ObjectiveParser(ActionRegistry actions, @Nullable TriggerBus bus,
+                           @Nullable Set<GameMode> globalIgnoredGameModes, ObjectiveBuilder builder) {
         this.actions = actions;
         this.bus = bus;
         this.globalIgnoredGameModes = globalIgnoredGameModes == null
                 ? AntiAbusePolicy.DEFAULT_IGNORED_GAME_MODES
                 : Set.copyOf(globalIgnoredGameModes);
+        this.builder = Objects.requireNonNull(builder, "builder");
     }
 
     public ObjectiveSpec objective(Map<String, Object> fields) {
@@ -42,56 +57,24 @@ public final class ObjectiveParser {
 
     public ObjectiveSpec objective(Map<String, Object> fields, @Nullable GroupDefinitions groups) {
         GroupDefinitions effectiveGroups = groups == null ? GroupDefinitions.EMPTY : groups;
-        String id = string(fields, "trigger", "");
+        String id = ObjectiveParseInput.string(fields, "trigger", "");
+        ObjectiveType type = builder.resolveType(id);
+        ObjectiveType effectiveType = type != null ? type : TriggerObjectiveType.INSTANCE;
+
         var params = new LinkedHashMap<>(fields);
         params.keySet().removeAll(Set.of("trigger", "condition", "mode", "target", "anti-abuse"));
-        var mode = enumValue(ObjectiveMode.class, fields.get("mode"),
-                id.equals(PapiObjective.ID) ? ObjectiveMode.STATEFUL_BOOL : ObjectiveMode.INCREMENTAL);
+        var mode = enumValue(ObjectiveMode.class, fields.get("mode"), effectiveType.defaultMode());
         var antiAbuse = map(fields.get("anti-abuse"));
         TriggerType triggerType = bus != null ? bus.triggerType(id) : null;
         var policy = AntiAbusePolicy.forTrigger(triggerType, antiAbuse, globalIgnoredGameModes);
         Object expandedCondition = effectiveGroups.expandCondition(fields.get("condition"));
-        Map<String, ?> filterFields = (id.equals(InteractiveTriggerChannel.NEARBY_SCAN) || id.equals(PapiObjective.ID))
-                ? Map.of() : fields;
-        TriggerFilterCompiler.CompiledFilter compiledFilter = TriggerFilterCompiler.compile(actions, expandedCondition, filterFields);
-        double target = id.equals(PapiObjective.ID) && mode == ObjectiveMode.STATEFUL_BOOL
-                ? 1 : decimal(fields, "target", 1);
-        if (id.equals(PapiObjective.ID)) {
-            String placeholder = string(params, "placeholder", "");
-            if (!placeholder.matches("%[^%]+%")) throw new IllegalArgumentException("Invalid PAPI placeholder");
-            if (mode == ObjectiveMode.STATEFUL_BOOL) {
-                var check = new PapiObjective.Check(placeholder, string(params, "operator", "=="),
-                        string(fields, "target", ""));
-                ConditionExpr base = compiledFilter.condition();
-                compiledFilter = new TriggerFilterCompiler.CompiledFilter(
-                        ctx -> ctx.player() != null && base.test(ctx) && check.matches(ctx.player()), null, null);
-            } else if (mode != ObjectiveMode.STATEFUL_VALUE) {
-                throw new IllegalArgumentException("PAPI objectives require a stateful mode");
-            }
-        }
-        if (id.equals(InteractiveTriggerChannel.SUBMIT_ITEM)) {
-            Object rawItem = params.get("item");
-            String item = rawItem == null ? "" : rawItem.toString();
-            target = decimal(params, "amount", target);
-            if (item.isBlank() || target <= 0 || target != Math.rint(target) || target > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException("Invalid item submission");
-            }
-            if (params.containsKey("consume")) bool(params, "consume", true);
-        }
-        if (id.equals(InteractiveTriggerChannel.SUBMIT_EXP)) {
-            target = decimal(params, "amount", target);
-            if (target <= 0 || target != Math.rint(target) || target > Integer.MAX_VALUE) {
-                throw new IllegalArgumentException("Invalid experience submission");
-            }
-        }
-        if (id.equals(InteractiveTriggerChannel.SUBMIT_CURRENCY)) {
-            target = decimal(params, "amount", target);
-            if (!Double.isFinite(target) || target <= 0) {
-                throw new IllegalArgumentException("Invalid currency submission");
-            }
-            if (params.containsKey("consume")) bool(params, "consume", true);
-        }
-        return new ObjectiveSpec(id, compiledFilter, target, mode, params, policy);
+        Map<String, ?> filterFields = effectiveType.skipBaseFieldFilters() ? Map.of() : fields;
+        TriggerFilterCompiler.CompiledFilter compiledFilter =
+                TriggerFilterCompiler.compile(actions, expandedCondition, filterFields);
+
+        ObjectiveParseInput input = new ObjectiveParseInput(
+                id, fields, params, mode, policy, compiledFilter, actions, effectiveGroups);
+        return effectiveType.parse(input);
     }
 
     private static Map<String, Object> map(Object value) {
@@ -105,27 +88,8 @@ public final class ObjectiveParser {
         return result;
     }
 
-    private static String string(Map<String, Object> values, String key, String fallback) {
-        Object raw = values.get(key);
-        return raw == null ? fallback : raw.toString();
-    }
-
-    private static boolean bool(Map<String, Object> values, String key, boolean fallback) {
-        Object raw = values.get(key);
-        if (raw == null) return fallback;
-        if (raw instanceof Boolean bool) return bool;
-        throw new IllegalArgumentException("Expected boolean for " + key);
-    }
-
-    private static double decimal(Map<String, Object> values, String key, double fallback) {
-        Object raw = values.get(key);
-        if (raw == null) return fallback;
-        if (raw instanceof Number number) return number.doubleValue();
-        return Double.parseDouble(raw.toString().trim());
-    }
-
     private static <E extends Enum<E>> E enumValue(Class<E> type, Object raw, E fallback) {
         if (raw == null) return fallback;
-        return Enum.valueOf(type, raw.toString().trim().replace('-', '_').toUpperCase(java.util.Locale.ROOT));
+        return Enum.valueOf(type, raw.toString().trim().replace('-', '_').toUpperCase(Locale.ROOT));
     }
 }

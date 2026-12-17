@@ -7,6 +7,10 @@ import com.aether.dialog.DialogBodyContributor;
 import com.aether.dialog.DialogTemplate;
 import com.aether.dialog.GlyphBridge;
 import com.aether.dialog.ast.DialogSpec.Source;
+import com.aether.dialog.element.DialogElementTypes;
+import com.aether.registry.SchemaDescriptor;
+import com.aether.registry.SchemaDescriptor.FieldDescriptor;
+import com.aether.registry.SchemaDescriptor.ParamKind;
 import io.papermc.paper.registry.data.dialog.body.DialogBody;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -68,49 +72,55 @@ public final class CanvasBodyContributor implements DialogBodyContributor<Canvas
     private final PixelWidthMetrics metrics = new PixelWidthMetrics();
     private final java.util.Map<String, DialogTemplate> glyphTemplates = new java.util.concurrent.ConcurrentHashMap<>();
 
-    private static final List<com.aether.dialog.DialogSchemaRegistry.Property> CANVAS_BODY_SCHEMA = List.of(
-            new com.aether.dialog.DialogSchemaRegistry.Property("type", "literal(canvas)", true),
-            new com.aether.dialog.DialogSchemaRegistry.Property("permission", "string", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("condition", "condition", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("visible-if", "condition", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("width", "int(1..1016)", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("height", "int(1..1024)", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("grid-snap-only", "boolean", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("elements", "map<canvas.element>", false));
+    private static final SchemaDescriptor CANVAS_BODY_SCHEMA = SchemaDescriptor.builder("body.canvas")
+            .category("body").owner("aether-dialog-canvas")
+            .fields(List.of(
+                    FieldDescriptor.string("type", true, "canvas"),
+                    FieldDescriptor.string("permission", false),
+                    FieldDescriptor.of("condition", ParamKind.EXPRESSION, false),
+                    FieldDescriptor.of("visible-if", ParamKind.EXPRESSION, false),
+                    FieldDescriptor.integer("width", false, 360, 1.0, 1016.0),
+                    FieldDescriptor.integer("height", false, 220, 1.0, 1024.0),
+                    FieldDescriptor.bool("grid-snap-only", false, false),
+                    FieldDescriptor.of("elements", ParamKind.MAP, false)))
+            .build();
 
-    private static final List<com.aether.dialog.DialogSchemaRegistry.Property> CANVAS_ELEMENT_SCHEMA = List.of(
-            new com.aether.dialog.DialogSchemaRegistry.Property("type",
-                    "enum(panel,image,text,head,item,button,badge,list,bubble-list,progress-bar)", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("x", "int", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("y", "int", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("width", "int", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("height", "int", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("permission", "string", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("condition", "condition", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("visible-if", "condition", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("glyph", "template", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("text", "template", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("align", "template", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("action", "action-id", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("argument", "template", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("actions", "list<reaction>", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("player", "template", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("item", "template", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("value", "template", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("source", "source-id", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("per-page", "int", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("row-height", "int", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("direction", "enum(top-down,bottom-up)", false),
-            new com.aether.dialog.DialogSchemaRegistry.Property("children", "map<canvas.element>", false));
+    private static final SchemaDescriptor CANVAS_ELEMENT_SCHEMA = SchemaDescriptor.builder("canvas.element")
+            .category("canvas").owner("aether-dialog-canvas")
+            .fields(List.of(
+                    FieldDescriptor.choice("type", false,
+                            List.of("panel", "image", "text", "head", "item", "button", "badge", "list", "bubble-list", "progress-bar"), "text"),
+                    FieldDescriptor.integer("x", false, 0, 0.0, null),
+                    FieldDescriptor.integer("y", false, 0, 0.0, null),
+                    FieldDescriptor.integer("width", false, null, 1.0, null),
+                    FieldDescriptor.integer("height", false, null, 1.0, null),
+                    FieldDescriptor.string("permission", false),
+                    FieldDescriptor.of("condition", ParamKind.EXPRESSION, false),
+                    FieldDescriptor.of("visible-if", ParamKind.EXPRESSION, false),
+                    FieldDescriptor.string("glyph", false),
+                    FieldDescriptor.string("text", false),
+                    FieldDescriptor.string("align", false),
+                    FieldDescriptor.ref("action", false, "dialog_action"),
+                    FieldDescriptor.string("argument", false),
+                    FieldDescriptor.list("actions", false, ParamKind.EXPRESSION),
+                    FieldDescriptor.string("player", false),
+                    FieldDescriptor.string("item", false),
+                    FieldDescriptor.string("value", false),
+                    FieldDescriptor.ref("source", false, "dialog_data_source"),
+                    FieldDescriptor.integer("per-page", false, null, 1.0, null),
+                    FieldDescriptor.integer("row-height", false, null, 1.0, null),
+                    FieldDescriptor.choice("direction", false, List.of("top-down", "bottom-up"), "top-down"),
+                    FieldDescriptor.of("children", ParamKind.MAP, false)))
+            .build();
 
-    public static void registerSchemas(com.aether.dialog.DialogSchemaRegistry registry) {
-        registry.registerIfAbsent("body.canvas", CANVAS_BODY_SCHEMA);
-        registry.registerIfAbsent("canvas.element", CANVAS_ELEMENT_SCHEMA);
+    public static void registerSchemas(DialogElementTypes registry) {
+        if (!registry.allSchemas().containsKey("body.canvas")) registry.registerSchema(CANVAS_BODY_SCHEMA);
+        if (!registry.allSchemas().containsKey("canvas.element")) registry.registerSchema(CANVAS_ELEMENT_SCHEMA);
     }
 
     public static AutoCloseable registerGlobalSchemas() {
-        AutoCloseable body = com.aether.dialog.DialogSchemaRegistry.registerGlobal("body.canvas", CANVAS_BODY_SCHEMA);
-        AutoCloseable elem = com.aether.dialog.DialogSchemaRegistry.registerGlobal("canvas.element", CANVAS_ELEMENT_SCHEMA);
+        AutoCloseable body = DialogElementTypes.registerGlobalSchema(CANVAS_BODY_SCHEMA);
+        AutoCloseable elem = DialogElementTypes.registerGlobalSchema(CANVAS_ELEMENT_SCHEMA);
         return () -> {
             try { elem.close(); } catch (Exception ignored) {}
             try { body.close(); } catch (Exception ignored) {}

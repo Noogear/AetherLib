@@ -1,5 +1,7 @@
 package com.aether.extension;
 
+import com.aether.kernel.ComponentContainer;
+import com.aether.kernel.ReloadReport;
 import org.jetbrains.annotations.Nullable;
 
 import java.nio.file.Path;
@@ -17,14 +19,20 @@ import java.util.function.Consumer;
 
 /**
  * Reusable topological JAR addon lifecycle manager backed by {@link DependencyGraphSorter},
- * {@link DagAddonClassLoader}, and per-addon LIFO {@link ResourceScope} isolation.
+ * {@link DagAddonClassLoader}, and per-addon child {@link ComponentContainer}s so every addon
+ * enjoys the exact same {@code load / enable / postEnable / reload / disable} lifecycle as a main plugin.
  */
 public final class AddonManager<A extends AddonManager.ManagedAddon> implements AutoCloseable {
 
-    /** Minimal lifecycle SPI implemented by host addon base classes. */
+    /**
+     * Minimal lifecycle SPI implemented by host addon base classes.
+     * Addons may either implement {@link com.aether.kernel.ComponentLifecycle} hooks directly on
+     * {@code this} or override {@link #components(ComponentContainer)} to expose multiple components.
+     */
     public interface ManagedAddon {
-        void onEnable(ResourceScope scope) throws Exception;
-        default void onDisable() {}
+        default List<Object> components(ComponentContainer container) {
+            return List.of(this);
+        }
     }
 
     public record LoadedAddon<A extends ManagedAddon>(
@@ -32,7 +40,7 @@ public final class AddonManager<A extends AddonManager.ManagedAddon> implements 
             Path jarPath,
             DagAddonClassLoader classLoader,
             A instance,
-            ResourceScope scope
+            ComponentContainer container
     ) {}
 
     public record DiscoveryEntry(AddonManifest manifest, Path jarPath) {}
@@ -43,6 +51,8 @@ public final class AddonManager<A extends AddonManager.ManagedAddon> implements 
     }
 
     private final ClassLoader hostLoader;
+    private final ComponentContainer parentContainer;
+    private final boolean ownsParentContainer;
     private final List<String> blockedPrefixes;
     private final List<String> extraParentFirstPrefixes;
     private final Consumer<Throwable> errorHandler;
@@ -51,14 +61,23 @@ public final class AddonManager<A extends AddonManager.ManagedAddon> implements 
 
     public AddonManager(
             ClassLoader hostLoader,
+            @Nullable ComponentContainer parentContainer,
             Collection<String> blockedPrefixes,
             Collection<String> extraParentFirstPrefixes,
             @Nullable Consumer<Throwable> errorHandler
     ) {
         this.hostLoader = Objects.requireNonNull(hostLoader, "hostLoader");
+        this.errorHandler = errorHandler != null ? errorHandler : _ -> {};
+        this.ownsParentContainer = parentContainer == null;
+        this.parentContainer = parentContainer != null
+                ? parentContainer
+                : ComponentContainer.root("addons", null, null, this.errorHandler);
         this.blockedPrefixes = List.copyOf(blockedPrefixes != null ? blockedPrefixes : List.of());
         this.extraParentFirstPrefixes = List.copyOf(extraParentFirstPrefixes != null ? extraParentFirstPrefixes : List.of());
-        this.errorHandler = errorHandler != null ? errorHandler : _ -> {};
+    }
+
+    public ComponentContainer parentContainer() {
+        return parentContainer;
     }
 
     public synchronized Map<String, String> loadAll(
@@ -86,19 +105,19 @@ public final class AddonManager<A extends AddonManager.ManagedAddon> implements 
                 LoadedAddon<A> target = loaded.get(dep);
                 if (target != null) depLoaders.add(target.classLoader());
             }
-            ResourceScope scope = new ResourceScope(errorHandler);
+            ComponentContainer childContainer = parentContainer.createChild("addon:" + id, parentContainer.plugin());
             DagAddonClassLoader loader = null;
             try {
                 loader = new DagAddonClassLoader(
                         id, entry.jarPath(), hostLoader, blockedPrefixes, extraParentFirstPrefixes, depLoaders
                 );
                 A addon = Objects.requireNonNull(instantiator.instantiate(entry.manifest(), loader), "null addon instance");
-                addon.onEnable(scope);
-                loaded.put(id, new LoadedAddon<>(entry.manifest(), entry.jarPath(), loader, addon, scope));
+                childContainer.start(addon.components(childContainer));
+                loaded.put(id, new LoadedAddon<>(entry.manifest(), entry.jarPath(), loader, addon, childContainer));
                 loadOrder.add(id);
             } catch (Throwable ex) {
                 errorHandler.accept(ex);
-                scope.close();
+                childContainer.close();
                 if (loader != null) {
                     try { loader.close(); } catch (Exception ignored) {}
                 }
@@ -106,6 +125,14 @@ public final class AddonManager<A extends AddonManager.ManagedAddon> implements 
             }
         }
         return Collections.unmodifiableMap(failures);
+    }
+
+    public Map<String, ReloadReport> reloadAll() {
+        Map<String, ReloadReport> reports = new LinkedHashMap<>();
+        for (LoadedAddon<A> addon : loadedAddons()) {
+            reports.put(addon.manifest().id(), addon.container().reloader().reloadSync());
+        }
+        return Collections.unmodifiableMap(reports);
     }
 
     public Optional<LoadedAddon<A>> find(String id) {
@@ -128,11 +155,10 @@ public final class AddonManager<A extends AddonManager.ManagedAddon> implements 
         if (entry == null) return false;
         loadOrder.remove(id);
         try {
-            entry.instance().onDisable();
+            entry.container().close();
         } catch (Throwable ex) {
             errorHandler.accept(ex);
         } finally {
-            entry.scope().close();
             try { entry.classLoader().close(); } catch (Exception ignored) {}
         }
         return true;
@@ -144,6 +170,9 @@ public final class AddonManager<A extends AddonManager.ManagedAddon> implements 
         Collections.reverse(reverse);
         for (String id : reverse) {
             unload(id);
+        }
+        if (ownsParentContainer) {
+            parentContainer.close();
         }
     }
 }

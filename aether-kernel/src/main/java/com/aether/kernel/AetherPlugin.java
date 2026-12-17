@@ -4,34 +4,46 @@ import com.aether.runtime.diagnostics.DiagnosticsRegistry;
 import com.aether.runtime.hub.AetherServiceHub;
 import org.bukkit.plugin.java.JavaPlugin;
 
+import java.util.List;
+import java.util.Optional;
 import java.util.logging.Level;
 
 /**
- * Standard microkernel base class for every Aether plugin (including {@code AetherLib} itself).
- * Handles ABI validation, DAG module startup with automatic LIFO rollback on failure, two-phase
- * atomic reload coordination, unified diagnostics registration, and deterministic teardown.
+ * BetterGUI-style component-driven plugin base class for every Aether plugin (including {@code AetherLib} itself).
+ * Subclasses declare autonomous components via {@link #components()} and resolve typed services via
+ * {@link #get(Class)} / {@link #find(Class)} without mutable state bags or cyclic setter wiring.
  */
 public abstract class AetherPlugin extends JavaPlugin {
-    private PluginKernel kernel;
+
+    private ComponentContainer container;
 
     /** Optional hook invoked during Paper's {@link #onLoad()} phase (e.g., CraftEngine early registration). */
     protected void onPluginLoad() {}
 
-    /** Optional hook invoked right before {@link PluginKernel} initialization (e.g., installing AetherServiceHub). */
-    protected void onBeforeKernelStart() {}
+    /** Optional hook invoked right after creating this plugin's {@link ComponentContainer} and before component start. */
+    protected void onBeforeContainerStart() {}
 
-    protected abstract void installModules(ModuleGraph graph);
+    /** Declares the ordered autonomous components owned by this plugin. */
+    protected abstract List<Object> components();
 
-    public final PluginKernel kernel() {
-        return kernel;
+    public final ComponentContainer container() {
+        ComponentContainer current = container;
+        if (current == null) {
+            throw new IllegalStateException(getName() + " container is not active");
+        }
+        return current;
+    }
+
+    public final <T> T get(Class<T> type) {
+        return container().get(type);
+    }
+
+    public final <T> Optional<T> find(Class<T> type) {
+        return container().find(type);
     }
 
     public final ReloadCoordinator reloader() {
-        PluginKernel current = kernel;
-        if (current == null) {
-            throw new IllegalStateException(getName() + " kernel is not active");
-        }
-        return current.reloader();
+        return container().reloader();
     }
 
     @Override
@@ -42,13 +54,23 @@ public abstract class AetherPlugin extends JavaPlugin {
     @Override
     public final void onEnable() {
         if (!AetherServiceHub.validateEnvironment(this)) return;
-        onBeforeKernelStart();
-        var diagnostics = DiagnosticsRegistry.sharedOrLocal(this);
-        kernel = new PluginKernel(this, error -> getLogger().log(Level.SEVERE, "Module cleanup failed", error), diagnostics);
+        AetherServiceHub shared = AetherServiceHub.shared();
+        ComponentContainer parent = (shared != null && shared.host() != this
+                && shared.serviceHost() instanceof ComponentContainer root)
+                ? root
+                : null;
+        DiagnosticsRegistry diagnostics = shared != null ? shared.findEngine(DiagnosticsRegistry.class) : null;
+        container = parent != null
+                ? parent.createChild(getName(), this)
+                : ComponentContainer.root(getName(), this, diagnostics,
+                        error -> getLogger().log(Level.SEVERE, "Component cleanup failed", error));
         try {
-            var graph = new ModuleGraph();
-            installModules(graph);
-            kernel.start(graph);
+            onBeforeContainerStart();
+            if (diagnostics == null) {
+                DiagnosticsRegistry localDiag = DiagnosticsRegistry.sharedOrLocal(this);
+                container.register(DiagnosticsRegistry.class, localDiag);
+            }
+            container.start(components());
         } catch (RuntimeException | Error failure) {
             onDisable();
             throw failure;
@@ -57,9 +79,9 @@ public abstract class AetherPlugin extends JavaPlugin {
 
     @Override
     public final void onDisable() {
-        var current = kernel;
+        ComponentContainer current = container;
         if (current == null) return;
-        kernel = null;
+        container = null;
         try {
             current.close();
         } finally {

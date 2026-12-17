@@ -72,11 +72,17 @@ public final class ReloadCoordinator {
                 }
             }
 
-            // Stage 2: Atomic reference swaps
+            // Stage 2: Atomic reference swaps with reverse rollback on failure
             for (int i = 0; i < prepared.size(); i++) {
                 try {
                     prepared.get(i).commit();
                 } catch (Throwable ex) {
+                    for (int r = i - 1; r >= 0; r--) {
+                        try {
+                            prepared.get(r).rollback();
+                        } catch (Throwable ignored) {
+                        }
+                    }
                     long elapsed = (System.nanoTime() - startNanos) / 1_000_000L;
                     String msg = "Commit failed: " + (ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName());
                     ReloadReport report = new ReloadReport.Failure(names.get(i), msg, ex, elapsed);

@@ -16,13 +16,13 @@ class TriggerBusClassLoaderLeakTest {
     @Test
     void dispatchStateIsStaticFinalWithoutEnclosingReference() throws Exception {
         Class<?> nested = null;
-        for (Class<?> cls : TriggerBus.class.getDeclaredClasses()) {
+        for (Class<?> cls : TriggerSignalDispatcher.class.getDeclaredClasses()) {
             if ("DispatchState".equals(cls.getSimpleName())) {
                 nested = cls;
                 break;
             }
         }
-        assertNotNull(nested, "TriggerBus.DispatchState must exist");
+        assertNotNull(nested, "TriggerSignalDispatcher.DispatchState must exist");
         int mods = nested.getModifiers();
         assertTrue(Modifier.isStatic(mods), "DispatchState must be static to prevent classloader leaks");
         assertTrue(Modifier.isFinal(mods), "DispatchState should be final");

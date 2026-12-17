@@ -147,14 +147,6 @@ public final class LoadedChunkRegistry implements Listener, AutoCloseable {
         }
     }
 
-    public boolean isTicking(World world, int chunkX, int chunkZ) {
-        if (!Bukkit.isOwnedByCurrentRegion(world, chunkX, chunkZ) || !world.isChunkLoaded(chunkX, chunkZ)) {
-            return false;
-        }
-        Chunk.LoadLevel level = world.getChunkAt(chunkX, chunkZ).getLoadLevel();
-        return level == Chunk.LoadLevel.TICKING || level == Chunk.LoadLevel.ENTITY_TICKING;
-    }
-
     public void removeWorld(String worldName) {
         worlds.remove(normalize(worldName));
     }

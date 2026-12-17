@@ -1,8 +1,11 @@
 package com.aether.action.meta;
 
+import com.aether.registry.SchemaDescriptor;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 public record ParamSpec(
@@ -89,5 +92,60 @@ public record ParamSpec(
 
     public static ParamSpec countMap(String key, boolean required, ParamType elementType) {
         return new ParamSpec(key, ParamType.COUNT_MAP, required, null, null, List.of(), null, null, elementType);
+    }
+
+    /** Converts this parameter spec into the unified {@link SchemaDescriptor.FieldDescriptor}. */
+    public SchemaDescriptor.FieldDescriptor toFieldDescriptor() {
+        return new SchemaDescriptor.FieldDescriptor(
+                key,
+                toParamKind(type),
+                required,
+                advanced,
+                defaultValue,
+                refKind,
+                options,
+                min,
+                max,
+                elementType == null ? null : toParamKind(elementType),
+                null
+        );
+    }
+
+    /** Legacy-compatible map representation preserving exact {@link ParamType} names for Studio v4 manifests. */
+    public Map<String, Object> toManifestMap() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("key", key);
+        m.put("type", type.name());
+        m.put("required", required);
+        if (advanced) m.put("advanced", true);
+        if (defaultValue != null) m.put("defaultValue", defaultValue);
+        if (refKind != null) m.put("refKind", refKind);
+        if (!options.isEmpty()) m.put("options", options);
+        if (min != null) m.put("min", min);
+        if (max != null) m.put("max", max);
+        if (elementType != null) m.put("elementType", elementType.name());
+        return m;
+    }
+
+    private static SchemaDescriptor.ParamKind toParamKind(ParamType paramType) {
+        return switch (paramType) {
+            case INT -> SchemaDescriptor.ParamKind.INTEGER;
+            case DOUBLE -> SchemaDescriptor.ParamKind.NUMBER;
+            case BOOLEAN -> SchemaDescriptor.ParamKind.BOOLEAN;
+            case FORMULA -> SchemaDescriptor.ParamKind.FORMULA;
+            case DURATION -> SchemaDescriptor.ParamKind.DURATION;
+            case ENUM, SELECT -> SchemaDescriptor.ParamKind.ENUM;
+            case DYNAMIC_REF -> SchemaDescriptor.ParamKind.REF;
+            case ITEM_SPEC, BLOCK_SPEC -> SchemaDescriptor.ParamKind.ITEM_SPEC;
+            case ENTITY_SPEC -> SchemaDescriptor.ParamKind.ENTITY_TYPE;
+            case POTION_EFFECT -> SchemaDescriptor.ParamKind.POTION_EFFECT;
+            case SOUND -> SchemaDescriptor.ParamKind.SOUND;
+            case PARTICLE -> SchemaDescriptor.ParamKind.PARTICLE;
+            case LOCATION, LOCATION_RADIUS, AABB_REGION -> SchemaDescriptor.ParamKind.LOCATION;
+            case LIST -> SchemaDescriptor.ParamKind.LIST;
+            case COUNT_MAP -> SchemaDescriptor.ParamKind.MAP;
+            case CONDITION_EXPR, REACTION_PLAN -> SchemaDescriptor.ParamKind.EXPRESSION;
+            default -> SchemaDescriptor.ParamKind.STRING;
+        };
     }
 }

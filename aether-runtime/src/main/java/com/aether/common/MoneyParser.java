@@ -26,6 +26,9 @@ public final class MoneyParser {
         public boolean valid() { return error == null; }
     }
 
+    private static final java.util.Map<Character, Integer> SUFFIX_SHIFTS = java.util.Map.of(
+            'k', 3, '万', 4, 'm', 6, '亿', 8, 'b', 9, 't', 12, 'q', 15);
+
     private MoneyParser() {}
 
     public static boolean isRelative(String input) {
@@ -80,16 +83,7 @@ public final class MoneyParser {
             }
             if (digits == 0) return ERR_INVALID;
             if (!overflow && suffix != '%') {
-                int shift = scale + switch (suffix) {
-                    case 'k' -> 3;
-                    case '万' -> 4;
-                    case 'm' -> 6;
-                    case '亿' -> 8;
-                    case 'b' -> 9;
-                    case 't' -> 12;
-                    case 'q' -> 15;
-                    default -> 0;
-                } - fracDigits;
+                int shift = scale + SUFFIX_SHIFTS.getOrDefault(suffix, 0) - fracDigits;
                 if (mantissa == 0L) {
                     amount = 0L;
                 } else if (shift >= 0) {
@@ -106,20 +100,14 @@ public final class MoneyParser {
                 }
             } else {
                 BigDecimal parsed = new BigDecimal(value.substring(0, numEnd));
-                BigDecimal minor = switch (suffix) {
-                    case 'k' -> parsed.movePointRight(scale + 3);
-                    case '万' -> parsed.movePointRight(scale + 4);
-                    case 'm' -> parsed.movePointRight(scale + 6);
-                    case '亿' -> parsed.movePointRight(scale + 8);
-                    case 'b' -> parsed.movePointRight(scale + 9);
-                    case 't' -> parsed.movePointRight(scale + 12);
-                    case 'q' -> parsed.movePointRight(scale + 15);
-                    case '%' -> {
-                        if (parsed.compareTo(BigDecimal.valueOf(100)) > 0) yield null;
-                        yield parsed.multiply(BigDecimal.valueOf(available)).movePointLeft(2).setScale(0, RoundingMode.DOWN);
-                    }
-                    default -> parsed.movePointRight(scale);
-                };
+                BigDecimal minor;
+                if (suffix == '%') {
+                    minor = parsed.compareTo(BigDecimal.valueOf(100)) > 0
+                            ? null
+                            : parsed.multiply(BigDecimal.valueOf(available)).movePointLeft(2).setScale(0, RoundingMode.DOWN);
+                } else {
+                    minor = parsed.movePointRight(scale + SUFFIX_SHIFTS.getOrDefault(suffix, 0));
+                }
                 if (minor == null) return ERR_INVALID;
                 minor = minor.stripTrailingZeros();
                 if (minor.scale() > 0) return ERR_DECIMALS;

@@ -53,7 +53,6 @@ public final class TransactionGate implements AutoCloseable {
     public final class Permit implements AutoCloseable {
         private final Key key;
         private final Counters counts;
-        private final long acquiredAt = System.currentTimeMillis();
         private final long startNanos = System.nanoTime();
         private final long leaseNanos;
         private volatile boolean released;
@@ -69,7 +68,6 @@ public final class TransactionGate implements AutoCloseable {
 
         public String gateId() { return key.gate(); }
         public String resourceKey() { return key.resource(); }
-        public long acquiredAtMs() { return acquiredAt; }
 
         public synchronized boolean active() {
             if (!released && System.nanoTime() - startNanos >= leaseNanos) {
@@ -153,10 +151,6 @@ public final class TransactionGate implements AutoCloseable {
         if (milliseconds == 0) delays.remove(gateId);
         else delays.put(gateId, milliseconds);
         return true;
-    }
-
-    public boolean isTestHooksEnabled() {
-        return TEST_HOOKS;
     }
 
     public CompletableFuture<Void> testDelay(String gateId) {

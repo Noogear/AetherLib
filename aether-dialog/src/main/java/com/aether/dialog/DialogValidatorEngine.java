@@ -1,20 +1,18 @@
 package com.aether.dialog;
 
 import com.aether.action.ReactionSpec;
+import com.aether.action.ReactionStaticValidator;
 import com.aether.config.diagnostic.DiagnosticCategory;
 import com.aether.config.node.SourceSpan;
 import com.aether.dialog.ast.DialogSpec.*;
-import com.aether.text.MiniMessageLinter;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.bukkit.Material;
 
 final class DialogValidatorEngine {
-    private static final Pattern LANGUAGE = Pattern.compile("<lang:([a-zA-Z0-9_.:-]+)>");
     private static final Pattern INLINE_CLICK_STRIP = Pattern.compile("</?dialog_click(?::[^>]*)?>");
     private final DialogRegistry registry;
     private final DialogDirectoryLoader.Result result;
@@ -179,62 +177,49 @@ final class DialogValidatorEngine {
     }
 
     private void validateReactions(String path, List<ReactionSpec> reactions, Set<String> pageIds) {
-        for (var reaction : reactions) {
-            switch (reaction) {
-                case ReactionSpec.WeightedRandom random -> random.entries().forEach(entry ->
-                        validateReactions(path, entry.actions(), pageIds));
-                case ReactionSpec.Targeted target -> validateReactions(path, target.actions(), pageIds);
-                case ReactionSpec.Conditional branch -> {
-                    validateReactions(path, branch.actions(), pageIds);
-                    validateReactions(path, branch.deny(), pageIds);
+        ReactionStaticValidator.walkActionLines(reactions, line -> {
+            String raw = line.raw().strip();
+            if (raw.contains("|raw}")) {
+                warn(path, "Raw command substitution passes arguments directly to the command");
+            }
+            int colon = raw.indexOf(':');
+            if (colon <= 0) return;
+            String prefix = raw.substring(0, colon).strip().toLowerCase(java.util.Locale.ROOT);
+            String payload = raw.substring(colon + 1).strip();
+            if (prefix.equals("call")) {
+                String actionId = payload.split("\\s+", 2)[0];
+                if (!actionId.contains("{") && !actionId.contains("%") && !registry.hasAction(actionId)) {
+                    warn(path, "Unregistered dialog call target " + actionId);
                 }
-                case ReactionSpec.ActionLine line -> {
-                    String raw = line.raw().strip();
-                    if (raw.contains("|raw}")) {
-                        warn(path, "Raw command substitution passes arguments directly to the command");
+            } else if (prefix.equals("page") && !payload.contains("{") && !payload.contains("%")) {
+                String[] parts = payload.split("\\s+", 2);
+                String dir = parts[0];
+                if (parts.length == 2) {
+                    if (!dir.equals("next") && !dir.equals("prev")) {
+                        try {
+                            if (Integer.parseInt(dir) < 1) error(path, "Invalid page index " + dir);
+                        } catch (NumberFormatException ignored) {
+                            error(path, "Invalid page index " + dir);
+                        }
                     }
-                    int colon = raw.indexOf(':');
-                    if (colon <= 0) continue;
-                    String prefix = raw.substring(0, colon).strip().toLowerCase(Locale.ROOT);
-                    String payload = raw.substring(colon + 1).strip();
-                    if (prefix.equals("call")) {
-                        String actionId = payload.split("\\s+", 2)[0];
-                        if (!actionId.contains("{") && !actionId.contains("%") && !registry.hasAction(actionId)) {
-                            warn(path, "Unregistered dialog call target " + actionId);
-                        }
-                    } else if (prefix.equals("page") && !payload.contains("{") && !payload.contains("%")) {
-                        String[] parts = payload.split("\\s+", 2);
-                        String dir = parts[0];
-                        if (parts.length == 2) {
-                            if (!dir.equals("next") && !dir.equals("prev")) {
-                                try {
-                                    if (Integer.parseInt(dir) < 1) error(path, "Invalid page index " + dir);
-                                } catch (NumberFormatException ignored) {
-                                    error(path, "Invalid page index " + dir);
-                                }
-                            }
-                        } else if (!dir.equals("next") && !dir.equals("prev") && !pageIds.contains(dir)) {
-                            error(path, "Unknown page target " + dir);
-                        }
-                    } else if (prefix.equals("open") && !payload.contains("{") && !payload.contains("%")) {
-                        String head = payload.split("\\s+", 2)[0];
-                        int sep = head.indexOf(':');
-                        String channel = sep < 0 ? "dialog" : head.substring(0, sep);
-                        String target = sep < 0 ? head : head.substring(sep + 1);
-                        if (channel.equals("dialog")) {
-                            if (!result.dialogs().containsKey(target)) {
-                                error(path, "Unknown open dialog target " + target);
-                            }
-                        } else {
-                            var plugin = registry.boundPlugin();
-                            if (plugin != null && !ScreenOpener.Registry.forPlugin(plugin).exists(plugin, channel, target)) {
-                                warn(path, "Unknown open screen target " + payload);
-                            }
-                        }
+                } else if (!dir.equals("next") && !dir.equals("prev") && !pageIds.contains(dir)) {
+                    error(path, "Unknown page target " + dir);
+                }
+            } else if (prefix.equals("open") && !payload.contains("{") && !payload.contains("%")) {
+                String head = payload.split("\\s+", 2)[0];
+                int sep = head.indexOf(':');
+                String channel = sep < 0 ? "dialog" : head.substring(0, sep);
+                String target = sep < 0 ? head : head.substring(sep + 1);
+                if (channel.equals("dialog")) {
+                    if (!result.dialogs().containsKey(target)) error(path, "Unknown open dialog target " + target);
+                } else {
+                    var plugin = registry.boundPlugin();
+                    if (plugin != null && !ScreenOpener.Registry.forPlugin(plugin).exists(plugin, channel, target)) {
+                        warn(path, "Unknown open screen target " + payload);
                     }
                 }
             }
-        }
+        });
     }
 
     private void validateDataSource(String path, String sourceId) {
@@ -250,39 +235,27 @@ final class DialogValidatorEngine {
     }
 
     private void text(String path, DialogTemplate... values) {
+        var messages = registry.messages();
         for (var template : values) {
-            if (template == null) continue;
-            if (DialogMessages.DEFAULT_INVALID_VALUE.equals(template.raw())) continue;
+            if (template == null || DialogMessages.DEFAULT_INVALID_VALUE.equals(template.raw())) continue;
             if (!template.raw().contains("<dialog_click:")) {
-                for (var issue : MiniMessageLinter.lint(template.raw())) warn(path, issue.message());
+                ReactionStaticValidator.lintMiniMessage(template.raw(), msg -> warn(path, msg));
             } else {
                 String stripped = INLINE_CLICK_STRIP.matcher(InlineClickTagResolver.prepare(template.raw())).replaceAll("");
-                for (var issue : MiniMessageLinter.lint(stripped)) warn(path, issue.message());
+                ReactionStaticValidator.lintMiniMessage(stripped, msg -> warn(path, msg));
                 for (String actionId : InlineClickTagResolver.extractActionIds(template.raw())) {
                     if (!actionId.contains("{") && !actionId.contains("%") && !registry.hasAction(actionId)) {
                         warn(path, "Unregistered inline dialog_click target " + actionId);
                     }
                 }
             }
-            var matcher = LANGUAGE.matcher(template.raw());
-            while (matcher.find()) {
-                String key = matcher.group(1);
-                var messages = registry.messages();
-                if (messages == null) {
-                    if (!key.startsWith("gui.") && !key.startsWith("options.") && !key.startsWith("aether.dialog.")) {
-                        warn(path, "Missing translation " + key);
-                    }
-                } else if (messages.rawOrNull(null, key) == null) {
-                    if (!key.startsWith("gui.") && !key.startsWith("options.") && !key.startsWith("aether.dialog.")) {
-                        warn(path, "Missing translation " + key);
-                    }
-                } else {
-                    var missing = messages.missingLocales(key);
-                    if (!missing.isEmpty()) {
-                        warn(path, "Translation " + key + " is missing in locales " + missing);
-                    }
-                }
-            }
+            ReactionStaticValidator.checkLangKeys(
+                    template.raw(),
+                    key -> messages != null && messages.rawOrNull(null, key) != null,
+                    messages == null ? null : key -> messages.missingLocales(key).stream().map(java.util.Locale::toLanguageTag).toList(),
+                    key -> key.startsWith("gui.") || key.startsWith("options.") || key.startsWith("aether.dialog."),
+                    msg -> warn(path, msg)
+            );
         }
     }
 

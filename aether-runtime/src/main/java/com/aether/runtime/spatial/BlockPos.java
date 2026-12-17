@@ -79,10 +79,6 @@ public record BlockPos(String world, int x, int y, int z) {
         return Math.sqrt(distanceSquared(other));
     }
 
-    public @Nullable Location toBlockLocation() {
-        return toLocation();
-    }
-
     public @Nullable Location toCenterLocation() {
         World w = Bukkit.getWorld(world);
         return w != null ? new Location(w, x + 0.5, y, z + 0.5) : null;

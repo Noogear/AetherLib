@@ -1,8 +1,6 @@
 package com.aether.gui.menu;
 
 import com.aether.action.ReactionSpec;
-import com.aether.item.GuiItemSpec;
-import org.bukkit.Material;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.Collections;
@@ -141,20 +139,6 @@ public record MenuSpec(
         return icons.get(symbol);
     }
 
-    public long clickThrottleMs(long defaultMs) {
-        return minClickDelayMs > 0 ? minClickDelayMs : defaultMs;
-    }
-
-    public @Nullable GuiItemSpec iconDisplay(char symbol) {
-        MenuIconSpec icon = icons.get(symbol);
-        return icon != null ? icon.display() : null;
-    }
-
-    public @Nullable String customTitle() {
-        String primary = primaryTitle();
-        return (primary != null && !primary.isBlank() && !primary.equals(id)) ? primary : null;
-    }
-
     public List<String> extraStringList(String key) {
         Object val = extra.get(key);
         if (val instanceof List<?> list) {
@@ -244,51 +228,5 @@ public record MenuSpec(
     String layoutError() {
         return "Menu '" + id + "' (" + type + ") requires " + type.minRows() + "–" + type.maxRows()
                 + " rows of " + type.expectedWidth() + " slots each (multi-layout pages must share identical row count)";
-    }
-
-    public List<String> sanitizedLayoutList(List<String> fallback) {
-        return hasValidLayout() ? layout : fallback;
-    }
-
-    public static MenuSpec orFallback(
-            @Nullable MenuSpec spec,
-            String id,
-            String fallbackTitle,
-            long minClickDelayMs,
-            Material defaultFiller,
-            List<String> defaultRows
-    ) {
-        return spec != null ? spec : fallback(id, fallbackTitle, minClickDelayMs, defaultFiller, defaultRows);
-    }
-
-    public static MenuSpec fallback(
-            String id,
-            String fallbackTitle,
-            long minClickDelayMs,
-            Material defaultFiller,
-            List<String> defaultRows
-    ) {
-        MenuIconSpec fillerIcon = new MenuIconSpec(
-                '#', null, GuiItemSpec.filler(defaultFiller.name()),
-                0, false, -1L, List.of(), Map.of(), null,
-                null, null, false, null, null, null, null
-        );
-        return new MenuSpec(
-                id,
-                List.of(fallbackTitle),
-                0,
-                minClickDelayMs,
-                false,
-                List.of(),
-                List.of(),
-                defaultRows,
-                Map.of('#', fillerIcon),
-                Map.of(),
-                MenuType.CHEST, null, null, RenderType.WINDOW, null
-        );
-    }
-
-    public String[] sanitizedLayout(List<String> fallback) {
-        return sanitizedLayoutList(fallback).toArray(String[]::new);
     }
 }

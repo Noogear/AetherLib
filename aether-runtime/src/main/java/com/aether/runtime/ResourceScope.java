@@ -1,0 +1,123 @@
+package com.aether.runtime;
+
+import com.aether.registry.RegistrationHandle;
+import io.papermc.paper.threadedregions.scheduler.ScheduledTask;
+import org.bukkit.Bukkit;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.plugin.Plugin;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+
+/**
+ * Exception-safe LIFO resource lifecycle scope tracking Bukkit {@link Listener}s,
+ * Paper/Folia {@link ScheduledTask}s, {@link RegistrationHandle}s, child scopes, and arbitrary
+ * {@link AutoCloseable} cleanup hooks so component disable, addon unload, or failed startup
+ * leaves zero leaks.
+ */
+public final class ResourceScope implements AutoCloseable {
+
+    private final List<AutoCloseable> cleanups = new ArrayList<>();
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final @Nullable Consumer<Throwable> errorHandler;
+
+    public ResourceScope() {
+        this(null);
+    }
+
+    public ResourceScope(@Nullable Consumer<Throwable> errorHandler) {
+        this.errorHandler = errorHandler;
+    }
+
+    public boolean isClosed() {
+        return closed.get();
+    }
+
+    int trackedCount() {
+        synchronized (cleanups) {
+            return cleanups.size();
+        }
+    }
+
+    public <T extends AutoCloseable> T track(T handle) {
+        Objects.requireNonNull(handle, "handle");
+        synchronized (cleanups) {
+            if (!closed.get()) {
+                cleanups.add(handle);
+                return handle;
+            }
+        }
+        closeSafely(handle);
+        return handle;
+    }
+
+    public boolean untrack(@Nullable AutoCloseable handle) {
+        if (handle == null) return false;
+        synchronized (cleanups) {
+            return cleanups.remove(handle);
+        }
+    }
+
+    public RegistrationHandle onClose(Runnable action) {
+        Objects.requireNonNull(action, "action");
+        RegistrationHandle handle = action::run;
+        track(handle);
+        return handle;
+    }
+
+    public ResourceScope childScope() {
+        return track(new ResourceScope(errorHandler));
+    }
+
+    public void registerListener(Plugin hostPlugin, Listener listener) {
+        Objects.requireNonNull(hostPlugin, "hostPlugin");
+        Objects.requireNonNull(listener, "listener");
+        if (closed.get()) {
+            return;
+        }
+        if (Bukkit.getServer() != null) {
+            Bukkit.getPluginManager().registerEvents(listener, hostPlugin);
+        }
+        onClose(() -> HandlerList.unregisterAll(listener));
+    }
+
+    public ScheduledTask trackTask(ScheduledTask task) {
+        Objects.requireNonNull(task, "task");
+        if (closed.get()) {
+            task.cancel();
+            return task;
+        }
+        onClose(task::cancel);
+        return task;
+    }
+
+    @Override
+    public void close() {
+        List<AutoCloseable> snapshot;
+        synchronized (cleanups) {
+            if (!closed.compareAndSet(false, true)) return;
+            snapshot = new ArrayList<>(cleanups);
+            cleanups.clear();
+        }
+        Collections.reverse(snapshot);
+        for (AutoCloseable handle : snapshot) {
+            closeSafely(handle);
+        }
+    }
+
+    private void closeSafely(AutoCloseable handle) {
+        try {
+            handle.close();
+        } catch (Throwable ex) {
+            if (errorHandler != null) {
+                errorHandler.accept(ex);
+            }
+        }
+    }
+}

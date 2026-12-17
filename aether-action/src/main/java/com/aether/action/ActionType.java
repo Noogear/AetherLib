@@ -2,9 +2,12 @@ package com.aether.action;
 
 import com.aether.action.meta.ActionRole;
 import com.aether.action.meta.ParamSpec;
+import com.aether.registry.SchemaDescriptor;
 import org.bukkit.NamespacedKey;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -16,7 +19,7 @@ public record ActionType(
         List<ParamSpec> params,
         String separator,
         Function<String, Action> compiler
-) {
+) implements SchemaDescriptor.Described {
     public ActionType {
         Objects.requireNonNull(key, "key");
         Objects.requireNonNull(role, "role");
@@ -106,7 +109,33 @@ public record ActionType(
         return of(key, ActionRole.CUSTOM, compiler, params);
     }
 
-    static boolean hasDynamicToken(String s) {
+    @Override
+    public SchemaDescriptor schema() {
+        return SchemaDescriptor.builder(name())
+                .category(role.name())
+                .owner(ownerPlugin())
+                .template(template())
+                .fields(params.stream().map(ParamSpec::toFieldDescriptor).toList())
+                .meta("key", key.asString())
+                .meta("name", name())
+                .meta("role", role.name())
+                .meta("ownerPlugin", ownerPlugin())
+                .meta("params", params.stream().map(ParamSpec::toManifestMap).toList())
+                .build();
+    }
+
+    public Map<String, Object> toManifestMap() {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("key", key.asString());
+        m.put("name", name());
+        m.put("role", role.name());
+        m.put("params", params.stream().map(ParamSpec::toManifestMap).toList());
+        m.put("template", template());
+        m.put("ownerPlugin", ownerPlugin());
+        return m;
+    }
+
+    public static boolean hasDynamicToken(String s) {
         return s != null && (s.indexOf('{') >= 0 || s.indexOf('%') >= 0);
     }
 }
